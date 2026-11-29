@@ -3,7 +3,9 @@
 The runner drives the device through its own public API over an in-process ASGI
 transport, authenticated as the user who started the run, so every store, retrieve,
 item create and delete takes the same admission, audit and inventory path the CLI
-exercises over the network. Progress is kept in one snapshot that subscribers receive
+exercises over the network. Setting inventory aside and restoring it afterwards goes
+straight to the database through the run's journal, because startup has to replay it
+before the API serves requests. Progress is kept in one snapshot that subscribers receive
 in full on every change.
 """
 
@@ -12,24 +14,31 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import random
 import time
 from collections import deque
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any, Literal, Optional
 from uuid import uuid4
 
 import httpx
 from pydantic import BaseModel, Field, field_validator, model_validator
-from sqlalchemy import select
+from sqlalchemy import delete, select, text
 
 from openshelf_os.operating_mode import OperatingMode
 from openshelf_os.robot.core import DEMO_MAP_MISSING_SUFFIX
+from openshelf_os_server.core import robot as robot_core
 from openshelf_os_server.core.auth import AuthService
 from openshelf_os_server.core.robot import get_robot_worker
+from openshelf_os_server.core.storage import StorageService
+from openshelf_os_server.database.base import engine
 from openshelf_os_server.database.models import Item, ItemLocation
 from openshelf_os_server.database.session import AsyncSessionLocal
 from openshelf_os_server.errors import CODE_MESSAGES, DEFAULT_STATUS_CODES
+from openshelf_os_server.middleware.inventory_events import publish_inventory_changed
 from openshelf_os_server.settings import get_operating_mode, get_settings
 
 logger = logging.getLogger(__name__)
@@ -115,7 +124,6 @@ class CycleTestConfig(BaseModel):
 	start: Optional[str] = Field(None, description="First cell to test, SIDE:SHELF:CELL")
 	skip: Optional[str] = Field(None, description="Comma-separated SIDE:SHELF or SIDE:SHELF:CELL patterns")
 	shuffle: bool = False
-	clear: bool = Field(False, description="Delete every item and item location before the first loop; not allowed in quick mode")
 	loop: Optional[int] = Field(None, ge=0, description="Omit to run once, 0 to repeat until aborted, N to repeat N times")
 	step: bool = Field(False, description="Pause after every cell and continue past failures")
 
@@ -126,8 +134,6 @@ class CycleTestConfig(BaseModel):
 
 	@model_validator(mode="after")
 	def _validate(self) -> "CycleTestConfig":
-		if self.mode == "quick" and self.clear:
-			raise ValueError("quick mode leaves items in place, so it cannot clear them")
 		if self.target is not None:
 			_parse_target(self.target)
 		if self.start is not None:
@@ -229,6 +235,132 @@ def _describe_fault(status: dict[str, Any], ref: Optional[str] = None) -> Option
 	return failure
 
 
+# -- inventory journal ------------------------------------------------------
+#
+# A run leaves the logical inventory exactly as it found it. Before it touches anything it
+# journals what it changes: the location rows it sets aside from the cells under test, and
+# every test barcode before that item is created. The journal is written to disk ahead of
+# each change, so a restart mid-run (dev APIs reload on source edits) is undone at startup
+# by the same restore that ends every run.
+
+
+def _journal_path() -> Path:
+	# The file the engine is bound to, not the live runtime mode: a mode change under a running
+	# process must not move the journal away from the database it describes.
+	database = Path(engine.url.database or "")
+	return database.with_name(f"{database.stem}.cycle-test-journal.json")
+
+
+def _read_journal() -> Optional[dict[str, Any]]:
+	try:
+		return json.loads(_journal_path().read_text())
+	except FileNotFoundError:
+		return None
+
+
+def _write_journal(journal: dict[str, Any]) -> None:
+	path = _journal_path()
+	tmp = path.with_name(f"{path.name}.tmp")
+	with open(tmp, "w") as handle:
+		json.dump(journal, handle)
+		handle.flush()
+		os.fsync(handle.fileno())
+	os.replace(tmp, path)
+
+
+# Raw column values, so a restored row is stored exactly as it was (SQLite keeps the
+# timestamps as text, and an ORM round trip would rewrite them with microseconds).
+LOCATION_COLUMNS = ("id", "item_id", "side", "shelf_idx", "cell_idx", "created_at", "updated_at")
+
+
+async def _raw_location_rows(db: Any, ids: list[int]) -> list[dict[str, Any]]:
+	result = await db.execute(
+		text(f"SELECT {', '.join(LOCATION_COLUMNS)} FROM item_locations WHERE id IN ({', '.join(str(int(i)) for i in ids)})")
+	)
+	return [dict(row._mapping) for row in result]
+
+
+def _cell_label(row: dict[str, Any]) -> str:
+	side = next((short for short, name in SIDE_NAMES.items() if name == row["side"]), row["side"])
+	return f"{side}:{row['shelf_idx']}:{row['cell_idx']}"
+
+
+@dataclass
+class RestoreResult:
+	deleted: int = 0
+	restored: int = 0
+	# Set-aside locations that could not go back because their cell is taken now or their
+	# item was deleted during the run; the item record itself is never touched.
+	lost: list[str] = field(default_factory=list)
+
+
+async def restore_inventory() -> Optional[RestoreResult]:
+	"""Undo the journaled run: delete its test items, then put the set-aside locations back.
+
+	Idempotent, so an interrupted restore is safe to repeat; the journal is removed only after
+	the database commit. Returns None when there is no journal.
+	"""
+	journal = _read_journal()
+	if journal is None:
+		return None
+	result = RestoreResult()
+	async with AsyncSessionLocal() as db:
+		storage = StorageService(db)
+		for barcode in journal.get("created", []):
+			if await storage.delete_item(barcode):
+				result.deleted += 1
+		for row in journal.get("stashed", []):
+			holder = await db.get(ItemLocation, row["id"])
+			if holder is not None and (holder.item_id, holder.side, holder.shelf_idx, holder.cell_idx) == (
+				row["item_id"], row["side"], row["shelf_idx"], row["cell_idx"]
+			):
+				continue  # already put back by an earlier, interrupted restore
+			# SQLite reuses freed ids, so another location may hold this one by now; the row
+			# then goes back under a fresh id.
+			columns = LOCATION_COLUMNS if holder is None else LOCATION_COLUMNS[1:]
+			taken = await db.scalar(
+				select(ItemLocation.id).where(
+					ItemLocation.side == row["side"],
+					ItemLocation.shelf_idx == row["shelf_idx"],
+					ItemLocation.cell_idx == row["cell_idx"],
+				)
+			)
+			item = await db.get(Item, row["item_id"])
+			if taken is not None or item is None:
+				result.lost.append(f"{item.barcode if item else row['item_id']} at {_cell_label(row)}")
+				continue
+			await db.execute(
+				text(f"INSERT INTO item_locations ({', '.join(columns)}) VALUES ({', '.join(':' + column for column in columns)})"),
+				{column: row[column] for column in columns},
+			)
+			result.restored += 1
+		await db.commit()
+	_journal_path().unlink(missing_ok=True)
+	if result.lost:
+		logger.warning("cycle test could not put back set-aside locations: %s", ", ".join(result.lost))
+	return result
+
+
+async def resync_robot_inventory() -> None:
+	"""Rebuild the robot grid's occupancy from the database, as startup does, and tell clients.
+
+	Store commands write items into the in-memory grid that allocation reads; after
+	the database changes underneath it, the grid must follow or the next automatic store
+	avoids, or picks, the wrong cells.
+	"""
+	worker = robot_core.robot_worker
+	robot = getattr(worker, "_robot", None)
+	if robot is not None:
+		async with AsyncSessionLocal() as db:
+			occupied = await StorageService(db).get_all_occupied_cells()
+		robot.sync_occupied_cells([(side, shelf_idx, cell_idx) for side, shelf_idx, cell_idx, _ in occupied])
+		try:
+			await worker.get_status_snapshot(force_refresh=True)
+		except Exception as exc:
+			logger.warning("cycle test could not refresh robot status after inventory resync", exc_info=exc)
+	await publish_inventory_changed()
+
+
 class _UserTokenAuth(httpx.Auth):
 	"""Signs each loopback request as the starting user, re-minting before expiry on long loops."""
 
@@ -271,6 +403,9 @@ class CycleTestRunner:
 			timeout=COMMAND_TIMEOUT_S + 10,
 		)
 		self.barcode_counter: Optional[int] = None
+		# Submitted command that run_command stopped waiting for before its result; restore waits it out.
+		self.unsettled_command_id: Optional[str] = None
+		self.journal: dict[str, Any] = {"run_id": manager.snapshot.run_id, "stashed": [], "created": []}
 		self.cycle_total_s = 0.0
 		self.ref = ""
 		self.new_ref()
@@ -346,34 +481,71 @@ class CycleTestRunner:
 				return False, elapsed
 			await asyncio.sleep(DB_POLL_S)
 
-	async def clear_database(self) -> bool:
-		deleted = 0
-		seen: set[str] = set()
-		undeletable: dict[str, str] = {}
-		while True:
-			resp = await self.client.get("/api/storage/items", params={"skip": 0, "limit": 200})
-			if resp.status_code != 200:
-				self.log(f"  Clear failed: could not list items: {_failure(resp)[1]}")
-				return False
-			candidates = [
-				item["barcode"] for item in resp.json().get("items", [])
-				if item.get("barcode") is not None and item["barcode"] not in seen
+	async def stash_cells(self, locations: list[dict[str, Any]]) -> None:
+		"""Set aside every location in the cells under test that this run did not create.
+
+		The test then always cycles its own items: real inventory is never moved or reweighed,
+		and stores never find a test cell occupied. The rows go back when the run ends.
+		"""
+		cells = {(SIDE_NAMES[loc["side"]], loc["shelf"], loc["cell"]) for loc in locations}
+		created = set(self.journal["created"])
+		async with AsyncSessionLocal() as db:
+			rows = (await db.execute(select(ItemLocation, Item.barcode).join(Item, Item.id == ItemLocation.item_id))).all()
+			stash = [
+				location for location, barcode in rows
+				if (location.side, location.shelf_idx, location.cell_idx) in cells and barcode not in created
 			]
-			if not candidates:
-				break
-			for barcode in candidates:
-				seen.add(barcode)
-				del_resp = await self.client.post("/api/storage/items/delete", json={"barcode": barcode})
-				if del_resp.status_code in (200, 204, 404):
-					deleted += 1
-				elif del_resp.status_code == 409:
-					undeletable[barcode] = _failure(del_resp)[1]
-					self.log(f"  Skipping undeletable item {barcode}: {undeletable[barcode]}")
-				else:
-					self.log(f"  Clear failed deleting {barcode}: {_failure(del_resp)[1]}")
-					return False
-		suffix = f"; skipped {len(undeletable)} undeletable" if undeletable else ""
-		self.log(f"  Cleared {deleted} items (and their locations){suffix}")
+			if not stash:
+				return
+			self.journal["stashed"].extend(await _raw_location_rows(db, [location.id for location in stash]))
+			_write_journal(self.journal)
+			await db.execute(delete(ItemLocation).where(ItemLocation.id.in_([location.id for location in stash])))
+			await db.commit()
+		await resync_robot_inventory()
+		self.log(f"Set aside {len(stash)} stored item location(s) in the test cells; they go back when the test ends")
+
+	async def settle_command(self) -> None:
+		"""Wait for the last command a timeout or fault left running, then for its result event.
+
+		A store that finishes after the restore would re-create the deleted test item, so there is
+		no cap here; only a broken loopback ends the wait early.
+		"""
+		command_id = self.unsettled_command_id
+		self.log("Waiting for the last robot command to finish before restoring the inventory...")
+		try:
+			while True:
+				row = await self.client.get(f"/api/robot/commands/{command_id}")
+				if row.status_code != 200 or row.json()["status"] in ("succeeded", "failed"):
+					break
+				await asyncio.sleep(COMMAND_POLL_S)
+			self.unsettled_command_id = None
+			if robot_core.event_listener is not None:
+				await robot_core.event_listener.drain()
+		except Exception as exc:
+			logger.warning("cycle test could not wait for command %s (correlation_id=%s)", command_id, self.ref, exc_info=exc)
+
+	async def restore(self) -> bool:
+		"""Put the inventory back as the run found it; a failure keeps the journal for startup to retry."""
+		failed = False
+		result = None
+		if self.unsettled_command_id is not None:
+			await self.settle_command()
+		try:
+			result = await restore_inventory()
+		except Exception as exc:
+			logger.error("cycle test inventory restore failed (correlation_id=%s)", self.ref, exc_info=exc)
+			self.set_error(("cycle_test_restore_failed", CODE_MESSAGES["cycle_test_restore_failed"]))
+			self.log(f"Inventory restore failed: {self.snapshot.error}")
+			failed = True
+		try:
+			await resync_robot_inventory()
+		except Exception as exc:
+			logger.warning("cycle test could not resync the robot grid (correlation_id=%s)", self.ref, exc_info=exc)
+		if result is None:
+			return not failed
+		self.log(f"Restored inventory: deleted {result.deleted} test item(s), put back {result.restored} location(s)")
+		for lost in result.lost:
+			self.log(f"  Could not put back {lost}: the item is listed without a location")
 		return True
 
 	async def next_barcode(self) -> str:
@@ -396,6 +568,9 @@ class CycleTestRunner:
 			async with AsyncSessionLocal() as db:
 				if (await db.execute(select(Item.id).where(Item.barcode == barcode))).first() is not None:
 					continue
+			# Journaled before the create, so a crash right after it still deletes the item.
+			self.journal["created"].append(barcode)
+			_write_journal(self.journal)
 			resp = await self.client.post(
 				"/api/storage/items",
 				json={"barcode": barcode, "name": f"Test Item {barcode}", "dimensions": dimensions},
@@ -424,6 +599,7 @@ class CycleTestRunner:
 		if resp.status_code != 200:
 			return _failure(resp)
 		command_id = resp.json().get("command_id")
+		self.unsettled_command_id = command_id
 		start = time.monotonic()
 		running_since: Optional[float] = None
 		last_fault_check = start
@@ -447,8 +623,10 @@ class CycleTestRunner:
 				if running_since is None and data["status"] != "queued":
 					running_since = time.monotonic()
 				if data["status"] == "succeeded":
+					self.unsettled_command_id = None
 					return None
 				if data["status"] == "failed":
+					self.unsettled_command_id = None
 					result = data.get("result") or {}
 					error = str(result.get("error") or CODE_MESSAGES["execution_error"])
 					if DEMO_MAP_MISSING_SUFFIX in error:
@@ -628,19 +806,13 @@ class CycleTestRunner:
 
 	# -- run ---------------------------------------------------------------
 
-	async def select_cells(self, is_first: bool) -> Optional[list[dict[str, Any]]]:
+	async def select_cells(self) -> Optional[list[dict[str, Any]]]:
 		"""The cells for one pass, or None after recording why the pass cannot run."""
 		fault = await self.hardware_fault()
 		if fault is not None:
 			self.set_hardware_fault(fault)
 			self.log(f"Robot has a hardware fault: {fault[1]}")
 			return None
-
-		if is_first and self.config.clear:
-			self.log("Clearing all items and item locations...")
-			if not await self.clear_database():
-				self.set_error(("cycle_test_clear_failed", CODE_MESSAGES["cycle_test_clear_failed"]))
-				return None
 
 		self.log("Getting storage locations...")
 		locations = await self.locations()
@@ -654,15 +826,17 @@ class CycleTestRunner:
 		filtered = self.filter_locations(locations)
 		if filtered is None:
 			self.set_error(NO_CELLS)
+		elif self.config.mode != "quick":
+			await self.stash_cells(filtered)
 		return filtered
 
-	async def run_loop(self, is_first: bool) -> bool:
+	async def run_loop(self) -> bool:
 		"""Run one pass over the selected cells; returns whether every cell passed."""
 		snapshot = self.snapshot
 		snapshot.results = []
 		snapshot.total = 0
 
-		filtered = await self.select_cells(is_first)
+		filtered = await self.select_cells()
 		if filtered is None:
 			return False
 
@@ -719,11 +893,22 @@ class CycleTestRunner:
 		config = self.config
 		name = "Quick Pick/Place Test" if config.mode == "quick" else f"Cycle Test ({config.mode})"
 		final: RunState = "completed"
+		# Quick tests only pick and place trays and never touch inventory.
+		journaled = config.mode != "quick"
+		restored = True
 		try:
+			if journaled and _read_journal() is not None:
+				# A run must start from the inventory as the operator left it, never on top of
+				# an earlier run's leftovers.
+				self.log("Restoring the inventory an interrupted test left behind...")
+				restored = await self.restore()
+				if not restored:
+					final = "failed"
+					return
 			while True:
 				snapshot.loop += 1
 				self.log(f"{name} - loop {snapshot.loop}" if config.loop is not None else name)
-				if not await self.run_loop(snapshot.loop == 1):
+				if not await self.run_loop():
 					final = "failed"
 					if config.loop is not None:
 						self.log(f"Stopping loop after failure on loop {snapshot.loop}")
@@ -744,6 +929,8 @@ class CycleTestRunner:
 			self.set_error(("internal_error", CODE_MESSAGES["internal_error"]))
 			self.log(f"Stopped: {snapshot.error}")
 		finally:
+			if journaled and restored and not await self.restore():
+				final = "failed"
 			await self.client.aclose()
 			snapshot.state = final
 			snapshot.current = None

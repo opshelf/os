@@ -75,6 +75,7 @@ from openshelf_os_server.core.mock_robot import (
 	stop_mock_robot_runtime,
 )
 from openshelf_os_server.core.command_lifecycle import recover_interrupted_commands
+from openshelf_os_server.core.cycle_test import restore_inventory as restore_cycle_test_inventory
 from openshelf_os_server.errors import (
 	CODE_MESSAGES,
 	capture_unhandled_exception,
@@ -1060,6 +1061,17 @@ async def _prepare_persistent_state(settings: Settings) -> None:
 		bin_storage = BinStorageService(session)
 		await bin_storage.sync_config()
 		await bin_storage.recover_interrupted_workflows()
+
+	# A cycle test cut short by a restart left test items and set-aside locations in its
+	# journal; the robot grid is built from the database after this, so it follows.
+	restored = await restore_cycle_test_inventory()
+	if restored is not None:
+		logger.warning(
+			"cycle_test_inventory_restored",
+			deleted=restored.deleted,
+			restored=restored.restored,
+			lost=restored.lost,
+		)
 
 
 async def _start_robot_runtime(settings: Settings, is_mock: bool) -> Optional[asyncio.Task[None]]:

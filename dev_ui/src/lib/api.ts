@@ -504,7 +504,6 @@ export type CycleTestConfig = {
 	start: string | null;
 	skip: string | null;
 	shuffle: boolean;
-	clear: boolean;
 	loop: number | null;
 	step: boolean;
 };

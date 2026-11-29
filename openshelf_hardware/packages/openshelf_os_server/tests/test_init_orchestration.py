@@ -53,6 +53,7 @@ async def test_lifespan_recovers_workflows_before_hardware_init_failure(monkeypa
     monkeypatch.setattr(main_module, "AsyncSessionLocal", Session)
     monkeypatch.setattr(main_module, "BinStorageService", lambda _session: bin_service)
     monkeypatch.setattr(main_module, "_ensure_default_roles_and_access_levels", AsyncMock())
+    monkeypatch.setattr(main_module, "restore_cycle_test_inventory", AsyncMock(return_value=None))
     monkeypatch.setattr(main_module, "_ensure_default_role_permissions", AsyncMock())
     monkeypatch.setattr(main_module, "_ensure_developer_user", AsyncMock())
     monkeypatch.setattr(main_module, "_apply_mode_transition", AsyncMock())

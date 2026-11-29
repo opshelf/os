@@ -46,8 +46,10 @@ async def start_cycle_test(
 	cells, creating test items and running real store/retrieve commands (or calibration
 	quick tests) through this API as the calling user, and stops at the first failure or
 	hardware fault. Store and retrieve modes run only in development or mock mode because they
-	create and delete items; `clear` deletes every item first. Quick mode only picks and places
-	trays, so it runs in any mode and rejects `clear`. Follow progress on `GET /stream`.
+	create and delete items. Before testing a cell they set aside the inventory locations in it,
+	and when the run ends, however it ends, they delete their test items and put those locations
+	back; a run interrupted by a restart is restored at startup. Quick mode only picks and
+	places trays, so it runs in any mode. Follow progress on `GET /stream`.
 	Returns `409` while another cycle test runs.
 	"""
 	try:

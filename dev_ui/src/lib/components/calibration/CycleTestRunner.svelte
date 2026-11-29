@@ -27,7 +27,6 @@
 	let start = $state<string>('');
 	let skip = $state<string>('');
 	let shuffle = $state<boolean>(false);
-	let clear = $state<boolean>(false);
 	let step = $state<boolean>(false);
 	let loop = $state<'once' | 'forever' | 'count'>('once');
 	let loopCount = $state<number | null>(2);
@@ -39,15 +38,7 @@
 	let now = $state<number>(0);
 	let clock: ReturnType<typeof setInterval> | null = null;
 
-	// Quick tests only pick and place trays, so they never clear the device's items.
-	const isQuick = $derived(mode === 'quick');
 	const isActive = $derived(snapshot?.state === 'running' || snapshot?.state === 'paused');
-
-	$effect(function () {
-		if (isQuick === true) {
-			clear = false;
-		}
-	});
 	const passedCount = $derived(snapshot?.results.filter((result) => result.passed).length ?? 0);
 	const doneCount = $derived(
 		snapshot?.results.filter((result) => result.cell !== snapshot?.current).length ?? 0
@@ -187,7 +178,6 @@
 			start: start.trim() || null,
 			skip: skip.trim() || null,
 			shuffle,
-			clear,
 			loop: loop === 'once' ? null : loop === 'forever' ? 0 : Math.max(1, Number(loopCount) || 1),
 			step
 		};
@@ -264,14 +254,8 @@
 			return;
 		}
 
-		// clear is never persisted: it deletes every item on the device, so it must be ticked per run.
-		if (clear === true && confirm('Delete every item and item location on this device before the test?') === false) {
-			return;
-		}
-
 		persistConfig();
 		await request(() => startCycleTest(buildConfig()), 'Failed to start the cycle test.');
-		clear = false;
 	}
 
 	function didClickContinue(): Promise<void> {
@@ -357,11 +341,6 @@
 			<tr>
 				<td colspan="3">
 					<label class="toggle"><input type="checkbox" bind:checked={step} disabled={isActive} /><span>pause after each cell</span></label>
-				</td>
-			</tr>
-			<tr>
-				<td colspan="3">
-					<label class="toggle"><input type="checkbox" bind:checked={clear} disabled={isActive || isQuick} /><span>clear all items first</span></label>
 				</td>
 			</tr>
 			<tr>
