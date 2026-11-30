@@ -170,7 +170,10 @@ class LaserAutoCalibrationManager(
         try:
             # The abort's stop and home run inside the guard, so no manual move can start
             # between the cancelled step and the home.
-            async with manual_motion_guard("laser_auto_calibration", worker=worker):
+            # Its own cancellation handler runs the abort home, so an e-stop must not cancel it.
+            async with manual_motion_guard(
+                "laser_auto_calibration", worker=worker, abort_on_emergency_stop=False
+            ):
                 try:
                     async with self._hold_y_enabled(worker, requested_scope):
                         await self._run_requested_scope(worker, requested_scope)

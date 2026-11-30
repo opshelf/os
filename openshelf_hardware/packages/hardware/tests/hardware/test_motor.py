@@ -1545,3 +1545,35 @@ async def test_faulted_motor_refuses_motion_immediately_before_safety_or_bus_io(
     }
     mock_controller.write_single_register.assert_not_awaited()
     mock_controller.read_holding_registers.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_homing_parked_on_a_blocked_interlock_stops_and_unhomes_when_cancelled(mock_controller):
+    # An e-stop parks the homing wait on the interlock; the manual-motion guard then cancels it.
+    from hardware.curtain import MotionSafetyInterlock
+
+    safety = MotionSafetyInterlock()
+    motor = Motor(mock_controller, make_motor_params(), safety=safety)
+    motor.stop = AsyncMock(return_value=MotorStatus.STOPPED)
+    pending_motion = AsyncMock()
+    motor._pending_motion = pending_motion
+    motor._target_pos = 50.0
+    motor._read_motion_snapshot = AsyncMock(return_value=SimpleNamespace())
+    motor._update_motion_progress = AsyncMock(return_value=None)
+
+    safety.block()
+    task = asyncio.create_task(motor.wait_for_move(homing=True))
+    while motor.stop.await_count == 0:
+        await asyncio.sleep(0)
+    await asyncio.sleep(0.01)
+    assert task.done() is False
+
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(task, timeout=1.0)
+
+    assert motor.is_homed() is False
+    assert motor.is_hard_stopped() is True
+    assert motor._pending_motion is None
+    pending_motion.assert_not_awaited()
+    assert motor.stop.await_count >= 2

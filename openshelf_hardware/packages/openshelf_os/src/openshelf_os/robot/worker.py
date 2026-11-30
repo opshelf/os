@@ -518,6 +518,7 @@ class RobotWorker:
         self._emergency_stop_reason: Optional[str] = None
         self._is_estop_active: bool = False
         self._manual_recovery_active: bool = False
+        self._emergency_stop_listeners: set[Callable[[], None]] = set()
         self._needs_home_axes: set[str] = set()
         self._needs_home_unknown: bool = False
         self._needs_home_reason: Optional[str] = None
@@ -1250,6 +1251,12 @@ class RobotWorker:
         if self._safety_motion_blocked is False and self._is_crashed is False:
             self._robot.release_motion_safety()
 
+    def add_emergency_stop_listener(self, listener: Callable[[], None]) -> Callable[[], None]:
+        """Call `listener` on every e-stop trigger; returns its remover. Motion outside the command
+        queue uses it to abort, since a stopped robot only releases the interlock for a reset home."""
+        self._emergency_stop_listeners.add(listener)
+        return lambda: self._emergency_stop_listeners.discard(listener)
+
     def set_emergency_stop_state(self, reason: str) -> None:
         self._is_emergency_stopped = True
         self._emergency_stop_reason = reason
@@ -1301,6 +1308,11 @@ class RobotWorker:
         # Set this before publishing so recovery clients cannot resume bin motion
         # during the stop cleanup window.
         self.set_needs_home(reason)
+        for listener in list(self._emergency_stop_listeners):
+            try:
+                listener()
+            except Exception as exc:
+                logger.error("Emergency stop listener failed: %s", exc, exc_info=exc)
         await self._publish_status()
         logger.info("Emergency stop triggered: %s", reason)
 

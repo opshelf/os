@@ -528,6 +528,67 @@ async def test_y_descent_trial_refuses_a_speed_above_the_configured_rpm_before_m
 	y_axis.trial_drive_settings.assert_not_called()
 
 
+class _InterlockMotor:
+	def __init__(self, motor_id: int, safety) -> None:
+		self._safety = safety
+		self._motor_id = motor_id
+		self._simulated_fault = False
+		self.homed = False
+
+	async def get_position(self) -> float:
+		return 50.0
+
+	async def clear_alarm(self) -> None:
+		return None
+
+	async def move_to_position(self, _position_mm: float) -> None:
+		await self._safety.wait_clear()
+
+	async def home(self) -> None:
+		await self._safety.wait_clear()
+		self.homed = True
+
+class _InterlockRobot:
+	def __init__(self, safety) -> None:
+		self._motion_safety = safety
+		self._motors = {"x_axis": _InterlockMotor(1, safety)}
+		self._tool = MagicMock()
+		self._fridge = None
+		self.curtain_blocked = False
+		self.io_door_open = False
+		self.cabinet_doors: dict[str, bool] = {"open": False}
+
+	def _get_motor_by_name(self, name: str):
+		return self._motors.get(name)
+
+	def get_motor_names(self) -> dict[str, list[str]]:
+		return {"io": [], "tool": ["x_axis"]}
+
+	def block_motion_for_safety(self) -> None:
+		self._motion_safety.block()
+
+	def release_motion_safety(self) -> None:
+		self._motion_safety.unblock()
+
+	def get_curtain_state(self) -> bool:
+		return self.curtain_blocked
+
+	async def refresh_door_state(self) -> bool:
+		return self.io_door_open
+
+	def get_cabinet_door_state(self) -> dict[str, bool]:
+		return self.cabinet_doors
+
+	def get_operation_context(self) -> None:
+		return None
+
+	async def read_tray_held(self) -> bool:
+		return False
+
+	async def get_status(self) -> None:
+		return None
+
+
 @pytest.mark.anyio
 async def test_crashed_blocked_interlock_rejects_move_immediately_and_allows_recovery_home(
 	client: AsyncClient,
@@ -543,67 +604,7 @@ async def test_crashed_blocked_interlock_rejects_move_immediately_and_allows_rec
 	)
 
 	safety = MotionSafetyInterlock()
-
-	class _InterlockMotor:
-		def __init__(self, motor_id: int) -> None:
-			self._motor_id = motor_id
-			self._simulated_fault = False
-			self.homed = False
-
-		async def get_position(self) -> float:
-			return 50.0
-
-		async def clear_alarm(self) -> None:
-			return None
-
-		async def move_to_position(self, _position_mm: float) -> None:
-			await safety.wait_clear()
-
-		async def home(self) -> None:
-			await safety.wait_clear()
-			self.homed = True
-
-	class _InterlockRobot:
-		def __init__(self) -> None:
-			self._motion_safety = safety
-			self._motors = {"x_axis": _InterlockMotor(1)}
-			self._tool = MagicMock()
-			self._fridge = None
-			self.curtain_blocked = False
-			self.io_door_open = False
-			self.cabinet_doors: dict[str, bool] = {"open": False}
-
-		def _get_motor_by_name(self, name: str):
-			return self._motors.get(name)
-
-		def get_motor_names(self) -> dict[str, list[str]]:
-			return {"io": [], "tool": ["x_axis"]}
-
-		def block_motion_for_safety(self) -> None:
-			self._motion_safety.block()
-
-		def release_motion_safety(self) -> None:
-			self._motion_safety.unblock()
-
-		def get_curtain_state(self) -> bool:
-			return self.curtain_blocked
-
-		async def refresh_door_state(self) -> bool:
-			return self.io_door_open
-
-		def get_cabinet_door_state(self) -> dict[str, bool]:
-			return self.cabinet_doors
-
-		def get_operation_context(self) -> None:
-			return None
-
-		async def read_tray_held(self) -> bool:
-			return False
-
-		async def get_status(self) -> None:
-			return None
-
-	robot = _InterlockRobot()
+	robot = _InterlockRobot(safety)
 	RobotWorker._instance = None
 	worker = RobotWorker(robot)
 	try:
@@ -730,3 +731,85 @@ async def test_move_faulted_motor_returns_error_immediately_even_at_current_posi
 	assert rotate_response.json()["detail"]["code"] == "motor_fault"
 	mock_worker._robot._tool.is_rotation_at_position.assert_not_awaited()
 	controller.write_single_register.assert_not_awaited()
+
+
+@pytest.mark.anyio
+async def test_estop_during_manual_home_aborts_it_and_frees_the_reset(client: AsyncClient) -> None:
+	"""lb4a-9 2026-11-30: an e-stop during a debug home parked it on the interlock while it held the
+	manual-motion lock, and only a reset home may release the interlock, so every reset got 409."""
+	from hardware.curtain import MotionSafetyInterlock
+	from openshelf_os.robot.worker import PHYSICAL_ESTOP_REASON, RobotWorker
+	from openshelf_os_server.core.manual_motion import get_manual_motion_operation
+
+	safety = MotionSafetyInterlock()
+	robot = _InterlockRobot(safety)
+	motor = robot._motors["x_axis"]
+	home_started = asyncio.Event()
+
+	async def did_home() -> None:
+		home_started.set()
+		# Stand-in for the seek: the drive polls the interlock and parks once the e-stop blocks it.
+		while safety.blocked is False:
+			await asyncio.sleep(0.001)
+		await safety.wait_clear()
+		motor.homed = True
+
+	motor.home = did_home
+	RobotWorker._instance = None
+	worker = RobotWorker(robot)
+	enqueue = AsyncMock()
+	try:
+		with patch("openshelf_os_server.routers.robot.get_settings", return_value=_mock_settings()), \
+			patch("openshelf_os_server.routers.robot.get_robot_worker", return_value=worker), \
+			patch("openshelf_os_server.routers.robot.enqueue_persisted", enqueue):
+			home_task = asyncio.create_task(client.post("/api/robot/debug/motors/x_axis/home"))
+			await asyncio.wait_for(home_started.wait(), timeout=1.0)
+
+			worker._is_estop_active = True
+			await worker.emergency_stop(PHYSICAL_ESTOP_REASON)
+
+			home = await asyncio.wait_for(home_task, timeout=1.0)
+			assert home.status_code == 409
+			assert home.json()["detail"]["code"] == "emergency_stop"
+			assert motor.homed is False
+			assert get_manual_motion_operation() is None
+			assert safety.blocked is True
+			assert worker._emergency_stop_listeners == set()
+
+			# Button released: the kiosk reset must reach the queue.
+			worker._is_estop_active = False
+			reset = await asyncio.wait_for(
+				client.post("/api/robot/commands", json={"command": "home"}),
+				timeout=1.0,
+			)
+			assert reset.status_code == 200, reset.json()
+			enqueue.assert_awaited_once()
+	finally:
+		RobotWorker._instance = None
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+	("kwargs", "registers"),
+	[
+		({}, True),
+		({"allow_doors_interruption": True}, False),
+		({"allow_motion_interlock": True}, False),
+		({"abort_on_emergency_stop": False}, False),
+	],
+)
+async def test_manual_motion_guard_abort_listener_scope(kwargs: dict, registers: bool) -> None:
+	"""Stop-dialog recovery actions, non-motion actions and self-cancelling runners keep running on an
+	e-stop; every other manual motion is aborted so it cannot hold the reset's lock."""
+	from hardware.curtain import MotionSafetyInterlock
+	from openshelf_os.robot.worker import RobotWorker
+	from openshelf_os_server.core.manual_motion import manual_motion_guard
+
+	RobotWorker._instance = None
+	worker = RobotWorker(_InterlockRobot(MotionSafetyInterlock()))
+	try:
+		async with manual_motion_guard("scope_check", worker=worker, **kwargs):
+			assert len(worker._emergency_stop_listeners) == (1 if registers else 0)
+		assert worker._emergency_stop_listeners == set()
+	finally:
+		RobotWorker._instance = None
