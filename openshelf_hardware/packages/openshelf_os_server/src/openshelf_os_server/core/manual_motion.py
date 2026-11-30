@@ -241,6 +241,7 @@ async def manual_motion_guard(
 	_lock_acquired_at = time.monotonic()
 	did_start = False
 	did_fail = False
+	log_lifecycle = operation != "motor_probe"  # the dev UI polls the probe every second
 
 	try:
 		async with AsyncExitStack() as stack:
@@ -263,13 +264,14 @@ async def manual_motion_guard(
 
 			_current_operation = operation
 			did_start = True
-			logger.info("Manual motion started", extra={"operation": operation})
+			if log_lifecycle is True:
+				logger.info("Manual motion started", extra={"operation": operation})
 			yield
 	except BaseException:
 		did_fail = True
 		raise
 	finally:
-		if did_start is True:
+		if did_start is True and log_lifecycle is True:
 			logger.info(
 				"Manual motion finished",
 				extra={"operation": operation, "held_s": _lock_held_s(), "failed": did_fail},
