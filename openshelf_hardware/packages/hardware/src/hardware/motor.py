@@ -1487,12 +1487,7 @@ class Motor():
             self.ensure_not_faulted()
 
             if self._safety:
-                if self._safety.blocked:
-                    self._logger.debug(
-                        "Safety guard active before move; waiting to clear",
-                        extra={"motor_id": self._motor_id, "target_mm": value},
-                    )
-                await self._safety.wait_clear()
+                await self._wait_for_safety_clear("home_move" if homing else "move", target_mm=value)
 
             t0 = time.monotonic()
             self._last_fault_context = None
@@ -1541,12 +1536,7 @@ class Motor():
 
         try:
             if self._safety:
-                if self._safety.blocked:
-                    self._logger.debug(
-                        "Safety guard active before move; waiting to clear",
-                        extra={"motor_id": self._motor_id, "target_mm": value},
-                    )
-                await self._safety.wait_clear()
+                await self._wait_for_safety_clear("move", target_mm=value)
 
             return await self._start_absolute_move(value, rpm, accel)
 
@@ -1573,7 +1563,7 @@ class Motor():
             await self.set_param("Position Low", pulse[1])
 
             if self._safety:
-                await self._safety.wait_clear()
+                await self._wait_for_safety_clear("jog")
 
             self._safety_interrupted_move = False
             self._clear_pending_motion()
@@ -1669,7 +1659,7 @@ class Motor():
                 snapshot = await self._read_motion_snapshot()
                 position_delta = await self._update_motion_progress(state)
 
-                if await self._pause_for_safety_if_needed(state):
+                if await self._pause_for_safety_if_needed(state, homing=homing):
                     state.home_limit_engaged_at = None
                     continue
 
@@ -1961,7 +1951,37 @@ class Motor():
 
         return position_delta
 
-    async def _pause_for_safety_if_needed(self, state: MotionWaitState) -> bool:
+    async def _wait_for_safety_clear(self, operation: str, **fields: Any) -> None:
+        """wait_clear() has no timeout, so these lines are the only trace of a motion (and any lock
+        its caller holds) parked on a blocked interlock."""
+        safety = self._safety
+        if not safety.blocked:
+            await safety.wait_clear()
+            return
+
+        extra = {
+            "motor_id": self._motor_id,
+            "motor_name": getattr(self._params, "motor_name", None),
+            "operation": operation,
+            "position_mm": self._cur_pos,
+            **fields,
+        }
+        started = time.monotonic()
+        self._logger.info("Motion waiting for the safety interlock to clear", extra=extra)
+        try:
+            await safety.wait_clear()
+        except asyncio.CancelledError:
+            self._logger.info(
+                "Motion cancelled while waiting for the safety interlock",
+                extra={**extra, "waited_s": round(time.monotonic() - started, 3)},
+            )
+            raise
+        self._logger.info(
+            "Motion resumed after the safety interlock cleared",
+            extra={**extra, "waited_s": round(time.monotonic() - started, 3)},
+        )
+
+    async def _pause_for_safety_if_needed(self, state: MotionWaitState, *, homing: bool = False) -> bool:
         if not self._safety or not self._safety.blocked:
             return False
 
@@ -1982,7 +2002,7 @@ class Motor():
                 f"{self._status.name}"
             )
 
-        await self._safety.wait_clear()
+        await self._wait_for_safety_clear("home" if homing else "move")
 
         if self._status in TERMINAL_MOTOR_STATUSES:
             self._clear_pending_motion()
@@ -2825,7 +2845,7 @@ class Motor():
             raise MotorConfigError(f"Failed to configure homing parameters: {str(e)}") from e
 
         if self._safety:
-            await self._safety.wait_clear()
+            await self._wait_for_safety_clear("home_seek")
 
         self._safety_interrupted_move = False
         self._last_fault_was_hardware = False
@@ -2989,7 +3009,7 @@ class Motor():
 
             # Wait before the homing overrides go on, so a blocked axis does not sit on them.
             if self._safety:
-                await self._safety.wait_clear()
+                await self._wait_for_safety_clear("home")
 
             # A caller's current wins, then the configured home_Ip; otherwise the seek runs down
             # to the home stop, so a parked axis seeks at its descent current.

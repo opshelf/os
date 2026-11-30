@@ -1,10 +1,12 @@
 import asyncio
+import logging
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, call
 
 import pytest
 
 from hardware import motor_helpers
+from hardware.curtain import MotionSafetyInterlock
 from hardware.motor import (
     BRAKE_RELEASE_MARGIN_S,
     MotionAlarmState,
@@ -826,6 +828,41 @@ def _limit_checked_home_motor(mock_controller, guard: AsyncMock) -> Motor:
     motor._park = AsyncMock()
     motor._start_absolute_move = AsyncMock()
     return motor
+
+
+@pytest.mark.asyncio
+async def test_home_parked_on_a_blocked_interlock_logs_while_it_waits(mock_controller, caplog):
+    # lb4a-9 2026-11-30: a debug z home parked here for 17 minutes holding the manual-motion lock,
+    # and nothing in the log said so. The wait line must appear while it is parked, not after.
+    caplog.set_level(logging.INFO, logger="hardware.motor")
+    motor = _limit_checked_home_motor(mock_controller, AsyncMock())
+    motor._params.motor_name = "z_axis"
+    motor._home_limit_input = SimpleNamespace(name="z_lim_min", read=lambda: True)
+    motor._safety = MotionSafetyInterlock()
+    motor._safety.block()
+
+    def interlock_records():
+        return [r for r in caplog.records if getattr(r, "operation", None) == "home"]
+
+    task = asyncio.create_task(motor.home())
+    for _ in range(100):
+        if interlock_records():
+            break
+        await asyncio.sleep(0)
+
+    assert task.done() is False
+    [parked] = interlock_records()
+    assert (parked.motor_name, parked.motor_id) == ("z_axis", 1)
+    assert not hasattr(parked, "waited_s")
+    motor._start_path_zero.assert_not_awaited()
+
+    motor._safety.unblock()
+    await task
+
+    parked_record, resumed = interlock_records()
+    assert resumed.motor_name == "z_axis"
+    assert resumed.waited_s >= 0
+    assert motor.is_homed() is True
 
 
 @pytest.mark.asyncio

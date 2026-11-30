@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import asyncio
+import logging
+import time
 from contextlib import AsyncExitStack, asynccontextmanager
 from typing import Any, AsyncIterator, Callable, NoReturn, cast
 
@@ -9,8 +11,30 @@ from fastapi import HTTPException, status
 from openshelf_os.robot.worker import RobotWorker, TRAY_ON_TOOL_CODE
 from openshelf_os_server.errors import api_error, error_detail
 
+logger = logging.getLogger(__name__)
+
 _motion_lock = asyncio.Lock()
 _current_operation: str | None = None
+_lock_acquired_at: float | None = None
+
+
+def _lock_held_s() -> float | None:
+	if _lock_acquired_at is None:
+		return None
+	return round(time.monotonic() - _lock_acquired_at, 1)
+
+
+def _log_lock_refusal(operation: str) -> None:
+	# The holder may be a request parked on the interlock that never returns, so it has no other trace.
+	logger.warning(
+		"Manual motion lock busy; refusing request",
+		extra={
+			"requested_operation": operation,
+			"holder_operation": _current_operation,
+			"held_s": _lock_held_s(),
+		},
+	)
+
 
 def _conflict_detail(message: str, *, reason: str | None = None) -> dict[str, Any]:
 	extra = {} if reason is None else {"reason": reason}
@@ -193,7 +217,7 @@ async def manual_motion_guard(
 
 	allow_stopped_recovery admits manual homing routes while the robot is crashed or emergency-stopped,
 	evaluating safety guards and temporarily releasing the motion interlock just as a queued home does."""
-	global _current_operation
+	global _current_operation, _lock_acquired_at
 
 	if worker is not None:
 		ensure_robot_available_for_manual_motion(
@@ -204,6 +228,7 @@ async def manual_motion_guard(
 		)
 
 	if _motion_lock.locked() is True and _should_wait_for_probe(operation) is not True:
+		_log_lock_refusal(operation)
 		raise HTTPException(
 			status_code=status.HTTP_409_CONFLICT,
 			detail=_conflict_detail(
@@ -213,6 +238,9 @@ async def manual_motion_guard(
 		)
 
 	await _motion_lock.acquire()
+	_lock_acquired_at = time.monotonic()
+	did_start = False
+	did_fail = False
 
 	try:
 		async with AsyncExitStack() as stack:
@@ -234,17 +262,29 @@ async def manual_motion_guard(
 					await ensure_no_tray_on_tool(worker)
 
 			_current_operation = operation
+			did_start = True
+			logger.info("Manual motion started", extra={"operation": operation})
 			yield
+	except BaseException:
+		did_fail = True
+		raise
 	finally:
+		if did_start is True:
+			logger.info(
+				"Manual motion finished",
+				extra={"operation": operation, "held_s": _lock_held_s(), "failed": did_fail},
+			)
 		_current_operation = None
+		_lock_acquired_at = None
 		_motion_lock.release()
 
 
 @asynccontextmanager
 async def robot_command_enqueue_guard() -> AsyncIterator[None]:
-	global _current_operation
+	global _current_operation, _lock_acquired_at
 
 	if _motion_lock.locked() is True and _should_wait_for_probe("robot_command_enqueue") is not True:
+		_log_lock_refusal("robot_command_enqueue")
 		raise HTTPException(
 			status_code=status.HTTP_409_CONFLICT,
 			detail=_conflict_detail(
@@ -254,10 +294,12 @@ async def robot_command_enqueue_guard() -> AsyncIterator[None]:
 		)
 
 	await _motion_lock.acquire()
+	_lock_acquired_at = time.monotonic()
 	_current_operation = "robot_command_enqueue"
 
 	try:
 		yield
 	finally:
 		_current_operation = None
+		_lock_acquired_at = None
 		_motion_lock.release()

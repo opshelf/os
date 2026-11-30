@@ -1,4 +1,5 @@
 import asyncio
+import logging
 import pytest
 from httpx import AsyncClient
 from unittest.mock import patch, MagicMock, AsyncMock
@@ -247,7 +248,12 @@ async def test_move_motor_conflict_while_move_running(client: AsyncClient) -> No
 
 
 @pytest.mark.anyio
-async def test_robot_command_conflicts_while_manual_move_running(client: AsyncClient) -> None:
+async def test_robot_command_conflicts_while_manual_move_running(
+	client: AsyncClient, caplog: pytest.LogCaptureFixture
+) -> None:
+	"""lb4a-9 2026-11-30: kiosk resets were refused for 17 minutes by a parked debug home that never
+	logged. The in-flight motion and every refusal naming its holder must reach the log."""
+	caplog.set_level(logging.INFO, logger="openshelf_os_server.core.manual_motion")
 	started = asyncio.Event()
 	finish = asyncio.Event()
 
@@ -275,6 +281,7 @@ async def test_robot_command_conflicts_while_manual_move_running(client: AsyncCl
 				json={"position_mm": 250.5},
 			))
 			await started.wait()
+			in_flight = [r for r in caplog.records if getattr(r, "operation", None) == "motor_move:x_axis"]
 			command_response = await client.post(
 				"/api/robot/commands",
 				json={"command": "home"},
@@ -286,6 +293,11 @@ async def test_robot_command_conflicts_while_manual_move_running(client: AsyncCl
 	assert command_response.status_code == 409
 	assert command_response.json()["detail"]["code"] == "movement_in_progress"
 	mock_worker.enqueue_command.assert_not_awaited()
+	assert len(in_flight) == 1
+	[refusal] = [r for r in caplog.records if hasattr(r, "holder_operation")]
+	assert refusal.levelno == logging.WARNING
+	assert (refusal.requested_operation, refusal.holder_operation) == ("robot_command_enqueue", "motor_move:x_axis")
+	assert refusal.held_s >= 0
 
 
 @pytest.mark.anyio
