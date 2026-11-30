@@ -248,7 +248,28 @@ async def manual_motion_guard(
 	did_fail = False
 	log_lifecycle = operation != "motor_probe"  # the dev UI polls the probe every second
 
+	# A motion parked on the interlock by an e-stop would hold the lock the reset home needs, and only
+	# that home may release the interlock, so the e-stop aborts the request instead. Registered before
+	# any await, so an e-stop landing during the pre-body reads is not missed.
+	task = asyncio.current_task()
+	aborted = False
+	remove_listener = None
+
+	def did_emergency_stop() -> None:
+		nonlocal aborted
+		if aborted is False and task is not None and task.done() is False:
+			aborted = True
+			task.cancel()
+
 	try:
+		if (
+			abort_on_emergency_stop is True
+			and allow_motion_interlock is False
+			and allow_doors_interruption is False
+			and isinstance(worker, RobotWorker)
+		):
+			remove_listener = worker.add_emergency_stop_listener(did_emergency_stop)
+
 		async with AsyncExitStack() as stack:
 			if worker is not None:
 				if allow_stopped_recovery is True and isinstance(worker, RobotWorker):
@@ -267,39 +288,22 @@ async def manual_motion_guard(
 				if allow_tray_on_tool is False:
 					await ensure_no_tray_on_tool(worker)
 
-			# A motion parked on the interlock by an e-stop would hold the lock the reset home needs,
-			# and only that home may release the interlock, so the e-stop aborts the request instead.
-			task = asyncio.current_task()
-			aborted = False
-
-			def did_emergency_stop() -> None:
-				nonlocal aborted
-				if task is not None and task.done() is False:
-					aborted = True
-					task.cancel()
-
-			if (
-				abort_on_emergency_stop is True
-				and allow_motion_interlock is False
-				and allow_doors_interruption is False
-				and isinstance(worker, RobotWorker)
-			):
-				stack.callback(worker.add_emergency_stop_listener(did_emergency_stop))
-
 			_current_operation = operation
 			did_start = True
 			if log_lifecycle is True:
 				logger.info("Manual motion started", extra={"operation": operation})
-			try:
-				yield
-			except asyncio.CancelledError:
-				if aborted is True and task is not None and task.uncancel() == 0:
-					raise api_error(status.HTTP_409_CONFLICT, "emergency_stop", "") from None
-				raise
+			yield
+	except asyncio.CancelledError as exc:
+		did_fail = True
+		if aborted is True and task is not None and task.uncancel() == 0:
+			raise api_error(status.HTTP_409_CONFLICT, "emergency_stop", "") from exc
+		raise
 	except BaseException:
 		did_fail = True
 		raise
 	finally:
+		if remove_listener is not None:
+			remove_listener()
 		if did_start is True and log_lifecycle is True:
 			logger.info(
 				"Manual motion finished",

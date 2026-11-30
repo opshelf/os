@@ -813,3 +813,142 @@ async def test_manual_motion_guard_abort_listener_scope(kwargs: dict, registers:
 		assert worker._emergency_stop_listeners == set()
 	finally:
 		RobotWorker._instance = None
+
+
+@pytest.mark.anyio
+async def test_estop_during_the_gripper_read_aborts_the_guard_before_the_body_runs() -> None:
+	"""An e-stop landing in the pre-body gripper read fires no later: the poll loop does not re-fire
+	while the button stays pressed, so the body would park on the interlock holding the lock."""
+	import fastapi
+	from hardware.curtain import MotionSafetyInterlock
+	from openshelf_os.robot.worker import PHYSICAL_ESTOP_REASON, RobotWorker
+	from openshelf_os_server.core.manual_motion import get_manual_motion_operation, manual_motion_guard
+
+	robot = _InterlockRobot(MotionSafetyInterlock())
+	read_started = asyncio.Event()
+
+	async def read_tray_held() -> bool:
+		read_started.set()
+		await asyncio.Event().wait()
+		return False
+
+	robot.read_tray_held = read_tray_held
+	RobotWorker._instance = None
+	worker = RobotWorker(robot)
+	body_ran = False
+
+	async def run_guard() -> None:
+		nonlocal body_ran
+		async with manual_motion_guard("calibration_move", worker=worker):
+			body_ran = True
+
+	try:
+		guard_task = asyncio.create_task(run_guard())
+		await asyncio.wait_for(read_started.wait(), timeout=1.0)
+		assert len(worker._emergency_stop_listeners) == 1
+
+		worker._is_estop_active = True
+		await worker.emergency_stop(PHYSICAL_ESTOP_REASON)
+
+		with pytest.raises(fastapi.HTTPException) as raised:
+			await asyncio.wait_for(guard_task, timeout=1.0)
+		assert raised.value.status_code == 409
+		assert raised.value.detail["code"] == "emergency_stop"
+		# The HTTP handler logs only a chained cause, e.g. a motor fault chained onto the cancellation.
+		assert isinstance(raised.value.__cause__, asyncio.CancelledError)
+		assert body_ran is False
+		assert get_manual_motion_operation() is None
+		assert worker._emergency_stop_listeners == set()
+	finally:
+		RobotWorker._instance = None
+
+
+@pytest.mark.anyio
+async def test_a_repeated_estop_trigger_while_the_aborted_request_unwinds_still_answers_409() -> None:
+	"""The worker's poll re-fires an e-stop after any inactive read. A second cancel while the motor's
+	stop is still unwinding would leave cancelling() at 2 and surface a bare CancelledError (HTTP 500)."""
+	import fastapi
+	from hardware.curtain import MotionSafetyInterlock
+	from openshelf_os.robot.worker import PHYSICAL_ESTOP_REASON, RobotWorker
+	from openshelf_os_server.core.manual_motion import get_manual_motion_operation, manual_motion_guard
+
+	RobotWorker._instance = None
+	worker = RobotWorker(_InterlockRobot(MotionSafetyInterlock()))
+	parked = asyncio.Event()
+	unwinding = asyncio.Event()
+	finish_unwind = asyncio.Event()
+	did_unwind = False
+
+	async def run_guard() -> None:
+		nonlocal did_unwind
+		async with manual_motion_guard("calibration_move", worker=worker):
+			try:
+				parked.set()
+				await asyncio.Event().wait()
+			except asyncio.CancelledError:
+				unwinding.set()
+				await finish_unwind.wait()  # a second cancel would interrupt here
+				did_unwind = True
+				raise
+
+	try:
+		guard_task = asyncio.create_task(run_guard())
+		await asyncio.wait_for(parked.wait(), timeout=1.0)
+
+		worker._is_estop_active = True
+		await worker.emergency_stop(PHYSICAL_ESTOP_REASON)
+		await asyncio.wait_for(unwinding.wait(), timeout=1.0)
+		await worker.emergency_stop(PHYSICAL_ESTOP_REASON)
+		assert guard_task.cancelling() == 1
+		finish_unwind.set()
+
+		with pytest.raises(fastapi.HTTPException) as raised:
+			await asyncio.wait_for(guard_task, timeout=1.0)
+		assert raised.value.status_code == 409
+		assert raised.value.detail["code"] == "emergency_stop"
+		assert did_unwind is True
+		assert get_manual_motion_operation() is None
+		assert worker._emergency_stop_listeners == set()
+	finally:
+		RobotWorker._instance = None
+
+
+@pytest.mark.anyio
+async def test_a_new_estop_after_the_first_aborted_request_aborts_the_next_request_too() -> None:
+	"""The once-only suppression is per request: a later e-stop on a new guarded motion still aborts it."""
+	import fastapi
+	from hardware.curtain import MotionSafetyInterlock
+	from openshelf_os.robot.worker import PHYSICAL_ESTOP_REASON, RobotWorker
+	from openshelf_os_server.core.manual_motion import get_manual_motion_operation, manual_motion_guard
+
+	safety = MotionSafetyInterlock()
+	RobotWorker._instance = None
+	worker = RobotWorker(_InterlockRobot(safety))
+	parked = asyncio.Event()
+
+	async def run_guard() -> None:
+		async with manual_motion_guard("calibration_move", worker=worker):
+			parked.set()
+			await asyncio.Event().wait()
+
+	try:
+		for _ in range(2):
+			parked.clear()
+			guard_task = asyncio.create_task(run_guard())
+			await asyncio.wait_for(parked.wait(), timeout=1.0)
+
+			worker._is_estop_active = True
+			await worker.emergency_stop(PHYSICAL_ESTOP_REASON)
+			with pytest.raises(fastapi.HTTPException) as raised:
+				await asyncio.wait_for(guard_task, timeout=1.0)
+			assert raised.value.status_code == 409
+			assert raised.value.detail["code"] == "emergency_stop"
+			assert get_manual_motion_operation() is None
+
+			# Button released and the robot recovered: the next manual motion is admitted again.
+			worker._is_estop_active = False
+			worker.clear_emergency_stop_state()
+			worker.clear_needs_home()
+			safety.unblock()
+	finally:
+		RobotWorker._instance = None
