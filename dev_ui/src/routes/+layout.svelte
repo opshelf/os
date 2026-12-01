@@ -17,6 +17,7 @@
 		type WorkerStatusPayload
 	} from '$lib';
 	import { devicePath, stripDeviceId } from '$lib/nav';
+	import { getLang, setLang, t } from '$lib/i18n.svelte';
 	import { createToastSource, postToast } from '$lib/toasts';
 	import NeedsHomeToast from '$lib/components/NeedsHomeToast.svelte';
 	import SafetyAckAlert from '$lib/components/SafetyAckAlert.svelte';
@@ -133,7 +134,7 @@
 				try {
 					await loginAsDeveloper();
 				} catch (error) {
-					postToast('error', error instanceof Error ? error.message : 'The developer sign-in failed.');
+					postToast('error', error instanceof Error ? error.message : t('The developer sign-in failed.'));
 				}
 			}
 
@@ -190,7 +191,7 @@
 
 <svelte:head>
 	<link rel="icon" href="/favicon.png" type="image/png" sizes="32x32" />
-	<title>Dev UI • Openshelf</title>
+	<title>{t('Dev UI • Openshelf')}</title>
 </svelte:head>
 
 <nav>
@@ -201,13 +202,13 @@
 					href={devicePath(link.href)}
 					class:active={isActiveLink(link.href, $page.url.pathname)}
 				>
-					{link.label}
+					{t(link.label)}
 				</a>
 			</li>
 		{/each}
 
 		<li>
-			<a href={devicePath(moreLinks[0].href)} class:active={isMoreOpen}>more</a>
+			<a href={devicePath(moreLinks[0].href)} class:active={isMoreOpen}>{t('more')}</a>
 		</li>
 
 		<li class="spacer-flexible"></li>
@@ -218,9 +219,17 @@
 
 		{#if isOnRobot === true}
 			<li>
-				<a href={`http://${document.location.hostname}:8888/`} class="close-btn">Close</a>
+				<a href={`http://${document.location.hostname}:8888/`} class="close-btn">{t('Close')}</a>
 			</li>
 		{/if}
+
+		<li>
+			<button
+				type="button"
+				class="lang-toggle"
+				onclick={() => setLang(getLang() === 'en' ? 'zh' : 'en')}>{getLang() === 'en' ? '中文' : 'EN'}</button
+			>
+		</li>
 	</ul>
 
 	{#if isMoreOpen === true}
@@ -232,7 +241,7 @@
 							href={devicePath(link.href)}
 							class:active={isActiveLink(link.href, $page.url.pathname)}
 						>
-							{link.label}
+							{t(link.label)}
 						</a>
 					</li>
 				{/if}
@@ -250,15 +259,15 @@
 
 {#if apiState === 'down'}
 	<div class="connection-overlay">
-		<div class="connection-message">DEVICE OR API IS UNREACHABLE</div>
+		<div class="connection-message">{t('DEVICE OR API IS UNREACHABLE')}</div>
 	</div>
 {:else if authReady === false}
 	<div class="connection-overlay">
-		<div class="connection-message">AUTHENTICATING, PLEASE WAIT</div>
+		<div class="connection-message">{t('AUTHENTICATING, PLEASE WAIT')}</div>
 	</div>
 {:else if apiState === 'unknown'}
 	<div class="connection-overlay">
-		<div class="connection-message">CONNECTING, PLEASE WAIT</div>
+		<div class="connection-message">{t('CONNECTING, PLEASE WAIT')}</div>
 	</div>
 {/if}
 

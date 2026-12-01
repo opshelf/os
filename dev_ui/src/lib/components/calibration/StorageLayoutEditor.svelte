@@ -7,7 +7,7 @@
 </script>
 
 <script lang="ts">
-	import { onMount } from 'svelte';
+	import { onMount, untrack } from 'svelte';
 	import { browser } from '$app/environment';
 	import { page } from '$app/state';
 	import { generateRandomBarcode } from '$lib/barcode';
@@ -43,6 +43,8 @@
 	import type { SideIndex, SideVocabulary } from '$lib/side';
 	import ErrorMessage from '$lib/components/ErrorMessage.svelte';
 	import { postToast } from '$lib/toasts';
+	import { t } from '$lib/i18n.svelte';
+	import { translate } from '$lib/i18n/messages';
 	import {
 		createReconnectingEventSource,
 		type ReconnectingEventSource
@@ -435,12 +437,29 @@
 
 	const EDITOR_FIELDS: EditorField[] = ['status', 'x', 'y', 'z', 'width', 'height', 'length'];
 	const XYZ_COLUMNS: NumericEditorField[] = ['x', 'y', 'z'];
-	const DIMENSION_COLUMNS: Array<{ field: DimensionField; label: string }> = [
-		{ field: 'width', label: 'width' },
-		{ field: 'height', label: 'height' },
-		{ field: 'length', label: 'length' }
-	];
+	const DIMENSION_COLUMNS: DimensionField[] = ['width', 'height', 'length'];
 	const CELL_STATUSES = ['available', 'occupied', 'maintenance', 'disabled'];
+
+	// Axis letters stay ASCII in every language; dimension names are operator copy.
+	function dimensionLabel(field: DimensionField): string {
+		return t(field);
+	}
+
+	// 'Mixed' is both what the inputs show and what the dirty/valid checks compare against, so
+	// the token is localized but recognized in either language (the status select keeps its own
+	// lowercase 'mixed' option value, which is sent to the API untranslated).
+	function mixedLabel(): string {
+		return t('Mixed');
+	}
+
+	function isMixedToken(raw: string): boolean {
+		const trimmed = raw.trim().toLowerCase();
+		return (
+			trimmed === 'mixed' ||
+			trimmed === translate('Mixed', 'zh').toLowerCase() ||
+			trimmed === mixedLabel().toLowerCase()
+		);
+	}
 
 	let editorValues = $state<Record<EditorField, string>>({
 		status: '',
@@ -584,23 +603,28 @@
 		const barcode = trayBarcode.trim();
 		const saved = currentTray;
 		if (saved === null) {
-			postToast('error', 'Save the bin before printing; this cell has no saved multi-item bin.');
+			postToast('error', t('Save the bin before printing; this cell has no saved multi-item bin.'));
 			return;
 		}
 		if (barcode !== saved.barcode) {
-			postToast('error', `Save the bin before printing; the saved barcode for this cell is ${saved.barcode}.`);
+			postToast(
+				'error',
+				t('Save the bin before printing; the saved barcode for this cell is {barcode}.', {
+					barcode: saved.barcode
+				})
+			);
 			return;
 		}
 		isPrintingTrayLabel = true;
 		try {
 			const result = await printPrinterLabel(barcode);
 			if (result.printed === false) {
-				postToast('error', 'The printer is turned off, so the label was not printed.');
+				postToast('error', t('The printer is turned off, so the label was not printed.'));
 			} else {
-				postToast('status', `Printed ${result.barcode}.`);
+				postToast('status', t('Printed {barcode}.', { barcode: result.barcode }));
 			}
 		} catch (err) {
-			postToast('error', err instanceof Error ? err.message : 'Failed to print label.');
+			postToast('error', err instanceof Error ? err.message : t('Failed to print label.'));
 		} finally {
 			isPrintingTrayLabel = false;
 		}
@@ -689,7 +713,7 @@
 			return;
 		}
 		if (editorValues[field].trim() === '' && selectionValues[field] === 'mixed') {
-			editorValues[field] = 'Mixed';
+			editorValues[field] = mixedLabel();
 		}
 		// An out-of-range dimension is reported once the technician leaves the field, so
 		// typing a value like ".5" does not fire a toast halfway through.
@@ -726,11 +750,12 @@
 	);
 
 	// A new selection (or a reloaded grid under the same selection) starts the form clean.
+	// Untracked so the language toggle (t('Mixed') reads lang) cannot discard unsaved input.
 	$effect(() => {
 		if (selectionFingerprint === '') {
 			return;
 		}
-		populateEditorFromSelection();
+		untrack(populateEditorFromSelection);
 	});
 
 	function formatFieldValue(value: number): string {
@@ -744,7 +769,7 @@
 			return value === 'mixed' ? 'mixed' : String(value);
 		}
 		if (value === 'mixed') {
-			return 'Mixed';
+			return mixedLabel();
 		}
 		if (value === null) {
 			return '';
@@ -770,7 +795,7 @@
 		if (trimmed === '') {
 			return false;
 		}
-		if (trimmed.toLowerCase() === 'mixed') {
+		if (isMixedToken(trimmed)) {
 			return false;
 		}
 		const parsed = Number(trimmed);
@@ -792,22 +817,22 @@
 
 	function dimensionFieldIssue(field: DimensionField): string {
 		const raw = editorValues[field].trim();
-		if (raw === '' || raw.toLowerCase() === 'mixed') {
+		if (raw === '' || isMixedToken(raw)) {
 			return '';
 		}
 		const parsed = Number(raw);
 		if (Number.isFinite(parsed) === false) {
-			return `${field} must be a number`;
+			return t('{field} must be a number', { field: dimensionLabel(field) });
 		}
 		if (parsed <= 0) {
-			return `${field} must be greater than zero`;
+			return t('{field} must be greater than zero', { field: dimensionLabel(field) });
 		}
 		return '';
 	}
 
 	function isFieldValid(field: EditorField): boolean {
 		const raw = editorValues[field].trim();
-		if (raw === '' || raw.toLowerCase() === 'mixed' || field === 'status') {
+		if (raw === '' || isMixedToken(raw) || field === 'status') {
 			return true;
 		}
 		const parsed = Number(raw);
@@ -833,7 +858,7 @@
 		const trimmed = editorValues[field].trim();
 		return (
 			selectionValues[field] === 'mixed' &&
-			(trimmed === '' || trimmed.toLowerCase() === 'mixed')
+			(trimmed === '' || isMixedToken(trimmed))
 		);
 	}
 
@@ -859,7 +884,7 @@
 			const coordinatesDirty = xDirty || yDirty || zDirty;
 			const hasUncalibratedCell = selectedCells.some((entry) => entry.cell.calibration_point === null);
 			if (coordinatesDirty === true && hasUncalibratedCell && (xDirty && yDirty && zDirty) === false) {
-				error = 'Enter X, Y and Z to give this cell a calibration point.';
+				error = t('Enter X, Y and Z to give this cell a calibration point.');
 				return;
 			}
 			const statusDirty = isFieldDirty('status') === true;
@@ -935,7 +960,7 @@
 			bins = (await getBins()).bins;
 			storageGrid = await getStorageGrid();
 		} catch (err) {
-			fail(err, 'Failed to save cells.');
+			fail(err, t('Failed to save cells.'));
 			// The save partially mutated server state (e.g. a barcode swap whose
 			// unassign succeeded but assign was rejected); refresh so the overlay
 			// reflects reality instead of the stale bins.
@@ -951,9 +976,14 @@
 	}
 
 	async function didDeleteSelectedCells(): Promise<void> {
-		const label = selectionCount === 1 ? 'cell' : 'cells';
 		const confirmed = confirm(
-			`Are you sure you want to delete the ${selectionCount} selected ${label}?`
+			selectionCount === 1
+				? t('Are you sure you want to delete the {count} selected cell?', {
+						count: selectionCount
+					})
+				: t('Are you sure you want to delete the {count} selected cells?', {
+						count: selectionCount
+					})
 		);
 		if (confirmed !== true) {
 			return;
@@ -972,7 +1002,7 @@
 			clearCurrentSideSelection();
 			closeOverlay();
 		} catch (err) {
-			fail(err, 'Failed to delete cells.');
+			fail(err, t('Failed to delete cells.'));
 			// A partial failure deleted some cells already; reload + prune so the
 			// deleted ones don't linger as ghosts and a retry isn't blocked by them.
 			try {
@@ -1022,15 +1052,31 @@
 			cellCount += getShelfCells(shelfIdx)?.length ?? 0;
 		}
 
-		const parts: string[] = [];
-		if (shelfTargets.length > 0) {
-			parts.push(`${shelfTargets.length} ${shelfTargets.length === 1 ? 'shelf' : 'shelves'}`);
-		}
-		if (cellCount > 0) {
-			parts.push(`${cellCount} ${cellCount === 1 ? 'cell' : 'cells'}`);
+		const shelfCount = shelfTargets.length;
+		const params = { shelfCount, cellCount };
+		let deleteSummary: string;
+		if (shelfCount > 0 && cellCount > 0) {
+			deleteSummary =
+				shelfCount === 1
+					? cellCount === 1
+						? t('Are you sure you want to delete {shelfCount} shelf and {cellCount} cell?', params)
+						: t('Are you sure you want to delete {shelfCount} shelf and {cellCount} cells?', params)
+					: cellCount === 1
+						? t('Are you sure you want to delete {shelfCount} shelves and {cellCount} cell?', params)
+						: t('Are you sure you want to delete {shelfCount} shelves and {cellCount} cells?', params);
+		} else if (shelfCount > 0) {
+			deleteSummary =
+				shelfCount === 1
+					? t('Are you sure you want to delete {shelfCount} shelf?', params)
+					: t('Are you sure you want to delete {shelfCount} shelves?', params);
+		} else {
+			deleteSummary =
+				cellCount === 1
+					? t('Are you sure you want to delete {cellCount} cell?', params)
+					: t('Are you sure you want to delete {cellCount} cells?', params);
 		}
 
-		const confirmed = confirm(`Are you sure you want to delete ${parts.join(' and ')}?`);
+		const confirmed = confirm(deleteSummary);
 		if (confirmed !== true) {
 			return;
 		}
@@ -1051,13 +1097,13 @@
 				deletedShelves.push(shelfIdx);
 			}
 		} catch (err) {
-			fail(err, 'Failed to delete.');
+			fail(err, t('Failed to delete.'));
 		}
 
 		try {
 			storageGrid = await getStorageGrid();
 		} catch (err) {
-			fail(err, 'Failed to load storage grid.');
+			fail(err, t('Failed to load storage grid.'));
 		}
 		for (const shelfIdx of deletedShelves) {
 			remapSelectionAfterShelfDelete(shelfIdx);
@@ -1220,7 +1266,7 @@
 			setTimeout(() => {
 				if (pendingTestCommand !== null && pendingTestCommand.commandId === commandId) {
 					pendingTestCommand = null;
-					resolve({ ok: false, error: 'Timed out waiting for the command result.' });
+					resolve({ ok: false, error: t('Timed out waiting for the command result.') });
 			}
 			}, TEST_COMMAND_TIMEOUT_MS);
 		});
@@ -1315,7 +1361,7 @@
 		} catch (err) {
 			isStartingTestQueue = false;
 			queueAborting = false;
-			postToast('error', err instanceof Error ? err.message : 'Failed to start test queue.');
+			postToast('error', err instanceof Error ? err.message : t('Failed to start test queue.'));
 			void syncTestQueue();
 		}
 	}
@@ -1334,7 +1380,7 @@
 			// ended unseen; its outcome is unknown.
 			followedQueueJobId = null;
 			queueAborting = false;
-			postToast('error', 'The test queue stopped because the API restarted.');
+			postToast('error', t('The test queue stopped because the API restarted.'));
 		}
 		followedQueueJobId = jobId;
 		lastFollowedTestQueueJobId = jobId;
@@ -1376,10 +1422,18 @@
 					? sideInitialFor(event.side, vocabulary)
 					: sideInitialLetter;
 			const label = failed ? `${side}:${failed.shelf_idx}:${failed.cell_idx}` : 'test';
-			const reason = typeof event.error === 'string' ? `: ${event.error.replace(/\.+$/, '')}` : '';
-			postToast('error', `Failed at ${label}${reason}.`);
+			const reason = typeof event.error === 'string' ? t(event.error).replace(/[.。]+$/, '') : '';
+			postToast(
+				'error',
+				reason === ''
+					? t('Failed at {label}.', { label })
+					: t('Failed at {label}: {reason}.', { label, reason })
+			);
 		} else {
-			postToast('status', state === 'cancelled' ? 'Test aborted.' : 'All tests passed.');
+			postToast(
+				'status',
+				state === 'cancelled' ? t('Test aborted.') : t('All tests passed.')
+			);
 		}
 		finalizedTestQueueJobId = jobId;
 		if (jobId === lastFollowedTestQueueJobId) {
@@ -1399,7 +1453,7 @@
 			) {
 				// A queue followed before unmounting is gone unreported (server restart or superseded).
 				lastFollowedTestQueueJobId = null;
-				postToast('error', 'The test queue stopped because the API restarted.');
+				postToast('error', t('The test queue stopped because the API restarted.'));
 			}
 			if (snapshot.state === 'running') {
 				if (snapshot.job_id !== finalizedTestQueueJobId) {
@@ -1429,7 +1483,7 @@
 			}
 			followedQueueJobId = null;
 			queueAborting = false;
-			postToast('error', 'The test queue stopped because the API restarted.');
+			postToast('error', t('The test queue stopped because the API restarted.'));
 		} catch {
 			// A failed read only delays catching up until the next reconnect or reopen.
 		}
@@ -1454,13 +1508,18 @@
 				const cellLabel = `${sideInitialLetter}:${target.shelf}:${target.cell.cell_idx}`;
 				const result = await runCellTest(mode, target);
 				if (result.ok === false) {
-					const reason = result.error ? `: ${result.error.replace(/\.+$/, '')}` : '';
-					postToast('error', `Failed at ${cellLabel}${reason}.`);
+					const reason = result.error ? t(result.error).replace(/[.。]+$/, '') : '';
+					postToast(
+						'error',
+						reason === ''
+							? t('Failed at {label}.', { label: cellLabel })
+							: t('Failed at {label}: {reason}.', { label: cellLabel, reason })
+					);
 					return;
 				}
 			}
 			// One summary toast per walk: a failure returned above with its own toast.
-			postToast('status', walkAborting ? 'Test aborted.' : 'All tests passed.');
+			postToast('status', walkAborting ? t('Test aborted.') : t('All tests passed.'));
 		} finally {
 			clientWalkRunning = false;
 			walkAborting = false;
@@ -1481,7 +1540,7 @@
 
 	function requestTestQueueAbort(): void {
 		abortCalibrationTestQueue().catch((err) => {
-			postToast('error', err instanceof Error ? err.message : 'Failed to abort test queue.');
+			postToast('error', err instanceof Error ? err.message : t('Failed to abort test queue.'));
 			// A 409 usually means the queue already ended; reconcile with the server.
 			queueAborting = false;
 			void syncTestQueue();
@@ -1558,7 +1617,7 @@
 			storageGrid = grid;
 			bins = binList.bins;
 		} catch (err) {
-			loadError = err instanceof Error ? err.message : 'Failed to load storage grid.';
+			loadError = err instanceof Error ? err.message : t('Failed to load storage grid.');
 		} finally {
 			loading = false;
 		}
@@ -1576,7 +1635,7 @@
 			storageGrid = await getStorageGrid();
 			pruneSelection();
 		} catch (err) {
-			fail(err, 'Failed to add shelf.');
+			fail(err, t('Failed to add shelf.'));
 		} finally {
 			busy = false;
 		}
@@ -1663,7 +1722,7 @@
 			}
 			pruneSelection();
 		} catch (err) {
-			fail(err, 'Failed to add cell.');
+			fail(err, t('Failed to add cell.'));
 		} finally {
 			busy = false;
 		}
@@ -1671,7 +1730,9 @@
 
 	async function didDeleteShelf(shelfIdx: number): Promise<void> {
 		const confirmed = confirm(
-			`Are you sure you want to delete shelf ${sideInitialLetter}:${shelfIdx}?`
+			t('Are you sure you want to delete shelf {shelf}?', {
+				shelf: `${sideInitialLetter}:${shelfIdx}`
+			})
 		);
 		if (confirmed !== true) {
 			return;
@@ -1684,7 +1745,7 @@
 			storageGrid = await getStorageGrid();
 			remapSelectionAfterShelfDelete(shelfIdx);
 		} catch (err) {
-			fail(err, 'Failed to delete shelf.');
+			fail(err, t('Failed to delete shelf.'));
 		} finally {
 			busy = false;
 		}
@@ -1702,30 +1763,30 @@
 	</div>
 	<span class="toolbar-separator">—</span>
 	<button type="button" onclick={didAddShelf} disabled={loading === true || busy === true}>
-		add shelf
+		{t('add shelf')}
 	</button>
 	<button type="button" onclick={didEdit} disabled={hasSelection === false}>
-		edit
+		{t('edit')}
 	</button>
 	<button type="button" onclick={didDeselect} disabled={hasSelection === false}>
-		deselect
+		{t('deselect')}
 	</button>
 	<button
 		type="button"
 		onclick={() => void didBulkDeleteSelected()}
 		disabled={hasSelection === false || busy === true}
 	>
-		delete
+		{t('delete')}
 	</button>
 </div>
 
 {#if loading === true}
-	<p>loading storage grid...</p>
+	<p>{t('loading storage grid...')}</p>
 {:else if loadError !== ''}
 	<ErrorMessage message={loadError} />
 {:else if storageGrid !== null}
 	{#if getShelves().length === 0}
-		<p class="empty">no shelves on the {sideInitialLetter} side</p>
+		<p class="empty">{t('no shelves on the {side} side', { side: sideInitialLetter })}</p>
 	{:else}
 		<div class="shelf-list">
 			{#each getShelves() as shelf (shelf.shelf_idx)}
@@ -1767,14 +1828,14 @@
 							onclick={() => didAddCell(shelf.shelf_idx)}
 							disabled={busy === true}
 						>
-							add cell
+							{t('add cell')}
 						</button>
 						<button
 							type="button"
 							onclick={() => didDeleteShelf(shelf.shelf_idx)}
 							disabled={busy === true}
 						>
-							delete shelf
+							{t('delete shelf')}
 						</button>
 					</div>
 				</div>
@@ -1791,7 +1852,9 @@
 	<div class="selection-backdrop"></div>
 	<aside class="selection-overlay">
 		<p class="selection-count">
-			{selectionCount} {selectionCount === 1 ? 'cell' : 'cells'} selected
+			{selectionCount === 1
+			? t('{count} cell selected', { count: selectionCount })
+			: t('{count} cells selected', { count: selectionCount })}
 		</p>
 		<hr class="editor-hr" />
 		{#if error !== ''}
@@ -1805,13 +1868,13 @@
 			}}
 		>
 			<label class="editor-row">
-				<span>status</span>
+				<span>{t('status')}</span>
 				<select bind:value={editorValues.status} disabled={busy === true}>
 					{#each CELL_STATUSES as status (status)}
-						<option value={status}>{status}</option>
+						<option value={status}>{t(status)}</option>
 					{/each}
 					{#if selectionValues.status === 'mixed'}
-					<option value="mixed">mixed</option>
+					<option value="mixed">{t('mixed')}</option>
 					{/if}
 				</select>
 			</label>
@@ -1840,40 +1903,40 @@
 					onclick={() => void didMoveToCell()}
 					disabled={isMovingToCell === true || moveTarget === null}
 				>
-					move to cell
+					{t('move to cell')}
 				</button>
 			{/if}
 			<hr class="editor-hr" />
 			<section class="editor-tests">
-				<p class="editor-section-label">testing</p>
+				<p class="editor-section-label">{t('testing')}</p>
 				<div class="editor-group editor-group-tests">
 					<button
 						type="button"
 						onclick={() => void didStartTest('quick')}
 						disabled={testRunning || hasTestableSelection === false}
 					>
-						quick
+						{t('quick')}
 					</button>
 					<button
 						type="button"
 						onclick={() => void didStartTest('cycle')}
 						disabled={testRunning || hasTestableSelection === false}
 					>
-						cycle
+						{t('cycle')}
 					</button>
 					<button
 						type="button"
 						onclick={() => void didStartTest('store')}
 						disabled={testRunning || hasTestableSelection === false}
 					>
-						store
+						{t('store')}
 					</button>
 					<button
 						type="button"
 						onclick={() => void didStartTest('retrieve')}
 						disabled={testRunning || hasTestableSelection === false}
 					>
-						retrieve
+						{t('retrieve')}
 					</button>
 					{#if testRunning}
 						<button
@@ -1882,7 +1945,7 @@
 							onclick={() => didAbortTest()}
 							disabled={testAborting}
 						>
-							abort test
+							{t('abort test')}
 						</button>
 					{/if}
 				</div>
@@ -1895,21 +1958,21 @@
 					onchange={didToggleLock}
 					disabled={busy === true}
 				/>
-				<span>lock calibration</span>
+				<span>{t('lock calibration')}</span>
 			</label>
 			<hr class="editor-hr" />
 			<div class="editor-group">
-				{#each DIMENSION_COLUMNS as column (column.field)}
+				{#each DIMENSION_COLUMNS as field (field)}
 					<label class="editor-col">
-						<span>{column.label}</span>
+						<span>{dimensionLabel(field)}</span>
 						<input
 							type="text"
 						inputmode="decimal"
-						class:mixed={isMixedDisplay(column.field)}
-						bind:value={editorValues[column.field]}
-						onfocus={() => didFocusField(column.field)}
-						onblur={() => didBlurField(column.field)}
-						oninput={(event) => filterDecimalInput(column.field, event)}
+						class:mixed={isMixedDisplay(field)}
+						bind:value={editorValues[field]}
+						onfocus={() => didFocusField(field)}
+						onblur={() => didBlurField(field)}
+						oninput={(event) => filterDecimalInput(field, event)}
 						disabled={busy === true}
 					/>
 					</label>
@@ -1923,12 +1986,12 @@
 						bind:checked={trayEnabled}
 						disabled={busy === true}
 				/>
-					<span>multi-item bin</span>
+					<span>{t('multi-item bin')}</span>
 				</label>
 				{#if trayEnabled}
 					<div class="editor-group editor-group-1">
 						<label class="editor-col">
-							<span>bin barcode</span>
+							<span>{t('bin barcode')}</span>
 							<input
 								type="text"
 								maxlength="255"
@@ -1942,7 +2005,7 @@
 							onclick={() => (trayBarcode = generateRandomBarcode())}
 							disabled={busy === true}
 						>
-							random
+							{t('random')}
 						</button>
 						<button
 							type="button"
@@ -1950,12 +2013,12 @@
 							onclick={() => void didPrintTrayLabel()}
 							disabled={/^[\x20-\x7E]{1,255}$/.test(trayBarcode.trim()) === false || busy === true || isPrintingTrayLabel === true}
 						>
-							print label
+							{t('print label')}
 						</button>
 					</div>
 					<div class="editor-group editor-group-2">
 						<label class="editor-col">
-							<span>rows</span>
+							<span>{t('rows')}</span>
 							<input
 								type="text"
 								inputmode="numeric"
@@ -1965,7 +2028,7 @@
 						/>
 						</label>
 						<label class="editor-col">
-							<span>columns</span>
+							<span>{t('columns')}</span>
 							<input
 							type="text"
 						inputmode="numeric"
@@ -1985,7 +2048,7 @@
 				onclick={() => void didDeleteSelectedCells()}
 				disabled={busy === true}
 			>
-				{selectionCount === 1 ? 'delete cell' : 'delete cells'}
+				{selectionCount === 1 ? t('delete cell') : t('delete cells')}
 			</button>
 			<div class="editor-spacer"></div>
 			<button
@@ -1993,13 +2056,13 @@
 			onclick={() => didResetEditor()}
 			disabled={busy === true || editorDirty === false}
 			>
-				reset
+				{t('reset changes')}
 			</button>
 			<button
 				type="submit"
 				disabled={busy === true || editorDirty === false || editorValid === false}
 			>
-				save
+				{t('save')}
 			</button>
 		</div>
 		</form>

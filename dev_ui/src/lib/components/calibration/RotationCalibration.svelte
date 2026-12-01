@@ -9,6 +9,7 @@
 	} from '$lib/api';
 	import ErrorMessage from '$lib/components/ErrorMessage.svelte';
 	import StatusMessage from '$lib/components/StatusMessage.svelte';
+	import { t } from '$lib/i18n.svelte';
 
 	let angles: RotationAngles | null = null;
 	let loading = false;
@@ -36,7 +37,7 @@
 			frontAngle = angles.front;
 			backAngle = angles.back;
 		} catch (err) {
-			error = err instanceof Error ? err.message : 'Failed to load rotation angles.';
+			error = err instanceof Error ? err.message : t('Failed to load rotation angles.');
 		} finally {
 			loading = false;
 		}
@@ -49,7 +50,7 @@
 		}
 
 		message = '';
-		error = 'Enter a number for the angle.';
+		error = t('Enter a number for the angle.');
 		return false;
 	}
 
@@ -64,9 +65,9 @@
 
 		try {
 			await rotateToAngle(frontAngle);
-			message = `Rotated to front angle ${frontAngle} deg.`;
+			message = t('Rotated to front angle {angle} deg.', { angle: frontAngle });
 		} catch (err) {
-			error = err instanceof Error ? err.message : 'Failed to rotate.';
+			error = err instanceof Error ? err.message : t('Failed to rotate.');
 		} finally {
 			isRotating = false;
 		}
@@ -83,9 +84,9 @@
 
 		try {
 			await rotateToAngle(backAngle);
-			message = `Rotated to back angle ${backAngle} deg.`;
+			message = t('Rotated to back angle {angle} deg.', { angle: backAngle });
 		} catch (err) {
-			error = err instanceof Error ? err.message : 'Failed to rotate.';
+			error = err instanceof Error ? err.message : t('Failed to rotate.');
 		} finally {
 			isRotating = false;
 		}
@@ -102,9 +103,9 @@
 
 		try {
 			await saveRotationAngles(frontAngle, backAngle);
-			message = 'Rotation angles saved.';
+			message = t('Rotation angles saved.');
 		} catch (err) {
-			error = err instanceof Error ? err.message : 'Failed to save rotation angles.';
+			error = err instanceof Error ? err.message : t('Failed to save rotation angles.');
 		} finally {
 			isSaving = false;
 		}
@@ -118,9 +119,9 @@
 			angles = await getRotationAngles();
 			frontAngle = angles.front;
 			backAngle = angles.back;
-			message = 'Angles reset from config.';
+			message = t('Angles reset from config.');
 		} catch (err) {
-			error = err instanceof Error ? err.message : 'Failed to reset angles.';
+			error = err instanceof Error ? err.message : t('Failed to reset angles.');
 		}
 	}
 
@@ -141,17 +142,17 @@
 	<table>
 		<thead>
 			<tr>
-				<th colspan="2">rotation calibration</th>
+				<th colspan="2">{t('rotation calibration')}</th>
 			</tr>
 		</thead>
 		<tbody>
 			{#if loading === true}
 				<tr>
-					<td colspan="2">loading rotation angles...</td>
+					<td colspan="2">{t('loading rotation angles...')}</td>
 				</tr>
 			{:else if angles !== null}
 				<tr>
-					<td class="label-cell">rotation angle a (front)</td>
+					<td class="label-cell">{t('rotation angle a (front)')}</td>
 					<td>
 						<input
 							type="number"
@@ -165,12 +166,12 @@
 							on:click={didClickRotateFront}
 							disabled={isRotating === true || isSaving === true}
 						>
-							rotate
+							{t('rotate')}
 						</button>
 					</td>
 				</tr>
 				<tr>
-					<td class="label-cell">rotation angle b (back)</td>
+					<td class="label-cell">{t('rotation angle b (back)')}</td>
 					<td>
 						<input
 							type="number"
@@ -184,7 +185,7 @@
 							on:click={didClickRotateBack}
 							disabled={isRotating === true || isSaving === true}
 						>
-							rotate
+							{t('rotate')}
 						</button>
 					</td>
 				</tr>
@@ -200,14 +201,14 @@
 			on:click={didClickReset}
 			disabled={isRotating === true || isSaving === true}
 		>
-			reset
+			{t('reset')}
 		</button>
 		<button
 			type="button"
 			on:click={didClickSave}
 			disabled={isRotating === true || isSaving === true}
 		>
-			save
+			{t('save')}
 		</button>
 	</div>
 {/if}

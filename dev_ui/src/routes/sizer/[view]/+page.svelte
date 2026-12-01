@@ -4,6 +4,7 @@
 	import SizerCalibrationTab from '$lib/components/sizer/SizerCalibrationTab.svelte';
 	import SizerMeasurementTab from '$lib/components/sizer/SizerMeasurementTab.svelte';
 	import SizerStatusTab from '$lib/components/sizer/SizerStatusTab.svelte';
+	import { t } from '$lib/i18n.svelte';
 	import { devicePath } from '$lib/nav';
 
 	type SizerView = 'status' | 'measurement' | 'calibration';
@@ -19,7 +20,7 @@
 		const view = viewParam ? views[viewParam] : undefined;
 
 		if (view === undefined) {
-			error(404, 'Sizer tab not found.');
+			error(404, t('Sizer tab not found.'));
 		}
 
 		return view;
@@ -31,13 +32,13 @@
 </script>
 
 <svelte:head>
-	<title>Sizer • Openshelf</title>
+	<title>{t('Sizer • Openshelf')}</title>
 </svelte:head>
 
 <div class="toggle-group">
-	<a class:selected={selectedView === 'status'} href={tabHref('/sizer/status')}>status</a>
-	<a class:selected={selectedView === 'measurement'} href={tabHref('/sizer/measurement')}>measurement</a>
-	<a class:selected={selectedView === 'calibration'} href={tabHref('/sizer/calibration')}>calibration</a>
+	<a class:selected={selectedView === 'status'} href={tabHref('/sizer/status')}>{t('status')}</a>
+	<a class:selected={selectedView === 'measurement'} href={tabHref('/sizer/measurement')}>{t('measurement')}</a>
+	<a class:selected={selectedView === 'calibration'} href={tabHref('/sizer/calibration')}>{t('calibration')}</a>
 </div>
 
 {#if selectedView === 'status'}

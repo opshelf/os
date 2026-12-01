@@ -3,6 +3,7 @@
 	import { onMount } from 'svelte';
 	import { getSizerStatus, type SizerConfig, type SizerStatus } from '$lib/api';
 	import ErrorMessage from '$lib/components/ErrorMessage.svelte';
+	import { t } from '$lib/i18n.svelte';
 
 	let status: SizerStatus | null = $state(null);
 	let statusError = $state('');
@@ -14,7 +15,7 @@
 			status = await getSizerStatus();
 			statusError = '';
 		} catch (err) {
-			statusError = err instanceof Error ? err.message : 'Failed to read sizer status.';
+			statusError = err instanceof Error ? err.message : t('Failed to read sizer status.');
 		}
 	}
 
@@ -35,7 +36,7 @@
 		}
 
 		if (typeof value === 'boolean') {
-			return value ? 'yes' : 'no';
+			return value ? t('yes') : t('no');
 		}
 
 		if (Array.isArray(value)) {
@@ -48,7 +49,7 @@
 			const width = camera.width ?? '-';
 			const height = camera.height ?? '-';
 			const fps = camera.fps ?? '-';
-			const flipped = camera.flip_horizontal === true ? ', flipped' : '';
+			const flipped = camera.flip_horizontal === true ? t(', flipped') : '';
 			return `${device} (${width} × ${height} @ ${fps} fps${flipped})`;
 		}
 
@@ -79,13 +80,13 @@
 </script>
 
 {#if isLoading === true}
-	<p>loading sizer data...</p>
+	<p>{t('loading sizer data...')}</p>
 {:else}
 	<div class="scroll-x" style="margin-bottom: 1.5em">
 		<table>
 			<thead>
 				<tr>
-					<th colspan="2">sizer status</th>
+					<th colspan="2">{t('sizer status')}</th>
 				</tr>
 			</thead>
 			<tbody>
@@ -98,7 +99,7 @@
 					{/each}
 				{:else if statusError === ''}
 					<tr>
-						<td colspan="2">loading...</td>
+						<td colspan="2">{t('loading...')}</td>
 					</tr>
 				{/if}
 			</tbody>
@@ -110,7 +111,7 @@
 	{/if}
 
 	<div class="action-buttons">
-		<button type="button" onclick={didClickRefresh} disabled={isRefreshing === true}>refresh</button>
+		<button type="button" onclick={didClickRefresh} disabled={isRefreshing === true}>{t('refresh')}</button>
 	</div>
 {/if}
 

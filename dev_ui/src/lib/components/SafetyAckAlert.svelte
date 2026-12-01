@@ -2,6 +2,7 @@
 	import { acknowledgeSafety } from '$lib/api';
 	import { robotStatus } from '$lib/stores';
 	import { postToast } from '$lib/toasts';
+	import { t } from '$lib/i18n.svelte';
 
 	// The global /robot/status stream is the single source of truth. The
 	// server decides can_acknowledge: an interruption that is over on every
@@ -47,7 +48,7 @@
 		try {
 			await acknowledgeSafety();
 		} catch (err) {
-			postToast('error', err instanceof Error ? err.message : 'The acknowledgement failed.');
+			postToast('error', err instanceof Error ? err.message : t('The acknowledgement failed.'));
 		} finally {
 			isAcknowledging = false;
 		}
@@ -62,16 +63,16 @@
 	<div class="safety-ack-scrim"></div>
 	<aside class="safety-ack-alert" role="alert">
 		<p class="safety-ack-title">
-			safety interruption{activeSources.length > 0 ? `: ${activeSources.join(', ')}` : ''}
+			{t('safety interruption')}{activeSources.length > 0 ? `: ${activeSources.join(', ')}` : ''}
 		</p>
-		<p class="safety-ack-subtitle">acknowledgement required</p>
+		<p class="safety-ack-subtitle">{t('acknowledgement required')}</p>
 		<div class="safety-ack-actions">
 			<button type="button" onclick={didCancel} disabled={isAcknowledging === true}>
-				cancel
+				{t('cancel')}
 			</button>
 			<div class="safety-ack-spacer"></div>
 			<button type="button" onclick={() => void didAcknowledge()} disabled={isAcknowledging === true}>
-				acknowledge
+				{t('acknowledge')}
 			</button>
 		</div>
 	</aside>

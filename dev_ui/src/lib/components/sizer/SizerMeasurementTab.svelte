@@ -4,6 +4,7 @@
 	import { measureSizer, type SizerMeasurement } from '$lib/api';
 	import ErrorMessage from '$lib/components/ErrorMessage.svelte';
 	import StatusMessage from '$lib/components/StatusMessage.svelte';
+	import { t } from '$lib/i18n.svelte';
 
 	let measurement: SizerMeasurement | null = $state(null);
 	let measurementError = $state('');
@@ -18,9 +19,9 @@
 		try {
 			const result = await measureSizer();
 			measurement = result.measurement;
-			message = result.success === true ? 'Measurement complete.' : '';
+			message = result.success === true ? t('Measurement complete.') : '';
 		} catch (err) {
-			measurementError = err instanceof Error ? err.message : 'Failed to measure.';
+			measurementError = err instanceof Error ? err.message : t('Failed to measure.');
 		} finally {
 			isMeasuring = false;
 		}
@@ -45,22 +46,22 @@
 		<table>
 			<thead>
 				<tr>
-					<th colspan="2">measurement data</th>
+					<th colspan="2">{t('measurement data')}</th>
 				</tr>
 			</thead>
 			<tbody>
 				<tr>
-					<td>detected</td>
+					<td>{t('detected')}</td>
 					<td class:status-ok={measurement.detected === true} class:status-error={measurement.detected === false}>
-						{measurement.detected ? 'yes' : 'no'}
+						{measurement.detected ? t('yes') : t('no')}
 					</td>
 				</tr>
 				<tr>
-					<td>mode</td>
+					<td>{t('mode')}</td>
 					<td>{measurement.mode}</td>
 				</tr>
 				<tr>
-					<td>dimensions</td>
+					<td>{t('dimensions')}</td>
 					<td>
 						{#if measurement.dimensions_mm !== null}
 							{measurement.dimensions_mm.width.toFixed(2)}w × {measurement.dimensions_mm.height.toFixed(2)}h × {formatOptionalNumber(measurement.dimensions_mm.length)}l mm
@@ -70,39 +71,39 @@
 					</td>
 				</tr>
 				<tr>
-					<td>bounding box</td>
+					<td>{t('bounding box')}</td>
 					<td>{measurement.width_px ?? '-'}w × {measurement.height_px ?? '-'}h px</td>
 				</tr>
 				<tr>
-					<td>center</td>
+					<td>{t('center')}</td>
 					<td>{formatOptionalNumber(measurement.center_x, 1)}, {formatOptionalNumber(measurement.center_y, 1)}</td>
 				</tr>
 				<tr>
-					<td>frame</td>
+					<td>{t('frame')}</td>
 					<td>{measurement.frame_width} × {measurement.frame_height} px</td>
 				</tr>
 				<tr>
-					<td>depth</td>
+					<td>{t('depth')}</td>
 					<td>{formatOptionalNumber(measurement.depth_mm)} mm</td>
 				</tr>
 				<tr>
-					<td>depth delta</td>
+					<td>{t('depth delta')}</td>
 					<td>{formatOptionalNumber(measurement.depth_delta_mm)} mm</td>
 				</tr>
 				<tr>
-					<td>sensor</td>
-					<td>{measurement.sensor_index ?? '-'} / channel {measurement.sensor_channel ?? '-'}</td>
+					<td>{t('sensor')}</td>
+					<td>{measurement.sensor_index ?? '-'} / {t('channel')} {measurement.sensor_channel ?? '-'}</td>
 				</tr>
 				<tr>
-					<td>duration</td>
+					<td>{t('duration')}</td>
 					<td>{measurement.duration_ms} ms</td>
 				</tr>
 				<tr>
-					<td>timestamp</td>
+					<td>{t('timestamp')}</td>
 					<td>{measurement.timestamp}</td>
 				</tr>
 				<tr>
-					<td>warnings</td>
+					<td>{t('warnings')}</td>
 					<td>{measurement.calibration_warnings.length > 0 ? measurement.calibration_warnings.join(', ') : '-'}</td>
 				</tr>
 			</tbody>
@@ -113,16 +114,16 @@
 		<table>
 			<thead>
 				<tr>
-					<th colspan="5">tof readings</th>
+					<th colspan="5">{t('tof readings')}</th>
 				</tr>
 			</thead>
 			<tbody>
 				<tr>
-					<th>sensor</th>
-					<th>channel</th>
-					<th>depth</th>
-					<th>delta</th>
-					<th>error</th>
+					<th>{t('sensor')}</th>
+					<th>{t('channel')}</th>
+					<th>{t('depth')}</th>
+					<th>{t('delta')}</th>
+					<th>{t('error')}</th>
 				</tr>
 				{#each measurement.tof_readings as reading}
 					<tr>
@@ -130,7 +131,7 @@
 						<td>{reading.sensor_channel}</td>
 						<td>{formatOptionalNumber(reading.depth_mm)} mm</td>
 						<td>{formatOptionalNumber(reading.depth_delta_mm)} mm</td>
-						<td>{reading.error ?? '-'}</td>
+						<td>{reading.error ? t(reading.error) : '-'}</td>
 					</tr>
 				{:else}
 					<tr>
@@ -143,7 +144,7 @@
 {/if}
 
 <div class="action-buttons">
-	<button type="button" onclick={didClickMeasure} disabled={isMeasuring === true}>MEASURE</button>
+	<button type="button" onclick={didClickMeasure} disabled={isMeasuring === true}>{t('MEASURE')}</button>
 </div>
 
 {#if message !== ''}

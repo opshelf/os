@@ -2,6 +2,7 @@
 	import { error } from '@sveltejs/kit';
 	import { page } from '$app/state';
 	import ScaleTab from '$lib/components/scale/ScaleTab.svelte';
+	import { t } from '$lib/i18n.svelte';
 	import { devicePath } from '$lib/nav';
 
 	type ScaleView = 'status' | 'calibration';
@@ -16,7 +17,7 @@
 		const view = viewParam ? views[viewParam] : undefined;
 
 		if (view === undefined) {
-			error(404, 'Scale tab not found.');
+			error(404, t('Scale tab not found.'));
 		}
 
 		return view;
@@ -28,12 +29,12 @@
 </script>
 
 <svelte:head>
-	<title>Scale • Openshelf</title>
+	<title>{t('Scale • Openshelf')}</title>
 </svelte:head>
 
 <div class="toggle-group">
-	<a class:selected={selectedView === 'status'} href={tabHref('/scale/status')}>status</a>
-	<a class:selected={selectedView === 'calibration'} href={tabHref('/scale/calibration')}>calibration</a>
+	<a class:selected={selectedView === 'status'} href={tabHref('/scale/status')}>{t('status')}</a>
+	<a class:selected={selectedView === 'calibration'} href={tabHref('/scale/calibration')}>{t('calibration')}</a>
 </div>
 
 <ScaleTab {selectedView} />

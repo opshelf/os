@@ -1,5 +1,10 @@
 <script lang="ts">
 	import { dismissToast, toasts } from '$lib/toasts';
+	import { t } from '$lib/i18n.svelte';
+
+	// Toast copy is stored in the language its source built it in; rendering translates the
+	// English keys again so the header toggle restyles live toasts and backend sentences
+	// from zh/errors.ts land in Chinese.
 
 	// A drag that selects text ends in a click; keep the toast so the selection can be copied.
 	function didClickToast(event: MouseEvent, id: number): void {
@@ -25,7 +30,7 @@
 			{#if toast.actions !== undefined && toast.actions.length > 0}
 				<div class="toast {toast.kind} with-actions" role="status">
 					{#if toast.persistent === true}
-						<div class="toast-body persistent">{toast.message}</div>
+						<div class="toast-body persistent">{t(toast.message)}</div>
 					{:else}
 						<div
 							class="toast-body"
@@ -34,7 +39,7 @@
 							onclick={(event) => didClickToast(event, toast.id)}
 							onkeydown={(event) => didKeyToast(event, toast.id)}
 						>
-							{toast.message}
+							{t(toast.message)}
 						</div>
 					{/if}
 					<div class="toast-actions">
@@ -44,13 +49,13 @@
 								disabled={action.disabled === true}
 								onclick={() => void action.onClick()}
 							>
-								{action.label}
+								{t(action.label)}
 							</button>
 						{/each}
 					</div>
 				</div>
 			{:else if toast.persistent === true}
-				<div class="toast {toast.kind} persistent" role="status">{toast.message}</div>
+				<div class="toast {toast.kind} persistent" role="status">{t(toast.message)}</div>
 			{:else}
 				<div
 					class="toast {toast.kind}"
@@ -59,7 +64,7 @@
 					onclick={(event) => didClickToast(event, toast.id)}
 					onkeydown={(event) => didKeyToast(event, toast.id)}
 				>
-					{toast.message}
+					{t(toast.message)}
 				</div>
 			{/if}
 		{/each}

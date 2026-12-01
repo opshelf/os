@@ -13,6 +13,7 @@
 	} from '$lib/api';
 	import ErrorMessage from '$lib/components/ErrorMessage.svelte';
 	import StatusMessage from '$lib/components/StatusMessage.svelte';
+	import { t } from '$lib/i18n.svelte';
 
 	export let disabled = false;
 
@@ -45,7 +46,7 @@
 			frontValue = stageExtension.front;
 			backValue = stageExtension.back;
 		} catch (err) {
-			error = err instanceof Error ? err.message : 'Failed to load shelf stage extension.';
+			error = err instanceof Error ? err.message : t('Failed to load shelf stage extension.');
 		} finally {
 			loading = false;
 		}
@@ -60,9 +61,9 @@
 		try {
 			await saveShelfStageExtension(frontValue, backValue);
 			stageExtension = { front: frontValue, back: backValue };
-			message = 'Shelf stage extension saved.';
+			message = t('Shelf stage extension saved.');
 		} catch (err) {
-			error = err instanceof Error ? err.message : 'Failed to save shelf stage extension.';
+			error = err instanceof Error ? err.message : t('Failed to save shelf stage extension.');
 		} finally {
 			isSaving = false;
 		}
@@ -76,7 +77,7 @@
 		if (stageExtension !== null) {
 			frontValue = stageExtension.front;
 			backValue = stageExtension.back;
-			message = 'Values reset.';
+			message = t('Values reset.');
 		}
 	}
 
@@ -88,11 +89,11 @@
 
 		try {
 			const result = await moveStage(target);
-			message = 'Stage extended.';
+			message = t('Stage extended.');
 			warning = result.warnings && result.warnings.length > 0 ? result.warnings.join(' ') : '';
 		} catch (err) {
 			await notifyNeedsHome(err);
-			error = err instanceof Error ? err.message : 'Failed to extend stage.';
+			error = err instanceof Error ? err.message : t('Failed to extend stage.');
 		} finally {
 			isMovingStage = false;
 		}
@@ -106,10 +107,10 @@
 
 		try {
 			await homeMotor('stage');
-			message = 'Stage retracted.';
+			message = t('Stage retracted.');
 		} catch (err) {
 			await notifyNeedsHome(err);
-			error = err instanceof Error ? err.message : 'Failed to retract stage.';
+			error = err instanceof Error ? err.message : t('Failed to retract stage.');
 		} finally {
 			isMovingStage = false;
 		}
@@ -138,18 +139,18 @@
 	<table>
 		<thead>
 			<tr>
-				<th colspan="2">shelf stage extension</th>
+				<th colspan="2">{t('shelf stage extension')}</th>
 			</tr>
 		</thead>
 		<tbody>
 			{#if loading === true}
 				<tr>
-					<td colspan="2">loading...</td>
+					<td colspan="2">{t('loading...')}</td>
 				</tr>
 			{:else if stageExtension !== null}
 				<tr>
 					<td>
-						<span class="field-label">front</span>
+						<span class="field-label">{t('front')}</span>
 						<input
 							type="number"
 							step="0.5"
@@ -159,11 +160,11 @@
 						<button
 							type="button"
 							on:click={() => didClickExtend(frontValue)}
-							disabled={isMovingStage === true || disabled === true}>extend</button
+							disabled={isMovingStage === true || disabled === true}>{t('extend')}</button
 						>
 					</td>
 					<td>
-						<span class="field-label">back</span>
+						<span class="field-label">{t('back')}</span>
 						<input
 							type="number"
 							step="0.5"
@@ -173,7 +174,7 @@
 						<button
 							type="button"
 							on:click={() => didClickExtend(backValue)}
-							disabled={isMovingStage === true || disabled === true}>extend</button
+							disabled={isMovingStage === true || disabled === true}>{t('extend')}</button
 						>
 					</td>
 				</tr>
@@ -183,21 +184,21 @@
 							<button
 								type="button"
 								on:click={didClickRetract}
-								disabled={isMovingStage === true || disabled === true}>retract</button
+								disabled={isMovingStage === true || disabled === true}>{t('retract')}</button
 							>
 							<button
 								type="button"
 								on:click={didClickReset}
 								disabled={isSaving === true || disabled === true}
 							>
-								reset
+								{t('reset')}
 							</button>
 							<button
 								type="button"
 								on:click={didClickSave}
 								disabled={isSaving === true || disabled === true}
 							>
-								save
+								{t('save')}
 							</button>
 						</div>
 					</td>
@@ -212,7 +213,7 @@
 {/if}
 
 {#if warning !== ''}
-	<StatusMessage message={`Warning: ${warning}`} />
+	<StatusMessage message={'Warning: {warning}'} params={{ warning }} />
 {/if}
 
 {#if error !== ''}

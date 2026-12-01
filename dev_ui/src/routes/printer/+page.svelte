@@ -10,6 +10,7 @@
 		type PrinterStatus
 	} from '$lib';
 	import { generateRandomBarcode } from '$lib/barcode';
+	import { t } from '$lib/i18n.svelte';
 	import ErrorMessage from '$lib/components/ErrorMessage.svelte';
 	import StatusMessage from '$lib/components/StatusMessage.svelte';
 
@@ -34,7 +35,7 @@
 			status = await getPrinterStatus();
 			statusError = '';
 		} catch (err) {
-			statusError = err instanceof Error ? err.message : 'Failed to read printer status.';
+			statusError = err instanceof Error ? err.message : t('Failed to read printer status.');
 		}
 	}
 
@@ -56,7 +57,7 @@
 			applyConfig(config);
 			configError = '';
 		} catch (err) {
-			configError = err instanceof Error ? err.message : 'Failed to read printer config.';
+			configError = err instanceof Error ? err.message : t('Failed to read printer config.');
 		}
 	}
 
@@ -68,11 +69,11 @@
 
 	async function didClickSave(): Promise<boolean> {
 		if (Number.isInteger(feedDots) === false || feedDots < 0 || feedDots > 128) {
-			configError = 'Feed dots must be a whole number from 0 to 128.';
+			configError = t('Feed dots must be a whole number from 0 to 128.');
 			return false;
 		}
 		if (Number.isInteger(qrModuleDots) === false || qrModuleDots < 2 || qrModuleDots > 8) {
-			configError = 'QR module dots must be a whole number from 2 to 8.';
+			configError = t('QR module dots must be a whole number from 2 to 8.');
 			return false;
 		}
 
@@ -88,10 +89,18 @@
 				human_readable: humanReadable
 			});
 			applyConfig(config);
-			message = `Saved: feed ${feedDots} dots, item labels ${symbologyName(itemSymbology)}, QR module ${qrModuleDots} dots, text ${humanReadable ? 'on' : 'off'}.`;
+			message = t(
+				'Saved: feed {feed} dots, item labels {symbology}, QR module {qrDots} dots, text {text}.',
+				{
+					feed: feedDots,
+					symbology: symbologyName(itemSymbology),
+					qrDots: qrModuleDots,
+					text: humanReadable ? t('on') : t('off')
+				}
+			);
 			return true;
 		} catch (err) {
-			configError = err instanceof Error ? err.message : 'Failed to save printer config.';
+			configError = err instanceof Error ? err.message : t('Failed to save printer config.');
 			return false;
 		} finally {
 			isSaving = false;
@@ -100,7 +109,7 @@
 
 	async function didClickPrint(): Promise<void> {
 		if (code.length === 0) {
-			printError = 'Enter a code to print.';
+			printError = t('Enter a code to print.');
 			return;
 		}
 		// Test prints must reflect the settings on screen, so persist them first.
@@ -115,12 +124,15 @@
 		try {
 			const result = await printPrinterLabel(code, printAs === 'config' ? null : printAs);
 			if (result.printed === false) {
-				printError = 'The printer is turned off, so the label was not printed.';
+				printError = t('The printer is turned off, so the label was not printed.');
 			} else {
-				message = `Printed ${result.barcode} as ${symbologyName(result.symbology)}.`;
+				message = t('Printed {barcode} as {symbology}.', {
+					barcode: result.barcode,
+					symbology: symbologyName(result.symbology)
+				});
 			}
 		} catch (err) {
-			printError = err instanceof Error ? err.message : 'Failed to print label.';
+			printError = err instanceof Error ? err.message : t('Failed to print label.');
 		} finally {
 			isPrinting = false;
 			await fetchStatus();
@@ -150,79 +162,83 @@
 </script>
 
 <svelte:head>
-	<title>Printer • Openshelf</title>
+	<title>{t('Printer • Openshelf')}</title>
 </svelte:head>
 
 {#if isLoading === true}
-	<p>loading printer data...</p>
+	<p>{t('loading printer data...')}</p>
 {:else}
 	<div class="scroll-x">
 		<table>
 			<thead>
 				<tr>
-					<th colspan="2">printer status</th>
+					<th colspan="2">{t('printer status')}</th>
 				</tr>
 			</thead>
 			<tbody>
 				{#if status !== null}
 					<tr>
-						<td>enabled</td>
+						<td>{t('enabled')}</td>
 						<td class:status-ok={status.enabled} class:status-error={!status.enabled}>
-							{status.enabled ? 'yes' : 'no'}
+							{status.enabled ? t('yes') : t('no')}
 						</td>
 					</tr>
 					<tr>
-						<td>connected</td>
+						<td>{t('connected')}</td>
 						<td
 							class:status-ok={status.connected || status.simulated}
 							class:status-error={!status.connected && !status.simulated}
 						>
-							{status.simulated ? 'simulated' : status.connected ? 'yes' : 'no'}
+							{status.simulated ? t('simulated') : status.connected ? t('yes') : t('no')}
 						</td>
 					</tr>
 					<tr>
-						<td>healthy</td>
+						<td>{t('healthy')}</td>
 						<td class:status-ok={status.healthy} class:status-error={!status.healthy}>
-							{status.healthy ? 'yes' : 'no'}
+							{status.healthy ? t('yes') : t('no')}
 						</td>
 					</tr>
 					<tr>
-						<td>paper</td>
+						<td>{t('paper')}</td>
 						<td
 							class:status-ok={!status.paper_out && !status.paper_near_end}
 							class:status-warning={status.paper_near_end && !status.paper_out}
 							class:status-error={status.paper_out}
 						>
-							{status.paper_out ? 'out' : status.paper_near_end ? 'near end' : 'ok'}
+							{status.paper_out
+								? t('out')
+								: status.paper_near_end
+									? t('near end')
+									: t('ok')}
 						</td>
 					</tr>
 					<tr>
-						<td>cover</td>
+						<td>{t('cover')}</td>
 						<td class:status-ok={!status.cover_open} class:status-error={status.cover_open}>
-							{status.cover_open ? 'open' : 'closed'}
+							{status.cover_open ? t('open') : t('closed')}
 						</td>
 					</tr>
 					<tr>
-						<td>error</td>
-						<td class:status-error={status.error !== null}>{status.error ?? '-'}</td>
+						<td>{t('error')}</td>
+						<td class:status-error={status.error !== null}>{status.error ? t(status.error) : '-'}</td>
 					</tr>
 				{/if}
 			</tbody>
 
 			<thead>
 				<tr>
-					<th colspan="2">label settings</th>
+					<th colspan="2">{t('label settings')}</th>
 				</tr>
 			</thead>
 			<tbody>
 				<tr>
-					<td><label for="feed-dots">feed dots</label></td>
+					<td><label for="feed-dots">{t('feed dots')}</label></td>
 					<td>
 						<input id="feed-dots" type="number" min="0" max="128" step="1" bind:value={feedDots} />
 					</td>
 				</tr>
 				<tr>
-					<td><label for="item-symbology">item labels</label></td>
+					<td><label for="item-symbology">{t('item labels')}</label></td>
 					<td>
 						<select id="item-symbology" bind:value={itemSymbology}>
 							<option value="code128">Code 128 (1D)</option>
@@ -231,7 +247,7 @@
 					</td>
 				</tr>
 				<tr>
-					<td><label for="qr-module-dots">QR module dots</label></td>
+					<td><label for="qr-module-dots">{t('QR module dots')}</label></td>
 					<td>
 						<input
 							id="qr-module-dots"
@@ -244,7 +260,7 @@
 					</td>
 				</tr>
 				<tr>
-					<td><label for="human-readable">human-readable text</label></td>
+					<td><label for="human-readable">{t('human-readable text')}</label></td>
 					<td>
 						<input id="human-readable" type="checkbox" bind:checked={humanReadable} />
 					</td>
@@ -253,22 +269,24 @@
 
 			<thead>
 				<tr>
-					<th colspan="2">test label</th>
+					<th colspan="2">{t('test label')}</th>
 				</tr>
 			</thead>
 			<tbody>
 				<tr>
-					<td><label for="print-code">code</label></td>
+					<td><label for="print-code">{t('code')}</label></td>
 					<td>
 						<input id="print-code" type="text" bind:value={code} placeholder="012345678901" />
-						<button type="button" class="inline-button" on:click={didClickGenerate}>random</button>
+						<button type="button" class="inline-button" on:click={didClickGenerate}>
+							{t('random')}
+						</button>
 					</td>
 				</tr>
 				<tr>
-					<td><label for="print-as">print as</label></td>
+					<td><label for="print-as">{t('print as')}</label></td>
 					<td>
 						<select id="print-as" bind:value={printAs}>
-							<option value="config">same as item labels</option>
+							<option value="config">{t('same as item labels')}</option>
 							<option value="code128">Code 128 (1D)</option>
 							<option value="qr">QR (2D)</option>
 						</select>
@@ -279,10 +297,10 @@
 	</div>
 
 	<div class="action-buttons">
-		<button type="button" on:click={didClickRefresh} disabled={isRefreshing}>refresh</button>
-		<button type="button" on:click={didClickSave} disabled={isSaving}>save settings</button>
+		<button type="button" on:click={didClickRefresh} disabled={isRefreshing}>{t('refresh')}</button>
+		<button type="button" on:click={didClickSave} disabled={isSaving}>{t('save settings')}</button>
 		<button type="button" on:click={didClickPrint} disabled={isPrinting || code === ''}>
-			print label
+			{t('print label')}
 		</button>
 	</div>
 

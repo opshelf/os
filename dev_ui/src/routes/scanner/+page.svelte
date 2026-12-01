@@ -8,6 +8,7 @@
 		type ScannerStatus
 	} from '$lib';
 	import { generateRandomBarcode } from '$lib/barcode';
+	import { t } from '$lib/i18n.svelte';
 	import ErrorMessage from '$lib/components/ErrorMessage.svelte';
 	import StatusMessage from '$lib/components/StatusMessage.svelte';
 
@@ -27,7 +28,7 @@
 			status = await getScannerStatus();
 			statusError = '';
 		} catch (err) {
-			statusError = err instanceof Error ? err.message : 'Failed to read scanner status.';
+			statusError = err instanceof Error ? err.message : t('Failed to read scanner status.');
 		}
 	}
 
@@ -44,7 +45,7 @@
 
 	async function didClickSend(): Promise<void> {
 		if (simulatedCode.length === 0) {
-			scanError = 'Enter a code to send.';
+			scanError = t('Enter a code to send.');
 			return;
 		}
 
@@ -54,9 +55,9 @@
 
 		try {
 			await sendScannerScan(simulatedCode);
-			message = 'Scan sent.';
+			message = t('Scan sent.');
 		} catch (err) {
-			scanError = err instanceof Error ? err.message : 'Failed to send scan.';
+			scanError = err instanceof Error ? err.message : t('Failed to send scan.');
 		} finally {
 			isSending = false;
 		}
@@ -119,49 +120,49 @@
 </script>
 
 <svelte:head>
-	<title>Scanner • Openshelf</title>
+	<title>{t('Scanner • Openshelf')}</title>
 </svelte:head>
 
 {#if isLoading === true}
-	<p>loading scanner data...</p>
+	<p>{t('loading scanner data...')}</p>
 {:else}
 	<div class="scroll-x">
 		<table>
 			<thead>
 				<tr>
-					<th colspan="2">scanner status</th>
+					<th colspan="2">{t('scanner status')}</th>
 				</tr>
 			</thead>
 			<tbody>
 				{#if status !== null}
 					<tr>
-						<td>enabled</td>
+						<td>{t('enabled')}</td>
 						<td
 							class:status-ok={status.enabled === true}
 							class:status-error={status.enabled === false}
 						>
-							{status.enabled ? 'yes' : 'no'}
+							{status.enabled ? t('yes') : t('no')}
 						</td>
 					</tr>
 					<tr>
-						<td>connected</td>
+						<td>{t('connected')}</td>
 						<td
 							class:status-ok={status.connected === true}
 							class:status-error={status.connected === false}
 						>
-							{status.connected ? 'yes' : 'no'}
+							{status.connected ? t('yes') : t('no')}
 						</td>
 					</tr>
 				{:else if statusError === ''}
 					<tr>
-						<td colspan="2">loading...</td>
+						<td colspan="2">{t('loading...')}</td>
 					</tr>
 				{/if}
 			</tbody>
 
 			<thead>
 				<tr>
-					<th colspan="2">latest reading</th>
+					<th colspan="2">{t('latest reading')}</th>
 				</tr>
 			</thead>
 			<tbody>
@@ -172,15 +173,17 @@
 
 			<thead>
 				<tr>
-					<th colspan="2">simulated scan</th>
+					<th colspan="2">{t('simulated scan')}</th>
 				</tr>
 			</thead>
 			<tbody>
 				<tr>
-					<td>code</td>
+					<td>{t('code')}</td>
 					<td>
 						<input type="text" bind:value={simulatedCode} placeholder="012345678901" />
-						<button type="button" class="random-button" on:click={didClickGenerate}>random</button>
+						<button type="button" class="random-button" on:click={didClickGenerate}>
+							{t('random')}
+						</button>
 					</td>
 				</tr>
 			</tbody>
@@ -193,14 +196,14 @@
 
 	<div class="action-buttons">
 		<button type="button" on:click={didClickRefresh} disabled={isRefreshing === true}>
-			refresh
+			{t('refresh')}
 		</button>
 		<button
 			type="button"
 			on:click={didClickSend}
 			disabled={isSending === true || simulatedCode.length === 0}
 		>
-			send scan
+			{t('send scan')}
 		</button>
 	</div>
 

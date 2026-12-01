@@ -28,6 +28,7 @@
 	import { robotStatus } from '$lib/stores';
 	import ErrorMessage from '$lib/components/ErrorMessage.svelte';
 	import StatusMessage from '$lib/components/StatusMessage.svelte';
+	import { t } from '$lib/i18n.svelte';
 
 	type IOBoxAxis = 'x' | 'y' | 'z' | 'stage';
 	type IOBoxEditField = Exclude<keyof IOBoxPosition, 'warnings'>;
@@ -145,7 +146,7 @@
 			syncEditValues();
 		} catch (err) {
 			handleNeedsHomeError(err);
-			error = err instanceof Error ? err.message : 'Failed to load IO box calibration.';
+			error = err instanceof Error ? err.message : t('Failed to load IO box calibration.');
 		} finally {
 			loading = false;
 		}
@@ -160,7 +161,7 @@
 			editDoorClose = doorPosition.close;
 			editDoorOpen = doorPosition.open;
 		} catch (err) {
-			error = err instanceof Error ? err.message : 'Failed to load IO door position.';
+			error = err instanceof Error ? err.message : t('Failed to load IO door position.');
 		} finally {
 			doorLoading = false;
 		}
@@ -174,10 +175,13 @@
 
 		try {
 			await moveIOBoxDoor(position, editDoorClose, editDoorOpen);
-			message = `Door moved to ${position} position.`;
+			message = t('Door moved to {position} position.', { position: t(position) });
 		} catch (err) {
 			handleNeedsHomeError(err);
-			error = err instanceof Error ? err.message : `Failed to move door to ${position} position.`;
+			error =
+				err instanceof Error
+					? err.message
+					: t('Failed to move door to {position} position.', { position: t(position) });
 		} finally {
 			isMoving = false;
 		}
@@ -191,7 +195,7 @@
 		if (doorPosition !== null) {
 			editDoorClose = doorPosition.close;
 			editDoorOpen = doorPosition.open;
-			message = 'IO door position values reset.';
+			message = t('IO door position values reset.');
 		}
 	}
 
@@ -204,9 +208,9 @@
 		try {
 			await saveIOBoxDoorPosition(editDoorClose, editDoorOpen);
 			doorPosition = { close: editDoorClose, open: editDoorOpen };
-			message = 'IO door positions saved.';
+			message = t('IO door positions saved.');
 		} catch (err) {
-			error = err instanceof Error ? err.message : 'Failed to save IO door positions.';
+			error = err instanceof Error ? err.message : t('Failed to save IO door positions.');
 		} finally {
 			isSaving = false;
 		}
@@ -281,10 +285,12 @@
 			syncEditValues();
 			restoreEditValues(previousValues, []);
 			isPositioned = true;
-			message = `Started ${POSITION_LABELS[selectedPosition]} calibration.`;
+			message = t('Started {position} calibration.', {
+				position: t(POSITION_LABELS[selectedPosition])
+			});
 		} catch (err) {
 			handleNeedsHomeError(err);
-			error = err instanceof Error ? err.message : 'Failed to move to IO box position.';
+			error = err instanceof Error ? err.message : t('Failed to move to IO box position.');
 		} finally {
 			isMoving = false;
 		}
@@ -308,7 +314,7 @@
 			return true;
 		} catch (err) {
 			handleNeedsHomeError(err);
-			error = err instanceof Error ? err.message : 'Failed to jog IO box axis.';
+			error = err instanceof Error ? err.message : t('Failed to jog IO box axis.');
 			return false;
 		} finally {
 			isMoving = false;
@@ -323,10 +329,10 @@
 
 		try {
 			await testIOBoxSequence(false);
-			message = 'IO box test sequence completed.';
+			message = t('IO box test sequence completed.');
 		} catch (err) {
 			handleNeedsHomeError(err);
-			error = err instanceof Error ? err.message : 'Failed to run IO box test sequence.';
+			error = err instanceof Error ? err.message : t('Failed to run IO box test sequence.');
 		} finally {
 			isTesting = false;
 		}
@@ -341,15 +347,17 @@
 		try {
 			if (isMultiItem === true) {
 				await testIOBoxMultiItemCycle();
-				message = 'Multi-item bin cycle test completed.';
+				message = t('Multi-item bin cycle test completed.');
 			} else {
 				await testIOBoxSequence(true);
-				message = 'IO box test sequence with gripper completed.';
+				message = t('IO box test sequence with gripper completed.');
 			}
 		} catch (err) {
 			handleNeedsHomeError(err);
 			error =
-				err instanceof Error ? err.message : 'Failed to run IO box test sequence with gripper.';
+				err instanceof Error
+					? err.message
+					: t('Failed to run IO box test sequence with gripper.');
 		} finally {
 			isTesting = false;
 		}
@@ -357,7 +365,7 @@
 
 	async function didClickSave(): Promise<void> {
 		if (ioboxPosition === null) {
-			error = 'No IO box position to save.';
+			error = t('No IO box position to save.');
 			return;
 		}
 
@@ -370,10 +378,10 @@
 			await saveIOBoxCalibration(ioboxPosition);
 			await loadCalibrationStatus();
 			isPositioned = false;
-			message = 'IO box calibration saved and robot homed.';
+			message = t('IO box calibration saved and robot homed.');
 		} catch (err) {
 			handleNeedsHomeError(err);
-			error = err instanceof Error ? err.message : 'Failed to save IO box calibration.';
+			error = err instanceof Error ? err.message : t('Failed to save IO box calibration.');
 		} finally {
 			isSaving = false;
 		}
@@ -393,15 +401,16 @@
 			const status = await homeToolMotors();
 			applyNeedsHomeStatus(status);
 			isPositioned = false;
-			message = 'IO box position reset from config and tool motors homed.';
+			message = t('IO box position reset from config and tool motors homed.');
 		} catch (err) {
 			handleNeedsHomeError(err);
 			if (resetComplete) {
-				message = 'IO box position reset from config.';
+				message = t('IO box position reset from config.');
 				isPositioned = false;
-				error = err instanceof Error ? err.message : 'Failed to home tool motors after reset.';
+				error =
+					err instanceof Error ? err.message : t('Failed to home tool motors after reset.');
 			} else {
-				error = err instanceof Error ? err.message : 'Failed to reset IO box position.';
+				error = err instanceof Error ? err.message : t('Failed to reset IO box position.');
 			}
 		} finally {
 			isMoving = false;
@@ -444,7 +453,7 @@
 		// An emptied number field binds null, and null - position is -position: without
 		// this check "move" jogged the axis to 0 mm.
 		if (typeof target !== 'number' || Number.isFinite(target) === false) {
-			error = 'Enter a number for every position before moving.';
+			error = t('Enter a number for every position before moving.');
 			return false;
 		}
 
@@ -505,7 +514,7 @@
 		}
 
 		warning = moveWarnings.join(' ');
-		message = 'Moved all changed values.';
+		message = t('Moved all changed values.');
 	}
 
 	async function didClickExtend(): Promise<void> {
@@ -521,10 +530,10 @@
 		try {
 			await moveStage(ioboxPosition[selectedFields.stage]);
 			await moveMotor('z_axis', ioboxPosition[selectedFields.z]);
-			message = 'Stage and Z extended.';
+			message = t('Stage and Z extended.');
 		} catch (err) {
 			handleNeedsHomeError(err);
-			error = err instanceof Error ? err.message : 'Failed to extend.';
+			error = err instanceof Error ? err.message : t('Failed to extend.');
 		} finally {
 			isMoving = false;
 		}
@@ -541,10 +550,10 @@
 			await homeMotor('z_axis');
 			await loadCalibration();
 			isPositioned = false;
-			message = 'Stage and Z retracted.';
+			message = t('Stage and Z retracted.');
 		} catch (err) {
 			handleNeedsHomeError(err);
-			error = err instanceof Error ? err.message : 'Failed to retract.';
+			error = err instanceof Error ? err.message : t('Failed to retract.');
 		} finally {
 			isMoving = false;
 		}
@@ -558,9 +567,9 @@
 
 		try {
 			await controlGripper('grip');
-			message = 'Gripper gripped.';
+			message = t('Gripper gripped.');
 		} catch (err) {
-			error = err instanceof Error ? err.message : 'Failed to grip.';
+			error = err instanceof Error ? err.message : t('Failed to grip.');
 		} finally {
 			isMoving = false;
 		}
@@ -574,9 +583,9 @@
 
 		try {
 			await controlGripper('release');
-			message = 'Gripper released.';
+			message = t('Gripper released.');
 		} catch (err) {
-			error = err instanceof Error ? err.message : 'Failed to release gripper.';
+			error = err instanceof Error ? err.message : t('Failed to release gripper.');
 		} finally {
 			isMoving = false;
 		}
@@ -587,26 +596,26 @@
 	<table>
 		<thead>
 			<tr>
-				<th colspan="2">io box calibration</th>
+				<th colspan="2">{t('io box calibration')}</th>
 			</tr>
 		</thead>
 		<tbody>
 			{#if loading === true}
 				<tr>
-					<td colspan="2">loading io box calibration...</td>
+					<td colspan="2">{t('loading io box calibration...')}</td>
 				</tr>
 			{:else if ioboxPosition !== null}
 				<tr>
 					<td colspan="2">
 						<div class="field-row">
-							<span class="field-label">position</span>
+							<span class="field-label">{t('position')}</span>
 							<select
 								value={selectedPosition}
 								onchange={didChangePosition}
 								disabled={isMoving === true || isTesting === true || isSaving === true}
 							>
 								{#each POSITIONS as position}
-									<option value={position}>{POSITION_LABELS[position]}</option>
+									<option value={position}>{t(POSITION_LABELS[position])}</option>
 								{/each}
 							</select>
 							<button
@@ -618,7 +627,7 @@
 									needsHome === true ||
 									isPositioned === true}
 							>
-								start calibration
+								{t('start calibration')}
 							</button>
 						</div>
 					</td>
@@ -644,7 +653,7 @@
 											isPositioned === false ||
 											dirtyAxes.includes(axis) === false}
 									>
-										move
+										{t('move')}
 									</button>
 								</div>
 							</td>
@@ -661,35 +670,35 @@
 								isPositioned === false ||
 								hasDirtyValues === false}
 						>
-							move all
+							{t('move all')}
 						</button>
 						<button
 							type="button"
 							onclick={didClickExtend}
 							disabled={isMoving === true || needsHome === true || isPositioned === false}
 						>
-							extend
+							{t('extend')}
 						</button>
 						<button
 							type="button"
 							onclick={didClickRetract}
 							disabled={isMoving === true || needsHome === true || isPositioned === false}
 						>
-							retract
+							{t('retract')}
 						</button>
 						<button
 							type="button"
 							onclick={didClickGrip}
 							disabled={isMoving === true || needsHome === true}
 						>
-							grip
+							{t('grip')}
 						</button>
 						<button
 							type="button"
 							onclick={didClickRelease}
 							disabled={isMoving === true || needsHome === true}
 						>
-							release
+							{t('release')}
 						</button>
 					</td>
 				</tr>
@@ -774,7 +783,7 @@
 		</div>
 		<div class="jog-controls">
 			<div class="jog-step">
-				<span class="axis-label">step</span>
+				<span class="axis-label">{t('step')}</span>
 				<select bind:value={jogStep} disabled={needsHome === true}>
 					{#each JOG_STEPS as step}
 						<option value={step.value}>{step.label}</option>
@@ -795,7 +804,7 @@
 				needsHome === true ||
 				hasDirtyValues === true}
 		>
-			test
+			{t('test')}
 		</button>
 		<button
 			type="button"
@@ -806,14 +815,14 @@
 				needsHome === true ||
 				hasDirtyValues === true}
 		>
-			test with gripper
+			{t('test with gripper')}
 		</button>
 		<button
 			type="button"
 			onclick={didClickReset}
 			disabled={isMoving === true || isTesting === true || isSaving === true || needsHome === true}
 		>
-			reset
+			{t('reset')}
 		</button>
 		<button
 			type="button"
@@ -825,7 +834,7 @@
 				isPositioned === false ||
 				hasDirtyValues === true}
 		>
-			save
+			{t('save')}
 		</button>
 	</div>
 {/if}
@@ -836,18 +845,18 @@
 	<table>
 		<thead>
 			<tr>
-				<th colspan="2">io door position</th>
+				<th colspan="2">{t('io door position')}</th>
 			</tr>
 		</thead>
 		<tbody>
 			{#if doorLoading === true}
 				<tr>
-					<td colspan="2">loading io door position...</td>
+					<td colspan="2">{t('loading io door position...')}</td>
 				</tr>
 			{:else if doorPosition !== null}
 				<tr>
 					<td>
-						<span class="field-label">close</span>
+						<span class="field-label">{t('close')}</span>
 						<input
 							type="number"
 							min="0"
@@ -860,11 +869,11 @@
 							onclick={() => didClickMoveDoor('close')}
 							disabled={doorControlsDisabled}
 						>
-							move
+							{t('move')}
 						</button>
 					</td>
 					<td>
-						<span class="field-label">open</span>
+						<span class="field-label">{t('open')}</span>
 						<input
 							type="number"
 							min="0"
@@ -877,7 +886,7 @@
 							onclick={() => didClickMoveDoor('open')}
 							disabled={doorControlsDisabled}
 						>
-							move
+							{t('move')}
 						</button>
 					</td>
 				</tr>
@@ -885,10 +894,10 @@
 					<td colspan="2">
 						<div class="door-action-buttons">
 							<button type="button" onclick={didClickResetDoor} disabled={doorControlsDisabled}>
-								reset
+								{t('reset')}
 							</button>
 							<button type="button" onclick={didClickSaveDoor} disabled={doorControlsDisabled}>
-								save
+								{t('save')}
 							</button>
 						</div>
 					</td>
@@ -903,7 +912,7 @@
 {/if}
 
 {#if warning !== ''}
-	<StatusMessage message={`Warning: ${warning}`} />
+	<StatusMessage message={'Warning: {warning}'} params={{ warning }} />
 {/if}
 
 {#if error !== '' && duplicateHomeError === false}

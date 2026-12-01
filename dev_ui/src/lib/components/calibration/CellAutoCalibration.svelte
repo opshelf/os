@@ -22,6 +22,7 @@
 	import { postToast } from '$lib/toasts';
 	import ErrorMessage from '$lib/components/ErrorMessage.svelte';
 	import StatusMessage from '$lib/components/StatusMessage.svelte';
+	import { t } from '$lib/i18n.svelte';
 
 	let vocabulary = $state(activeVocabulary());
 	$effect(() => activeVocabularyStore.subscribe((v) => {
@@ -98,7 +99,6 @@
 		return false;
 	});
 
-	const startButtonLabel = 'calibrate';
 	const defaultRequestedScope: LaserAutoCalibrationRequest = { mode: 'all' };
 
 	onMount(function () {
@@ -138,7 +138,7 @@
 				didConnectStream();
 			}
 		} catch (err) {
-			error = err instanceof Error ? err.message : 'Failed to load auto calibration status.';
+			error = err instanceof Error ? err.message : t('Failed to load auto calibration status.');
 		} finally {
 			isLoading = false;
 		}
@@ -352,7 +352,7 @@
 		isConnecting = false;
 		isStreamOpen = true;
 		error = '';
-		message = 'Auto calibration started.';
+		message = t('Auto calibration started.');
 	}
 
 	function didReceiveSnapshot(event: Event): void {
@@ -374,13 +374,13 @@
 			error = '';
 
 			if (snapshot.state === 'completed') {
-				message = 'Laser auto calibration completed.';
+				message = t('Laser auto calibration completed.');
 				didCloseStream();
 				return;
 			}
 
 			if (snapshot.state === 'cancelled') {
-				message = 'Laser auto calibration cancelled.';
+				message = t('Laser auto calibration cancelled.');
 				didCloseStream();
 				return;
 			}
@@ -391,7 +391,7 @@
 				didCloseStream();
 			}
 		} catch {
-			error = 'Failed to parse laser auto calibration event.';
+			error = t('Failed to parse laser auto calibration event.');
 		}
 	}
 
@@ -412,13 +412,13 @@
 			const streamError = await getLaserAutoCalibrationStreamError(request, {
 				subscribeOnly: true
 			});
-			error = streamError?.message ?? 'Laser auto calibration stream disconnected.';
+			error = streamError?.message ?? t('Laser auto calibration stream disconnected.');
 			message = '';
 			return;
 		}
 
 		error = '';
-		message = 'Laser auto calibration stream reconnecting.';
+		message = t('Laser auto calibration stream reconnecting.');
 	}
 
 	function didChangeAll(event: Event): void {
@@ -484,7 +484,7 @@
 			measuredGripperResult = result;
 			message = formatGripperResult(result);
 		} catch (err) {
-			postToast('error', err instanceof Error ? err.message : 'Failed to measure the gripper open position.');
+			postToast('error', err instanceof Error ? err.message : t('Failed to measure the gripper open position.'));
 		} finally {
 			isMeasuringGripper = false;
 		}
@@ -496,13 +496,24 @@
 		}
 
 		const stops = result.samples
-			.map((sample) => `${sideLabel(sideIndex(sample.side) ?? 0, vocabulary).toLowerCase()} stop ${sample.stop_position ?? '-'}`)
+			.map((sample) =>
+				t('{side} stop {stop}', {
+					side: sideLabel(sideIndex(sample.side) ?? 0, vocabulary).toLowerCase(),
+					stop: sample.stop_position ?? '-'
+				})
+			)
 			.join(', ');
-		const target = result.open_position === null ? 'not measured' : String(result.open_position);
-		const outcome = result.applied ? 'saved' : 'kept';
+		const target = result.open_position === null ? t('not measured') : String(result.open_position);
+		const outcome = result.applied ? t('saved') : t('kept');
 		const skipped = result.skipped.length > 0 ? ` (${result.skipped.join('; ')})` : '';
 
-		return `open position ${result.previous_open_position} -> ${target}, ${outcome}; ${stops}${skipped}`;
+		return t('open position {previous} -> {target}, {outcome}; {stops}{skipped}', {
+			previous: result.previous_open_position,
+			target,
+			outcome,
+			stops,
+			skipped
+		});
 	}
 
 	async function didChangeZStall(event: Event): Promise<void> {
@@ -515,7 +526,7 @@
 			isZStallEnabled = await saveLaserZStallEnabled(requested);
 		} catch (err) {
 			target.checked = isZStallEnabled;
-			postToast('error', err instanceof Error ? err.message : 'Failed to save the grip edge setting.');
+			postToast('error', err instanceof Error ? err.message : t('Failed to save the grip edge setting.'));
 		} finally {
 			isSavingZStall = false;
 		}
@@ -631,7 +642,7 @@
 	async function didClickAbort(): Promise<void> {
 		isAborting = true;
 		error = '';
-		message = 'Abort requested.';
+		message = t('Abort requested.');
 
 		if (snapshot !== null) {
 			snapshot = {
@@ -652,7 +663,7 @@
 			}
 		} catch (err) {
 			message = '';
-			error = err instanceof Error ? err.message : 'Failed to abort auto calibration.';
+			error = err instanceof Error ? err.message : t('Failed to abort auto calibration.');
 		} finally {
 			isAborting = false;
 		}
@@ -660,13 +671,13 @@
 </script>
 
 {#if isLoading === true}
-	<p>loading auto calibration status...</p>
+	<p>{t('loading auto calibration status...')}</p>
 {:else}
 	<div class="scroll-x">
 		<table>
 			<thead>
 				<tr>
-					<th colspan="3">scan selection</th>
+					<th colspan="3">{t('scan selection')}</th>
 				</tr>
 			</thead>
 			<tbody>
@@ -679,28 +690,28 @@
 								onchange={didChangeAll}
 								disabled={isSelectionDisabled}
 							/>
-							<span>calibrate all</span>
+							<span>{t('calibrate all')}</span>
 						</label>
 					</td>
 				</tr>
 				<tr>
 					<td>
 						<div class="selection-field">
-							<span class="field-label">side</span>
+							<span class="field-label">{t('side')}</span>
 							<select
 								value={selectedSide}
 								onchange={didChangeSide}
 								disabled={isAllSelected === true || isSelectionDisabled || storageGrid === null}
 							>
 								<option value="">-</option>
-								<option value="front_module">{sideLabel(0, vocabulary).toLowerCase()} module</option>
-								<option value="back_module">{sideLabel(1, vocabulary).toLowerCase()} module</option>
+								<option value="front_module">{t('{side} module', { side: sideLabel(0, vocabulary).toLowerCase() })}</option>
+								<option value="back_module">{t('{side} module', { side: sideLabel(1, vocabulary).toLowerCase() })}</option>
 							</select>
 						</div>
 					</td>
 					<td>
 						<div class="selection-field">
-							<span class="field-label">shelf</span>
+							<span class="field-label">{t('shelf')}</span>
 							<select
 								value={selectedShelf}
 								onchange={didChangeShelf}
@@ -718,7 +729,7 @@
 					</td>
 					<td>
 						<div class="selection-field">
-							<span class="field-label">cell</span>
+							<span class="field-label">{t('cell')}</span>
 							<select
 								value={selectedCell}
 								onchange={didChangeCell}
@@ -745,14 +756,14 @@
 									onchange={didChangeGripperCalibration}
 									disabled={isGripperCalibrationDisabled}
 								/>
-								<span>gripper open position</span>
+								<span>{t('gripper open position')}</span>
 							</label>
 							<button
 								type="button"
 								onclick={didClickMeasureGripper}
 								disabled={isMeasuringGripper === true || isSelectionDisabled === true}
 							>
-								measure now
+								{t('measure now')}
 							</button>
 						</div>
 					</td>
@@ -766,7 +777,7 @@
 								onchange={didChangeZStall}
 								disabled={isSavingZStall === true || isSelectionDisabled === true}
 							/>
-							<span>grip edge z</span>
+							<span>{t('grip edge z')}</span>
 						</label>
 					</td>
 				</tr>
@@ -774,14 +785,14 @@
 					<td colspan="3">
 						<div class="actions">
 							<button type="button" onclick={didClickStart} disabled={isStartDisabled}>
-								{startButtonLabel}
+								{t('calibrate')}
 							</button>
 							<button
 								type="button"
 								onclick={didClickAbort}
 								disabled={isAborting === true || isSessionActive === false}
 							>
-								abort
+								{t('abort')}
 							</button>
 						</div>
 					</td>
@@ -795,42 +806,42 @@
 			<table>
 				<thead>
 					<tr>
-						<th>auto results</th>
+						<th>{t('auto results')}</th>
 						<th>{sideLabel(0, vocabulary).toLowerCase()} / x</th>
 						<th>{sideLabel(1, vocabulary).toLowerCase()} / y</th>
 					</tr>
 				</thead>
 				<tbody>
 					<tr>
-						<td>state</td>
+						<td>{t('state')}</td>
 						<td colspan="2">{snapshot?.state ?? 'idle'}</td>
 					</tr>
 					<tr>
-						<td>requested scope</td>
+						<td>{t('requested scope')}</td>
 						<td colspan="2">{getSnapshotRequestedScope(snapshot).mode}</td>
 					</tr>
 					<tr>
-						<td>current stage</td>
+						<td>{t('current stage')}</td>
 						<td colspan="2">{snapshot?.current_stage ?? '-'}</td>
 					</tr>
 					<tr>
-						<td>scouted shelves</td>
+						<td>{t('scouted shelves')}</td>
 						<td>{snapshot?.front_scouted_shelf_count ?? 0}</td>
 						<td>{snapshot?.back_scouted_shelf_count ?? 0}</td>
 					</tr>
 					<tr>
-						<td>candidate cells</td>
+						<td>{t('candidate cells')}</td>
 						<td>{snapshot?.front_candidate_count ?? 0}</td>
 						<td>{snapshot?.back_candidate_count ?? 0}</td>
 					</tr>
 					<tr>
-						<td>confirmed cells</td>
+						<td>{t('confirmed cells')}</td>
 						<td>{snapshot?.front_detected_cell_count ?? 0}</td>
 						<td>{snapshot?.back_detected_cell_count ?? 0}</td>
 					</tr>
 					{#if gripperResult !== null}
 						<tr>
-							<td>gripper open position</td>
+							<td>{t('gripper open position')}</td>
 							<td colspan="2">{formatGripperResult(gripperResult)}</td>
 						</tr>
 					{/if}

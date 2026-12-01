@@ -12,6 +12,7 @@
 	import { getMotors } from '$lib/api';
 	import { devicePath } from '$lib/nav';
 	import { sideIndex } from '$lib/side';
+	import { t } from '$lib/i18n.svelte';
 
 	type CalibrationView =
 		| 'layout'
@@ -60,18 +61,18 @@
 </script>
 
 <div class="toggle-group scroll-x">
-	<a class:selected={selectedView === 'layout'} href={tabHref('/storage/layout')}>layout</a>
-	<a class:selected={selectedView === 'cell_auto'} href={tabHref('/storage/auto')}>auto</a>
-	<a class:selected={selectedView === 'cell_manual'} href={tabHref('/storage/cells')}>manual</a>
-	<a class:selected={selectedView === 'stage'} href={tabHref('/storage/stage')}>stage</a>
+	<a class:selected={selectedView === 'layout'} href={tabHref('/storage/layout')}>{t('layout')}</a>
+	<a class:selected={selectedView === 'cell_auto'} href={tabHref('/storage/auto')}>{t('auto')}</a>
+	<a class:selected={selectedView === 'cell_manual'} href={tabHref('/storage/cells')}>{t('manual')}</a>
+	<a class:selected={selectedView === 'stage'} href={tabHref('/storage/stage')}>{t('stage')}</a>
 	<a class:selected={selectedView === 'rotation'} href={tabHref('/storage/tool-rotation')}>
-		rotation
+		{t('rotation')}
 	</a>
 	<a class:selected={selectedView === 'io'} href={tabHref('/storage/io-box')}>io box</a>
 	{#if hasFridge}
-		<a class:selected={selectedView === 'fridge'} href={tabHref('/storage/fridge')}>fridge</a>
+		<a class:selected={selectedView === 'fridge'} href={tabHref('/storage/fridge')}>{t('fridge')}</a>
 	{/if}
-	<a class:selected={selectedView === 'test'} href={tabHref('/storage/test')}>test</a>
+	<a class:selected={selectedView === 'test'} href={tabHref('/storage/test')}>{t('test')}</a>
 </div>
 
 {#if selectedView === 'layout'}

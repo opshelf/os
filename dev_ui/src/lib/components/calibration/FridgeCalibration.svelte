@@ -9,6 +9,7 @@
 	} from '$lib/api';
 	import ErrorMessage from '$lib/components/ErrorMessage.svelte';
 	import StatusMessage from '$lib/components/StatusMessage.svelte';
+	import { t } from '$lib/i18n.svelte';
 
 	let calibration: FridgeDoorCalibration | null = null;
 	let loading = false;
@@ -37,7 +38,7 @@
 			centerPosition = calibration.center;
 			rightPosition = calibration.right;
 		} catch (err) {
-			error = err instanceof Error ? err.message : 'failed to load fridge calibration';
+			error = err instanceof Error ? err.message : t('failed to load fridge calibration');
 		} finally {
 			loading = false;
 		}
@@ -53,9 +54,12 @@
 
 		try {
 			await moveFridgeDoor(position);
-			message = `fridge door moved to ${positionName} position (${position} mm)`;
+			message = t('fridge door moved to {position} position ({mm} mm)', {
+				position: t(positionName),
+				mm: position
+			});
 		} catch (err) {
-			error = err instanceof Error ? err.message : 'failed to move fridge door';
+			error = err instanceof Error ? err.message : t('failed to move fridge door');
 		} finally {
 			movingPosition = null;
 		}
@@ -69,9 +73,9 @@
 		try {
 			await saveFridgeDoorCalibration(leftPosition, centerPosition, rightPosition);
 			calibration = await getFridgeDoorCalibration();
-			message = 'fridge door positions saved';
+			message = t('fridge door positions saved');
 		} catch (err) {
-			error = err instanceof Error ? err.message : 'failed to save fridge door positions';
+			error = err instanceof Error ? err.message : t('failed to save fridge door positions');
 		} finally {
 			isSaving = false;
 		}
@@ -81,7 +85,7 @@
 		message = '';
 		await loadCalibration();
 		if (error === '') {
-			message = 'fridge door positions reset from config';
+			message = t('fridge door positions reset from config');
 		}
 	}
 
@@ -93,17 +97,17 @@
 <table>
 	<thead>
 		<tr>
-			<th colspan="2">FRIDGE DOOR</th>
+			<th colspan="2">{t('FRIDGE DOOR')}</th>
 		</tr>
 	</thead>
 	<tbody>
 		{#if loading === true}
 			<tr>
-				<td colspan="2">loading fridge calibration...</td>
+				<td colspan="2">{t('loading fridge calibration...')}</td>
 			</tr>
 		{:else if calibration !== null}
 			<tr>
-				<td class="label-cell">left position</td>
+				<td class="label-cell">{t('left position')}</td>
 				<td>
 					<input
 						type="number"
@@ -114,12 +118,12 @@
 						disabled={isBusy()}
 					/>
 					<button type="button" on:click={() => move('left', leftPosition)} disabled={isBusy()}>
-						move
+						{t('move')}
 					</button>
 				</td>
 			</tr>
 			<tr>
-				<td class="label-cell">center position</td>
+				<td class="label-cell">{t('center position')}</td>
 				<td>
 					<input
 						type="number"
@@ -130,12 +134,12 @@
 						disabled={isBusy()}
 					/>
 					<button type="button" on:click={() => move('center', centerPosition)} disabled={isBusy()}>
-						move
+						{t('move')}
 					</button>
 				</td>
 			</tr>
 			<tr>
-				<td class="label-cell">right position</td>
+				<td class="label-cell">{t('right position')}</td>
 				<td>
 					<input
 						type="number"
@@ -146,7 +150,7 @@
 						disabled={isBusy()}
 					/>
 					<button type="button" on:click={() => move('right', rightPosition)} disabled={isBusy()}>
-						move
+						{t('move')}
 					</button>
 				</td>
 			</tr>
@@ -156,8 +160,8 @@
 
 {#if calibration !== null}
 	<div class="action-buttons">
-		<button type="button" on:click={didClickSave} disabled={isBusy()}>save</button>
-		<button type="button" on:click={didClickReset} disabled={isBusy()}>reset</button>
+		<button type="button" on:click={didClickSave} disabled={isBusy()}>{t('save')}</button>
+		<button type="button" on:click={didClickReset} disabled={isBusy()}>{t('reset')}</button>
 	</div>
 {/if}
 

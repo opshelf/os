@@ -1,4 +1,5 @@
 import { getAccessToken, loginAsDeveloper, refreshAccessToken } from './auth';
+import { errorText, t } from './i18n.svelte';
 
 export function getApiBase(): string {
 	const override = import.meta.env.VITE_API_BASE_URL;
@@ -140,15 +141,15 @@ export function formatLaserFailure(snapshot: LaserAutoCalibrationSnapshot): stri
 
 function unreachableMessage(status: number): string {
 	if (status === 502) {
-		return 'The device or its API is unreachable.';
+		return t('The device or its API is unreachable.');
 	}
 	if (status === 503) {
-		return 'The device API is not available.';
+		return t('The device API is not available.');
 	}
 	if (status === 504) {
-		return 'The connection to the device dropped.';
+		return t('The connection to the device dropped.');
 	}
-	return `The request failed with status ${status}.`;
+	return t('The request failed with status {status}.', { status });
 }
 
 async function readErrorDetail(
@@ -183,7 +184,7 @@ async function readErrorDetail(
 				if (detail && typeof detail === 'object') {
 					const detailObject = detail as ApiErrorDetail;
 					const message = typeof detailObject.message === 'string' ? detailObject.message : fallback;
-					return { message, detail: detailObject };
+					return { message: errorText(detailObject.code, message), detail: detailObject };
 				}
 			}
 		}

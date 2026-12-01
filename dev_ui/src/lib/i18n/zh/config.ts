@@ -1,0 +1,42 @@
+// Chinese strings for the config area. Keys are the exact English source text used with t().
+export const zhConfig: Record<string, string> = {
+	// config editor page
+	'Config • Openshelf': '配置 • Openshelf',
+	'search, e.g. motors.stage.lim or pins.pin': '搜索,例如 motors.stage.lim 或 pins.pin',
+	expand: '展开',
+	collapse: '折叠',
+	'Loading…': '加载中…',
+	'No field matches “{query}”.': '没有字段匹配“{query}”。',
+	'{count} fields': '{count} 个字段',
+	'{count} items': '{count} 项',
+	'not set, defaults apply': '未设置,使用默认值',
+	unset: '未设置',
+	revert: '还原',
+	'was {value}': '原值 {value}',
+	'remove from the file; the default applies': '从文件中移除,使用默认值',
+	'show changes': '显示改动',
+	'checking…': '检查中…',
+	'{count} invalid': '{count} 项无效',
+	valid: '有效',
+	'no changes': '无改动',
+	discard: '放弃',
+	'save and restart': '保存并重启',
+	'{count} change in {section}': '{section} 中 {count} 处改动',
+	'{count} changes in {section}': '{section} 中 {count} 处改动',
+	'The configuration could not be read.': '无法读取配置。',
+	'The configuration could not be checked.': '无法校验配置。',
+	'The configuration could not be saved.': '无法保存配置。',
+	'Configuration saved. The API is restarting.': '配置已保存。API 正在重启。',
+	'The API did not come back after the restart. Check the API container log.': 'API 重启后未恢复。检查 API 容器日志。',
+	'The API restarted with the new configuration.': 'API 已按新配置重启。',
+	'The API restarted, but the robot did not initialize with the new configuration.':
+		'API 已重启,但机器人未能按新配置初始化。',
+	// local validation copy (config-editor.ts / page)
+	'A value is required.': '必须填写值。',
+	'Enter a number.': '请输入数字。',
+	'Enter a whole number.': '请输入整数。',
+	'Must be ≥ {min}.': '必须 ≥ {min}。',
+	'Must be > {min}.': '必须 > {min}。',
+	'Must be ≤ {max}.': '必须 ≤ {max}。',
+	'Must be < {max}.': '必须 < {max}。'
+};

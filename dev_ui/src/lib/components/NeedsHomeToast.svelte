@@ -3,6 +3,7 @@
 	import { orderForHoming } from '$lib/motor-order';
 	import { robotInit, robotStatus } from '$lib/stores';
 	import { createToastSource, postToast, type ToastAction } from '$lib/toasts';
+	import { t } from '$lib/i18n.svelte';
 
 	// The global /robot/status stream is the single source of truth: a motor
 	// crash publishes a snapshot with needs_home + needs_home_axes immediately,
@@ -11,7 +12,7 @@
 	const motors = $derived(needsHome ? orderForHoming($robotStatus?.needs_home_axes ?? []) : []);
 	const reason = $derived($robotStatus?.needs_home_reason ?? '');
 	const motorsKey = $derived(motors.length > 0 ? motors.join(':') : `reason:${reason}`);
-	const message = $derived(motors.length === 1 ? 'A motor needs homing.' : 'Motors need homing.');
+	const message = $derived(motors.length === 1 ? t('A motor needs homing.') : t('Motors need homing.'));
 
 	// Every motor home reports a homing phase on the init progress stream, whoever started it
 	// (this toast, the motors page, a home or recover command, the kiosk), and ends it with
@@ -33,8 +34,8 @@
 	const failureSource = createToastSource('error');
 
 	function reportFailure(motor: string, detail: string): void {
-		const named = `Homing ${motorLabel(motor)} failed.`;
-		failureSource.report(detail === '' ? named : `${named} ${detail}`, { key: `home-failed:${motor}` });
+		const named = t('Homing {motor} failed.', { motor: motorLabel(motor) });
+		failureSource.report(detail === '' ? named : `${named} ${t(detail)}`, { key: `home-failed:${motor}` });
 		hasFailed = true;
 		resolvingMotors = null;
 	}
@@ -78,19 +79,25 @@
 
 	function progressMessage(): string {
 		if (homingMotor !== null) {
-			const count = batchTotal > 1 ? ` (${batchDone + 1} of ${batchTotal})` : '';
-			return `Homing ${motorLabel(homingMotor)} motor${count}.`;
+			if (batchTotal > 1) {
+				return t('Homing {motor} motor ({done} of {total}).', {
+					motor: motorLabel(homingMotor),
+					done: batchDone + 1,
+					total: batchTotal
+				});
+			}
+			return t('Homing {motor} motor.', { motor: motorLabel(homingMotor) });
 		}
 		if (trackerHoming.length === 1) {
-			return `Homing ${motorLabel(trackerHoming[0] as string)} motor.`;
+			return t('Homing {motor} motor.', { motor: motorLabel(trackerHoming[0] as string) });
 		}
 		if (trackerHoming.length > 1) {
-			return `Homing ${trackerHoming.map(motorLabel).join(', ')} motors.`;
+			return t('Homing {motors} motors.', { motors: trackerHoming.map(motorLabel).join(', ') });
 		}
 		if (commandName === 'recover') {
-			return 'Recovering the tool.';
+			return t('Recovering the tool.');
 		}
-		return 'Homing motors.';
+		return t('Homing motors.');
 	}
 
 	async function didHome(requested: string[]): Promise<void> {
@@ -148,24 +155,24 @@
 		try {
 			await homeRobot();
 		} catch (err) {
-			postToast('error', err instanceof Error ? err.message : 'The home command failed.');
+			postToast('error', err instanceof Error ? err.message : t('The home command failed.'));
 			isCommandRequested = false;
 		}
 	}
 
 	function toastActions(): ToastAction[] {
-		const bulkLabel = hasFailed ? 'retry' : 'home all';
+		const bulkLabel = hasFailed ? t('retry') : t('home all');
 
 		if (motors.length === 0) {
 			return [{ label: bulkLabel, onClick: () => didHomeRobot() }];
 		}
 
 		if (motors.length === 1 && hasFailed) {
-			return [{ label: 'retry', onClick: () => didHome(motors) }];
+			return [{ label: t('retry'), onClick: () => didHome(motors) }];
 		}
 
 		const perMotor = motors.map((motor) => ({
-			label: `home ${motorLabel(motor)}`,
+			label: t('home {motor}', { motor: motorLabel(motor) }),
 			onClick: () => didHome([motor])
 		}));
 
@@ -249,7 +256,10 @@
 		if (needsHome === false) {
 			clearConfirmGrace();
 			const only = resolvingMotors.length === 1 ? resolvingMotors[0] : undefined;
-			postToast('status', only === undefined ? 'Motors homed.' : `${motorLabel(only)} motor homed.`);
+			postToast(
+				'status',
+				only === undefined ? t('Motors homed.') : t('{motor} motor homed.', { motor: motorLabel(only) })
+			);
 			resolvingMotors = null;
 			return;
 		}

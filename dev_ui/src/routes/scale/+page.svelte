@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { page } from '$app/state';
 	import ScaleTab from '$lib/components/scale/ScaleTab.svelte';
+	import { t } from '$lib/i18n.svelte';
 	import { devicePath } from '$lib/nav';
 
 	function tabHref(path: string): string {
@@ -9,12 +10,12 @@
 </script>
 
 <svelte:head>
-	<title>Scale • Openshelf</title>
+	<title>{t('Scale • Openshelf')}</title>
 </svelte:head>
 
 <div class="toggle-group">
-	<a class:selected={true} href={tabHref('/scale/status')}>status</a>
-	<a href={tabHref('/scale/calibration')}>calibration</a>
+	<a class:selected={true} href={tabHref('/scale/status')}>{t('status')}</a>
+	<a href={tabHref('/scale/calibration')}>{t('calibration')}</a>
 </div>
 
 <ScaleTab selectedView="status" />

@@ -24,6 +24,7 @@
 	import { activeVocabulary, activeVocabularyStore, sideIndex, sideLabel } from '$lib/side';
 	import ErrorMessage from '$lib/components/ErrorMessage.svelte';
 	import StatusMessage from '$lib/components/StatusMessage.svelte';
+	import { t } from '$lib/i18n.svelte';
 
 	interface Props {
 		// Accepts any side token the device vocabulary may use; normalized below.
@@ -102,7 +103,7 @@
 			syncSelection(initialShelf ?? selectedShelf, initialCell ?? selectedCell);
 		} catch (err) {
 			handleNeedsHomeError(err);
-			loadError = err instanceof Error ? err.message : 'Failed to load storage grid.';
+			loadError = err instanceof Error ? err.message : t('Failed to load storage grid.');
 		} finally {
 			loading = false;
 		}
@@ -284,10 +285,10 @@
 			await loadStageExtensionForSide();
 
 			syncEditValues();
-			message = 'Moved to cell.';
+			message = t('Moved to cell.');
 		} catch (err) {
 			handleNeedsHomeError(err);
-			error = err instanceof Error ? err.message : 'Failed to start calibration.';
+			error = err instanceof Error ? err.message : t('Failed to start calibration.');
 		} finally {
 			isMoving = false;
 		}
@@ -316,13 +317,13 @@
 		try {
 			const result = await moveStage(stageExtensionValue);
 
-			message = 'Stage extended.';
+			message = t('Stage extended.');
 			const warnings = result.warnings ?? [];
 
 			warning = warnings.length > 0 ? warnings.join(' ') : '';
 		} catch (err) {
 			handleNeedsHomeError(err);
-			error = err instanceof Error ? err.message : 'Failed to extend stage.';
+			error = err instanceof Error ? err.message : t('Failed to extend stage.');
 		} finally {
 			isExtending = false;
 		}
@@ -336,10 +337,10 @@
 
 		try {
 			await homeMotor('stage');
-			message = 'Stage retracted.';
+			message = t('Stage retracted.');
 		} catch (err) {
 			handleNeedsHomeError(err);
-			error = err instanceof Error ? err.message : 'Failed to retract stage.';
+			error = err instanceof Error ? err.message : t('Failed to retract stage.');
 		} finally {
 			isExtending = false;
 		}
@@ -366,7 +367,7 @@
 		}
 
 		if (isEnteredNumber(editX) === false) {
-			error = 'Enter a number for X.';
+			error = t('Enter a number for {axis}.', { axis: 'X' });
 			return;
 		}
 
@@ -385,7 +386,7 @@
 		}
 
 		if (isEnteredNumber(editY) === false) {
-			error = 'Enter a number for Y.';
+			error = t('Enter a number for {axis}.', { axis: 'Y' });
 			return;
 		}
 
@@ -404,7 +405,7 @@
 		}
 
 		if (isEnteredNumber(editZ) === false) {
-			error = 'Enter a number for Z.';
+			error = t('Enter a number for {axis}.', { axis: 'Z' });
 			return;
 		}
 
@@ -430,7 +431,7 @@
 			warning = warnings.length > 0 ? warnings.join(' ') : '';
 		} catch (err) {
 			handleNeedsHomeError(err);
-			error = err instanceof Error ? err.message : 'Failed to jog axis.';
+			error = err instanceof Error ? err.message : t('Failed to jog axis.');
 		} finally {
 			isMoving = false;
 		}
@@ -440,12 +441,12 @@
 	// from auto-calibration. Z is saved as typed, without moving there first.
 	async function didClickSaveAndTest(): Promise<void> {
 		if (currentPosition === null) {
-			error = 'No position to save.';
+			error = t('No position to save.');
 			return;
 		}
 
 		if (Number.isFinite(editZ) === false) {
-			error = 'Z must be a number.';
+			error = t('Z must be a number.');
 			return;
 		}
 
@@ -472,10 +473,10 @@
 			await testGripper(selectedSide, selectedShelf, selectedCell);
 			currentPosition = await moveToCell(selectedSide, selectedShelf, selectedCell);
 			syncEditValues();
-			message = 'Saved and test completed.';
+			message = t('Saved and test completed.');
 		} catch (err) {
 			handleNeedsHomeError(err);
-			error = err instanceof Error ? err.message : 'Failed to save and test.';
+			error = err instanceof Error ? err.message : t('Failed to save and test.');
 		} finally {
 			isTesting = false;
 		}
@@ -493,10 +494,10 @@
 			currentPosition = await moveToCell(selectedSide, selectedShelf, selectedCell);
 
 			syncEditValues();
-			message = 'Position reverted.';
+			message = t('Position reverted.');
 		} catch (err) {
 			handleNeedsHomeError(err);
-			error = err instanceof Error ? err.message : 'Failed to revert position.';
+			error = err instanceof Error ? err.message : t('Failed to revert position.');
 		} finally {
 			isMoving = false;
 		}
@@ -510,10 +511,10 @@
 
 		try {
 			await controlGripper('grip');
-			message = 'Gripper closed.';
+			message = t('Gripper closed.');
 		} catch (err) {
 			handleNeedsHomeError(err);
-			error = err instanceof Error ? err.message : 'Failed to grip.';
+			error = err instanceof Error ? err.message : t('Failed to grip.');
 		} finally {
 			isMoving = false;
 		}
@@ -527,10 +528,10 @@
 
 		try {
 			await controlGripper('release');
-			message = 'Gripper opened.';
+			message = t('Gripper opened.');
 		} catch (err) {
 			handleNeedsHomeError(err);
-			error = err instanceof Error ? err.message : 'Failed to release gripper.';
+			error = err instanceof Error ? err.message : t('Failed to release gripper.');
 		} finally {
 			isMoving = false;
 		}
@@ -542,7 +543,7 @@
 </script>
 
 {#if loading === true}
-	<p>loading storage grid...</p>
+	<p>{t('loading storage grid...')}</p>
 {:else if loadError !== ''}
 	<ErrorMessage message={loadError} />
 {:else if storageGrid !== null}
@@ -552,20 +553,20 @@
 				<table class="status-table">
 					<thead>
 						<tr>
-							<th colspan="3">cell selection</th>
+							<th colspan="3">{t('cell selection')}</th>
 						</tr>
 					</thead>
 					<tbody>
 						<tr>
 							<td>
-								<span>side</span>
+								<span>{t('side')}</span>
 								<select value={selectedSide} onchange={didChangeSide}>
-									<option value="front_module">{sideLabel(0, vocabulary).toLowerCase()} module</option>
-									<option value="back_module">{sideLabel(1, vocabulary).toLowerCase()} module</option>
+									<option value="front_module">{t('{side} module', { side: sideLabel(0, vocabulary).toLowerCase() })}</option>
+									<option value="back_module">{t('{side} module', { side: sideLabel(1, vocabulary).toLowerCase() })}</option>
 								</select>
 							</td>
 							<td>
-								<span>shelf</span>
+								<span>{t('shelf')}</span>
 								<select value={getShelfSelectionValue()} onchange={didChangeShelf}>
 									{#each getShelfOptionIndices() as shelfIdx}
 										<option value={String(shelfIdx)}>{shelfIdx}</option>
@@ -573,7 +574,7 @@
 								</select>
 							</td>
 							<td>
-								<span>cell</span>
+								<span>{t('cell')}</span>
 								<select value={getCellSelectionValue()} onchange={didChangeCell}>
 									{#each getCellOptionIndices() as cellIdx}
 										<option value={String(cellIdx)}>{cellIdx}</option>
@@ -596,7 +597,7 @@
 						needsHome === true ||
 						currentPosition !== null}
 				>
-					calibrate
+					{t('calibrate')}
 				</button>
 			</div>
 		</div>
@@ -607,7 +608,7 @@
 					<table class="status-table">
 						<thead>
 							<tr>
-								<th>controls</th>
+								<th>{t('controls')}</th>
 							</tr>
 						</thead>
 						<tbody>
@@ -626,7 +627,7 @@
 											onclick={didClickMoveX}
 											disabled={isMoving === true || needsHome === true}
 										>
-											move
+											{t('move')}
 										</button>
 										<div class="spacer"></div>
 										<button
@@ -668,7 +669,7 @@
 											onclick={didClickMoveY}
 											disabled={isMoving === true || needsHome === true}
 										>
-											move
+											{t('move')}
 										</button>
 										<div class="spacer"></div>
 										<button
@@ -710,7 +711,7 @@
 											onclick={didClickMoveZ}
 											disabled={isMoving === true || needsHome === true}
 										>
-											move
+											{t('move')}
 										</button>
 										<div class="spacer"></div>
 										<button
@@ -740,7 +741,7 @@
 							<tr>
 								<td>
 									<div class="step-buttons">
-										<span>STAGE</span>
+										<span>{t('STAGE')}</span>
 										<div class="spacer"></div>
 										<button
 											type="button"
@@ -751,7 +752,7 @@
 												needsHome === true ||
 												stageExtensionValue === 0}
 										>
-											extend
+											{t('extend')}
 										</button>
 										<button
 											type="button"
@@ -761,7 +762,7 @@
 												isExtending === true ||
 												needsHome === true}
 										>
-											retract
+											{t('retract')}
 										</button>
 									</div>
 								</td>
@@ -769,21 +770,21 @@
 							<tr>
 								<td>
 									<div class="step-buttons">
-										<span>GRIPPER</span>
+										<span>{t('GRIPPER')}</span>
 										<div class="spacer"></div>
 										<button
 											type="button"
 											onclick={didClickGrip}
 											disabled={isMoving === true || isTesting === true || needsHome === true}
 										>
-											grip
+											{t('grip')}
 										</button>
 										<button
 											type="button"
 											onclick={didClickRelease}
 											disabled={isMoving === true || isTesting === true || needsHome === true}
 										>
-											release
+											{t('release')}
 										</button>
 									</div>
 								</td>
@@ -798,14 +799,14 @@
 						onclick={didClickRevert}
 						disabled={isMoving === true || isTesting === true || needsHome === true}
 					>
-						revert
+						{t('revert')}
 					</button>
 					<button
 						type="button"
 						onclick={didClickSaveAndTest}
 						disabled={isMoving === true || isTesting === true || needsHome === true}
 					>
-						save & test
+						{t('save & test')}
 					</button>
 				</div>
 			</div>
@@ -817,7 +818,7 @@
 	{/if}
 
 	{#if warning !== ''}
-		<StatusMessage message={`Warning: ${warning}`} />
+		<StatusMessage message={'Warning: {warning}'} params={{ warning }} />
 	{/if}
 
 	{#if error !== ''}
