@@ -37,6 +37,7 @@
 - A warning or error about a caught exception carries `exc_info=exc`, so the line a client's `ref` points at has the traceback. Leave it off only for a warning repeated on every tick of a polling loop.
 
 ## Dev UI
+- Every operator-facing string goes through `t()` from `$lib/i18n.svelte` (contract and glossary: `dev_ui/src/lib/i18n/README.md`): an unwrapped string is a silent untranslated string, because English source text is the lookup key and only missing entries render English. Ship the Chinese entry with it in the right `src/lib/i18n/zh/` fragment, keep toast/condition keys English and translate at render, and never key a message on `t()`-ed text.
 - The UI font (Unica Mono) has a single weight: never use faux bold. Do not emit `font-weight: 600/700/bold` (or `font-semibold`/`font-bold`/`<strong>`), keep everything at the default normal weight, and emphasize with color, underline, borders or box-shadow instead.
 - Report errors through the toast system (`postToast('error', …)` from `$lib/toasts`), not inline error text in pages, dialogs, or components.
 - A toast is one operator sentence and nothing else: no request line, code, ref, exception text or `fault_context`. The detail lives in the server log under the request's correlation id.
