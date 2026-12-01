@@ -52,6 +52,7 @@ export const zhTools: Record<string, string> = {
 		'切换网络会短暂断开当前连接，网络列表稍后自动刷新。',
 	'Failed to scan networks.': '网络扫描失败。',
 	'Failed to connect.': '连接失败。',
+	'Connected to {ssid}.': '已连接到 {ssid}。',
 	'Enter a network name.': '输入网络名称。',
 	'Enter a password.': '输入密码。',
 

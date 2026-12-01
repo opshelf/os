@@ -100,8 +100,9 @@
 		message = '';
 
 		try {
-			const result = await connectWifi(ssid.trim(), password);
-			message = result.message;
+			const target = ssid.trim();
+			await connectWifi(target, password);
+			message = t('Connected to {ssid}.', { ssid: target });
 			password = '';
 		} catch (err) {
 			error = err instanceof Error ? err.message : t('Failed to connect.');
