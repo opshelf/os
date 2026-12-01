@@ -15,8 +15,9 @@ import { t } from '$lib/i18n.svelte';
 {t('Cycle test {done} of {total} cells done', { done, total })}
 ```
 
-`errorText()` and robot API error sentences are wired centrally in `api.ts` (code-keyed, see
-`zh/errors.ts`); components keep showing `err.message` and need no wrapping for API errors.
+`errorText()` and robot API error sentences are wired centrally in `api.ts` (`zh/errors.ts`:
+ZH_BACKEND matches the exact backend sentence, ZH_ERRORS only covers code-keyed empty-message
+fallbacks); components keep showing `err.message` and need no wrapping for API errors.
 
 ## What to wrap
 

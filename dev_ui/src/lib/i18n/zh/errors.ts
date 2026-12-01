@@ -1,8 +1,8 @@
-// Chinese lines for robot API errors. ZH_ERRORS is keyed by the stable detail.code the API
-// returns (openshelf_os_server/errors.py CODE_MESSAGES plus openshelf_os/faults.py
-// FAULT_MESSAGES); an unknown code falls back to the backend's English message.
-// ZH_BACKEND keys the same English sentences, so backend strings that reach a toast without
-// their code still translate at render time.
+// Chinese lines for robot API errors. ZH_BACKEND is the primary table, keyed by the exact English
+// operator sentence the backend sends (openshelf_os_server/errors.py CODE_MESSAGES plus
+// openshelf_os/faults.py FAULT_MESSAGES): a specific sentence must translate or stay English,
+// never be replaced by a generic code line. ZH_ERRORS is keyed by the stable detail.code and is
+// consulted only when the backend sent no message; an unknown sentence stays English.
 
 export const ZH_ERRORS: Record<string, string> = {
 	'access_level_invalid': '选择访问级别后重试。',

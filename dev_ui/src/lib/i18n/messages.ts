@@ -1,8 +1,9 @@
 // Translation lookup for the developer UI, the same shape as the fleet create page: plain string
 // tables, no library. English source strings are the keys, so every string the app already shows
 // in English renders unchanged until a Chinese entry exists for it; the zh/ fragments only ever
-// add Chinese. Robot API errors are keyed by their stable detail.code in zh/errors.ts and fall
-// back to the backend's own English message.
+// add Chinese. Robot API errors localize by the exact backend sentence in zh/errors.ts ZH_BACKEND;
+// the code-keyed ZH_ERRORS lines are only a fallback when the backend sends no message, and an
+// unknown sentence stays the backend's own English.
 
 import { zhCommon } from './zh/common.ts';
 import { zhNav } from './zh/nav.ts';
