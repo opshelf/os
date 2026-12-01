@@ -1046,17 +1046,29 @@
 			cellCount += getShelfCells(shelfIdx)?.length ?? 0;
 		}
 
-		const deleteSummary =
-			shelfTargets.length > 0 && cellCount > 0
-				? t('Are you sure you want to delete {shelfCount} shelves and {cellCount} cells?', {
-						shelfCount: shelfTargets.length,
-						cellCount
-					})
-				: shelfTargets.length > 0
-					? t('Are you sure you want to delete {shelfCount} shelves?', {
-							shelfCount: shelfTargets.length
-						})
-					: t('Are you sure you want to delete {cellCount} cells?', { cellCount });
+		const shelfCount = shelfTargets.length;
+		const params = { shelfCount, cellCount };
+		let deleteSummary: string;
+		if (shelfCount > 0 && cellCount > 0) {
+			deleteSummary =
+				shelfCount === 1
+					? cellCount === 1
+						? t('Are you sure you want to delete {shelfCount} shelf and {cellCount} cell?', params)
+						: t('Are you sure you want to delete {shelfCount} shelf and {cellCount} cells?', params)
+					: cellCount === 1
+						? t('Are you sure you want to delete {shelfCount} shelves and {cellCount} cell?', params)
+						: t('Are you sure you want to delete {shelfCount} shelves and {cellCount} cells?', params);
+		} else if (shelfCount > 0) {
+			deleteSummary =
+				shelfCount === 1
+					? t('Are you sure you want to delete {shelfCount} shelf?', params)
+					: t('Are you sure you want to delete {shelfCount} shelves?', params);
+		} else {
+			deleteSummary =
+				cellCount === 1
+					? t('Are you sure you want to delete {cellCount} cell?', params)
+					: t('Are you sure you want to delete {cellCount} cells?', params);
+		}
 
 		const confirmed = confirm(deleteSummary);
 		if (confirmed !== true) {

@@ -5,7 +5,7 @@
 // design once the language changes.
 
 import { browser } from '$app/environment';
-import { LANG_COOKIE, interpolate, resolveLang, translate, translateError, type Lang, type Params } from './i18n/messages';
+import { LANG_COOKIE, resolveLang, translate, translateError, type Lang, type Params } from './i18n/messages';
 
 function readCookie(name: string): string | null {
 	const match = document.cookie.match(new RegExp(`(?:^|; )${name}=([^;]*)`));
@@ -59,6 +59,3 @@ export function t(text: string, params?: Params): string {
 export function errorText(code: string | undefined, fallback: string): string {
 	return translateError(code, fallback, lang);
 }
-
-export { interpolate, LANG_COOKIE };
-export type { Lang };

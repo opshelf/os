@@ -926,7 +926,7 @@
 				{/each}
 				<tr>
 					<td class="motor-id">9</td>
-					<td>gripper</td>
+					<td>{t('gripper')}</td>
 					<td>
 						{#if testingMotor === 'gripper'}
 							<span class="status-testing">{t('TEST')}</span>

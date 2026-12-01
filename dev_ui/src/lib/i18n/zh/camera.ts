@@ -21,5 +21,6 @@ export const zhCamera: Record<string, string> = {
 		'无法显示摄像头画面。确认摄像头正在运行。',
 	'codec {codec} is not supported': '不支持 codec {codec}',
 	'H264 decoder failed to start.': 'H264 解码器启动失败。',
-	'H264 decode failed.': 'H264 解码失败。'
+	'H264 decode failed.': 'H264 解码失败。',
+	'codec': '编码方式'
 };

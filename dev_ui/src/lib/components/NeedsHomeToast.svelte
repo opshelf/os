@@ -256,7 +256,10 @@
 		if (needsHome === false) {
 			clearConfirmGrace();
 			const only = resolvingMotors.length === 1 ? resolvingMotors[0] : undefined;
-			postToast('status', only === undefined ? 'Motors homed.' : `${motorLabel(only)} motor homed.`);
+			postToast(
+				'status',
+				only === undefined ? t('Motors homed.') : t('{motor} motor homed.', { motor: motorLabel(only) })
+			);
 			resolvingMotors = null;
 			return;
 		}

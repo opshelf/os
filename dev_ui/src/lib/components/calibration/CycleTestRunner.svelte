@@ -253,7 +253,7 @@
 		if (field !== null) {
 			postToast(
 				'error',
-				t('Enter the {field} in the format the placeholder shows.', { field })
+				t('Enter the {field} in the format the placeholder shows.', { field: t(field) })
 			);
 			return;
 		}
@@ -305,7 +305,7 @@
 			</tr>
 			<tr>
 				<td>
-					<span class="field-label">target</span>
+					<span class="field-label">{t('target')}</span>
 					<input
 						type="text"
 						placeholder="F, 2, F:2, 2:3, F:2:3"
@@ -315,7 +315,7 @@
 					/>
 				</td>
 				<td>
-					<span class="field-label">start</span>
+					<span class="field-label">{t('start')}</span>
 					<input
 						type="text"
 						class="cell-input"
@@ -326,7 +326,7 @@
 					/>
 				</td>
 				<td>
-					<span class="field-label">skip</span>
+					<span class="field-label">{t('skip')}</span>
 					<input
 						type="text"
 						class="cell-input"

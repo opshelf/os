@@ -61,7 +61,15 @@ export const zhStorage: Record<string, string> = {
 	'Are you sure you want to delete the {count} selected cells?': '确定删除选中的 {count} 个仓位？',
 	'Are you sure you want to delete {shelfCount} shelves and {cellCount} cells?':
 		'确定删除 {shelfCount} 个货架和 {cellCount} 个仓位？',
+	'Are you sure you want to delete {shelfCount} shelf and {cellCount} cell?':
+		'确定删除 {shelfCount} 个货架和 {cellCount} 个仓位？',
+	'Are you sure you want to delete {shelfCount} shelf and {cellCount} cells?':
+		'确定删除 {shelfCount} 个货架和 {cellCount} 个仓位？',
+	'Are you sure you want to delete {shelfCount} shelves and {cellCount} cell?':
+		'确定删除 {shelfCount} 个货架和 {cellCount} 个仓位？',
+	'Are you sure you want to delete {shelfCount} shelf?': '确定删除 {shelfCount} 个货架？',
 	'Are you sure you want to delete {shelfCount} shelves?': '确定删除 {shelfCount} 个货架？',
+	'Are you sure you want to delete {cellCount} cell?': '确定删除 {cellCount} 个仓位？',
 	'Are you sure you want to delete {cellCount} cells?': '确定删除 {cellCount} 个仓位？',
 	'Are you sure you want to delete shelf {shelf}?': '确定删除货架 {shelf}？',
 

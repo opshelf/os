@@ -24,7 +24,7 @@ import { t } from '$lib/i18n.svelte';
 - Button/label/option/tab text, table headers, badges.
 - Literal sentences the component itself passes to `postToast(...)`, `source.report(...)`,
   `alert(...)`/`confirm(...)`, or renders as inline validation copy.
-- Validation/help text built in lib helpers you own.
+- Validation/help text built in lib helpers.
 
 ## What NOT to wrap
 
@@ -35,13 +35,11 @@ import { t } from '$lib/i18n.svelte';
 
 ## Fragment contract
 
-- Edit ONLY your assigned component files and your assigned `zh/<area>.ts` fragment. Never touch
-  `messages.ts`, `../i18n.svelte.ts`, other fragments, or `+layout.svelte`.
-- Keys must be the exact English template you used in `t(...)`, including `{placeholders}`.
-  A value must contain exactly the same placeholder set as its key - a unit test enforces this.
+- `messages.ts` spreads the `zh/*.ts` fragments into one table in the order listed there; a key
+  defined in two fragments is silently won by the later one, so keep each English string in exactly one.
+- Keys must be the exact English template used in `t(...)`, including `{placeholders}`.
+  A value must contain exactly the same placeholder set as its key; `tests/i18n.test.mjs` enforces this.
 - One entry per unique English string; no duplicates.
-- `npm run check` covers the whole project; other agents are editing other files at the same
-  time, so judge only diagnostics that name your own files.
 
 ## Chinese style (Simplified, factory floor)
 

@@ -144,5 +144,7 @@ export const zhCalibrationB: Record<string, string> = {
 	'Failed to grip.': '夹爪夹紧失败。',
 	'Gripper released.': '夹爪已松开。',
 	'Failed to release gripper.': '夹爪松开失败。',
-	'Other motors require homing. Use the motors page.': '其他电机需要回零，请前往电机页面处理。'
+	'Other motors require homing. Use the motors page.': '其他电机需要回零，请前往电机页面处理。',
+	'target': '目标',
+	'skip': '跳过'
 };

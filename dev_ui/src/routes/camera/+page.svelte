@@ -665,7 +665,7 @@
 					</tr>
 					{#if selectedCamera !== null}
 						<tr>
-							<td>codec</td>
+							<td>{t('codec')}</td>
 							<td>{codecLabel}</td>
 						</tr>
 					{/if}

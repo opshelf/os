@@ -1,7 +1,7 @@
 // Translation lookup for the developer UI, the same shape as the fleet create page: plain string
 // tables, no library. English source strings are the keys, so every string the app already shows
 // in English renders unchanged until a Chinese entry exists for it; the zh/ fragments only ever
-// add Chinese. Robot API errors are keyed by their stable detail.code in errors-zh.ts and fall
+// add Chinese. Robot API errors are keyed by their stable detail.code in zh/errors.ts and fall
 // back to the backend's own English message.
 
 import { zhCommon } from './zh/common.ts';
@@ -23,7 +23,7 @@ export const LANG_COOKIE = 'opshelf_lang';
 
 // Fragment order fixes nothing (English keys never collide across areas with different copy),
 // it only keeps the merged table stable for tests.
-const ZH_TEXT: Record<string, string> = {
+export const ZH_TEXT: Record<string, string> = {
 	...zhCommon,
 	...zhNav,
 	...zhStatus,
@@ -67,6 +67,13 @@ export function translate(text: string, lang: Lang, params?: Params): string {
 }
 
 export function translateError(code: string | undefined, fallback: string, lang: Lang): string {
-	const localized = code !== undefined && lang === 'zh' ? ZH_ERRORS[code] : undefined;
-	return localized ?? fallback;
+	if (lang !== 'zh') {
+		return fallback;
+	}
+	// A specific backend sentence outranks the code's generic line: only an exact known sentence
+	// translates, otherwise the English sentence stays rather than losing its detail.
+	if (fallback !== '') {
+		return ZH_BACKEND[fallback] ?? fallback;
+	}
+	return (code !== undefined ? ZH_ERRORS[code] : undefined) ?? fallback;
 }

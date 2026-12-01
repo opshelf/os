@@ -89,5 +89,6 @@ export const zhMotors: Record<string, string> = {
 	'Move failed for {motor}.': '{motor}移动失败。',
 	'Moved {motor} to {position} {unit}.': '{motor}已移动到 {position} {unit}。',
 	'Moved the {section} motors.': '已移动{section}电机。',
-	'Moving the {section} motors failed.': '{section}电机移动失败。'
+	'Moving the {section} motors failed.': '{section}电机移动失败。',
+	'gripper': '夹爪'
 };

@@ -1,5 +1,6 @@
 // Lookup semantics for the translation tables: node tests/i18n.test.mjs
 import {
+	ZH_TEXT,
 	interpolate,
 	parseLang,
 	resolveLang,
@@ -21,12 +22,17 @@ check('interpolation works in English', interpolate('Cycle {done} of {total}', {
 check('unknown placeholders stay', interpolate('Keep {missing}', { other: 1 }) === 'Keep {missing}');
 check('translate interpolates the fallback', translate('Nothing covers {x}', 'zh', { x: 5 }) === 'Nothing covers 5');
 
-const hit = translateError('robot_crashed', 'fallback sentence', 'zh');
-check('known code translates in zh', hit !== 'fallback sentence' && !hit.startsWith('The robot stopped on a fault'));
-check('known code keeps English for en', translateError('robot_crashed', 'fallback sentence', 'en') === 'fallback sentence');
+const knownSentence = 'A cycle test is already running.';
+const knownZh = translateError('any_code', knownSentence, 'zh');
+check('exact known backend sentence translates in zh', knownZh !== knownSentence && /[\u4e00-\u9fff]/.test(knownZh));
+check('known sentence stays English for en', translateError('any_code', knownSentence, 'en') === knownSentence);
+check('unknown specific sentence keeps English despite a known code', translateError('robot_crashed', 'A trial speed cannot exceed the configured Y speed.', 'zh') === 'A trial speed cannot exceed the configured Y speed.');
+const emptyHit = translateError('robot_crashed', '', 'zh');
+check('empty message with a known code yields the code zh line', /[\u4e00-\u9fff]/.test(emptyHit));
+check('empty message stays empty for en', translateError('robot_crashed', '', 'en') === '');
 check('unknown code falls back to the backend message', translateError('brand_new_code', 'backend sentence', 'zh') === 'backend sentence');
 
-const tables = [await import('../src/lib/i18n/zh/errors.ts')];
+const tables = [{ ZH_TEXT }, await import('../src/lib/i18n/zh/errors.ts')];
 for (const mod of tables) {
 	for (const [name, table] of Object.entries(mod)) {
 		const bad = Object.entries(table).filter(([key, value]) => {
