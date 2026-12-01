@@ -1,5 +1,6 @@
 // Lookup semantics for the translation tables: node tests/i18n.test.mjs
 import {
+	ZH_FRAGMENTS,
 	ZH_TEXT,
 	interpolate,
 	parseLang,
@@ -48,10 +49,8 @@ for (const mod of tables) {
 }
 
 // Each English key lives in exactly one fragment: a later duplicate would silently win.
-const fragmentNames = ['common', 'nav', 'status', 'motors', 'camera', 'config', 'storage', 'calibration-a', 'calibration-b', 'scale-sizer', 'tools'];
 const owners = new Map();
-for (const name of fragmentNames) {
-	const table = Object.values(await import(`../src/lib/i18n/zh/${name}.ts`))[0];
+for (const [name, table] of Object.entries(ZH_FRAGMENTS)) {
 	for (const key of Object.keys(table)) {
 		owners.set(key, [...(owners.get(key) ?? []), name]);
 	}

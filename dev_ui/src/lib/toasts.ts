@@ -317,10 +317,17 @@ function reportCondition(
 // Anything can post here. Toasts dismiss on tap; status toasts also expire on their
 // own, while errors stay until dismissed. Repeating a visible status toast restarts
 // its timer instead of stacking a copy.
-export function postToast(kind: ToastKind, message: string, actions?: ToastAction[]): number {
+// eventKey names the event independently of the display text, so the same event shown in
+// another language updates its toast in place instead of stacking a copy.
+export function postToast(
+	kind: ToastKind,
+	message: string,
+	actions?: ToastAction[],
+	eventKey: string = message
+): number {
 	return upsertToast(
 		kind,
-		`${EVENT_PREFIX}${kind}:${message}`,
+		`${EVENT_PREFIX}${kind}:${eventKey}`,
 		message,
 		actions
 	);

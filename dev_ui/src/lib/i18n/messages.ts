@@ -22,21 +22,22 @@ export type Lang = 'en' | 'zh';
 export const LANG_COOKIE = 'opshelf_lang';
 
 // Fragment order fixes nothing (English keys never collide across areas with different copy),
-// it only keeps the merged table stable for tests.
-export const ZH_TEXT: Record<string, string> = {
-	...zhCommon,
-	...zhNav,
-	...zhStatus,
-	...zhMotors,
-	...zhCamera,
-	...zhConfig,
-	...zhStorage,
-	...zhCalibrationA,
-	...zhCalibrationB,
-	...zhScaleSizer,
-	...zhTools,
-	...ZH_BACKEND
+// it only keeps the merged table stable for tests. Single source for ZH_TEXT and the duplicate-key test.
+export const ZH_FRAGMENTS: Record<string, Record<string, string>> = {
+	common: zhCommon,
+	nav: zhNav,
+	status: zhStatus,
+	motors: zhMotors,
+	camera: zhCamera,
+	config: zhConfig,
+	storage: zhStorage,
+	'calibration-a': zhCalibrationA,
+	'calibration-b': zhCalibrationB,
+	'scale-sizer': zhScaleSizer,
+	tools: zhTools
 };
+
+export const ZH_TEXT: Record<string, string> = Object.assign({}, ...Object.values(ZH_FRAGMENTS), ZH_BACKEND);
 
 export type Params = Record<string, string | number>;
 

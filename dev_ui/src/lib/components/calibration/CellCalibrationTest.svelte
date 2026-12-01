@@ -86,14 +86,6 @@
 	const isSelectedCellTestable = $derived(
 		selectedCellData !== null && isCellTestable(selectedCellData) === true
 	);
-	const blockedCellMessage = $derived(
-		selectedCellData !== null && isSelectedCellTestable === false
-			? t('cell {cell} is {status}; select another cell to run tests', {
-					cell: selectedCellData.cell_idx,
-					status: selectedCellData.status
-				})
-			: ''
-	);
 	const actionsDisabled = $derived(
 		isBusy === true || needsHome === true || isSelectedCellTestable === false
 	);
@@ -490,8 +482,11 @@
 	</div>
 {/if}
 
-{#if blockedCellMessage !== ''}
-	<StatusMessage message={blockedCellMessage} />
+{#if selectedCellData !== null && isSelectedCellTestable === false}
+	<StatusMessage
+		message={'cell {cell} is {status}; select another cell to run tests'}
+		params={{ cell: selectedCellData.cell_idx, status: selectedCellData.status }}
+	/>
 {/if}
 
 {#if message !== ''}

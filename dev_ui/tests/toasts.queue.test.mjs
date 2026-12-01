@@ -151,6 +151,18 @@ if (process.env.SLOW === '1') {
 	live.report('');
 }
 
+// A status event keyed on its English text: the same event re-posted in another language
+// updates the one toast; a different event is a separate toast.
+postToast('status', 'Warning: low', undefined, 'Warning: low');
+postToast('status', '警告:low', undefined, 'Warning: low');
+check(
+	'same event key in another language updates in place',
+	get(toasts).filter((toast) => toast.key.endsWith(':Warning: low')).length === 1 && has('警告:low') && !has('Warning: low')
+);
+postToast('status', 'Warning: high', undefined, 'Warning: high');
+check('a distinct event key is not suppressed', has('Warning: high') && has('警告:low'));
+get(toasts).map((toast) => toast.message).forEach((message) => dismiss(message));
+
 console.log(out.join('\n'));
 console.log(out.some((line) => line.startsWith('FAIL')) ? 'RESULT: failures' : 'RESULT: all pass');
 process.exitCode = out.some((line) => line.startsWith('FAIL')) ? 1 : 0;

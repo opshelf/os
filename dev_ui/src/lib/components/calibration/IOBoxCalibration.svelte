@@ -912,7 +912,7 @@
 {/if}
 
 {#if warning !== ''}
-	<StatusMessage message={t('Warning: {warning}', { warning })} />
+	<StatusMessage message={'Warning: {warning}'} params={{ warning }} />
 {/if}
 
 {#if error !== '' && duplicateHomeError === false}

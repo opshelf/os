@@ -44,6 +44,7 @@
 	import ErrorMessage from '$lib/components/ErrorMessage.svelte';
 	import { postToast } from '$lib/toasts';
 	import { t } from '$lib/i18n.svelte';
+	import { translate } from '$lib/i18n/messages';
 	import {
 		createReconnectingEventSource,
 		type ReconnectingEventSource
@@ -453,7 +454,11 @@
 
 	function isMixedToken(raw: string): boolean {
 		const trimmed = raw.trim().toLowerCase();
-		return trimmed === 'mixed' || trimmed === mixedLabel().toLowerCase();
+		return (
+			trimmed === 'mixed' ||
+			trimmed === translate('Mixed', 'zh').toLowerCase() ||
+			trimmed === mixedLabel().toLowerCase()
+		);
 	}
 
 	let editorValues = $state<Record<EditorField, string>>({
