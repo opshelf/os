@@ -30,7 +30,7 @@ import { t } from '$lib/i18n.svelte';
 
 - `console.log` / Sentry payloads, toast `key:` ids, CSS classes, API paths and query params.
 - Strings compared against backend state values (`status === 'busy'`) or used as map/data keys.
-- Backend-originated text (`err.message`, `status.error`, `formatFailure(...)`) - handled centrally.
+- Backend-originated text: `err.message` from api.ts is localized centrally; other backend sentences (`status.error`, `formatFailure(...)`, event/result `error`) are not, so wrap them in `t()` at the render site, which looks them up in `ZH_BACKEND` and leaves unknown sentences English.
 - Dynamic data: device ids, motor names, cell coordinates.
 
 ## Fragment contract

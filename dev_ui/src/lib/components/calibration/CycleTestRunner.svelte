@@ -132,7 +132,7 @@
 			return t('The cycle test failed.');
 		}
 
-		return t('Failed at {cell}: {error}.', { cell: result.cell, error: result.error.replace(/\.+$/, '') });
+		return t('Failed at {cell}: {error}.', { cell: result.cell, error: t(result.error).replace(/[.。]+$/, '') });
 	}
 
 	// Indexes on these devices are single digits, so "b32" becomes "B:3:2" as it is typed.
@@ -422,18 +422,18 @@
 				{#if failedResult !== null}
 					<tr>
 						<td>{t('failed')}</td>
-						<td class="fail">{failedResult.cell}{failedResult.error !== null ? `: ${failedResult.error}` : ''}</td>
+						<td class="fail">{failedResult.cell}{failedResult.error !== null ? `: ${t(failedResult.error)}` : ''}</td>
 					</tr>
 				{/if}
 				{#if snapshot.hardware_fault !== null}
 					<tr>
 						<td>{t('hardware fault')}</td>
-						<td class="fail">{snapshot.hardware_fault}</td>
+						<td class="fail">{t(snapshot.hardware_fault)}</td>
 					</tr>
 				{:else if snapshot.error !== null}
 					<tr>
 						<td>{t('error')}</td>
-						<td class="fail">{snapshot.error}</td>
+						<td class="fail">{t(snapshot.error)}</td>
 					</tr>
 				{/if}
 			</tbody>

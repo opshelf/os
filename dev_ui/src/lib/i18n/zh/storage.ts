@@ -85,7 +85,7 @@ export const zhStorage: Record<string, string> = {
 	'Failed to abort test queue.': '测试队列中止失败。',
 	'The test queue stopped because the API restarted.': 'API 重启，测试队列已停止。',
 	'Failed at {label}.': '在 {label} 失败。',
-	'Failed at {label}: {reason}.': '在 {label} 失败：{reason}',
+	'Failed at {label}: {reason}.': '在 {label} 失败：{reason}。',
 	'Test aborted.': '测试已中止。',
 	'All tests passed.': '全部测试通过。'
 };

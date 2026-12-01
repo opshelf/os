@@ -1422,7 +1422,7 @@
 					? sideInitialFor(event.side, vocabulary)
 					: sideInitialLetter;
 			const label = failed ? `${side}:${failed.shelf_idx}:${failed.cell_idx}` : 'test';
-			const reason = typeof event.error === 'string' ? event.error.replace(/\.+$/, '') : '';
+			const reason = typeof event.error === 'string' ? t(event.error).replace(/[.。]+$/, '') : '';
 			postToast(
 				'error',
 				reason === ''
@@ -1508,7 +1508,7 @@
 				const cellLabel = `${sideInitialLetter}:${target.shelf}:${target.cell.cell_idx}`;
 				const result = await runCellTest(mode, target);
 				if (result.ok === false) {
-					const reason = result.error ? result.error.replace(/\.+$/, '') : '';
+					const reason = result.error ? t(result.error).replace(/[.。]+$/, '') : '';
 					postToast(
 						'error',
 						reason === ''
