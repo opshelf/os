@@ -701,7 +701,9 @@
 
 	{#if selectedCamera !== null && isCameraOnline === false}
 		<ErrorMessage
-			message="The {name} camera is offline. Check that it is powered and reachable, then refresh."
+			message={
+				'The {name} camera is offline. Check that it is powered and reachable, then refresh.'
+			}
 			params={{ name: selectedCamera.id.replace(/_/g, ' ') }}
 		/>
 	{:else if streamUrl !== '' && streamError === false && isPageVisible === true}
