@@ -504,10 +504,10 @@
 
 {#if needsHome === true && needsToolHome === true}
 	<button type="button" onclick={didClickHomeToolMotors} disabled={homingDisabled}>{t('home tool motors')}</button>
-	<ErrorMessage message={t(HOME_REQUIRED_MESSAGE)} />
+	<ErrorMessage message={HOME_REQUIRED_MESSAGE} />
 {:else if needsHome === true}
-	<ErrorMessage message={t(HOME_REQUIRED_MESSAGE)} />
-	<StatusMessage message={t('Other motors require homing. Use the motors page.')} />
+	<ErrorMessage message={HOME_REQUIRED_MESSAGE} />
+	<StatusMessage message="Other motors require homing. Use the motors page." />
 {/if}
 
 <style>

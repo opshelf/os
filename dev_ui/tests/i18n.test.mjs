@@ -47,6 +47,23 @@ for (const mod of tables) {
 	}
 }
 
+// Each English key lives in exactly one fragment: a later duplicate would silently win.
+const fragmentNames = ['common', 'nav', 'status', 'motors', 'camera', 'config', 'storage', 'calibration-a', 'calibration-b', 'scale-sizer', 'tools'];
+const owners = new Map();
+for (const name of fragmentNames) {
+	const table = Object.values(await import(`../src/lib/i18n/zh/${name}.ts`))[0];
+	for (const key of Object.keys(table)) {
+		owners.set(key, [...(owners.get(key) ?? []), name]);
+	}
+}
+for (const key of Object.keys((await import('../src/lib/i18n/zh/errors.ts')).ZH_BACKEND)) {
+	if (owners.has(key)) {
+		owners.set(key, [...owners.get(key), 'errors']);
+	}
+}
+const duplicated = [...owners].filter(([, names]) => names.length > 1).map(([key, names]) => `${key} (${names.join(', ')})`);
+check(`no key appears in two fragments${duplicated.length ? `: ${duplicated.join('; ')}` : ''}`, duplicated.length === 0);
+
 console.log(out.join('\n'));
 if (out.some((line) => line.startsWith('FAIL'))) {
 	process.exitCode = 1;

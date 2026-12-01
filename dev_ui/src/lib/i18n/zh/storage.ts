@@ -6,11 +6,8 @@ export const zhStorage: Record<string, string> = {
 	width: '宽度',
 	height: '高度',
 	length: '长度',
-	status: '状态',
 	available: '可用',
-	occupied: '已占用',
 	maintenance: '维护中',
-	disabled: '已禁用',
 
 	// Toolbar, grid and overlay copy.
 	'add shelf': '添加货架',

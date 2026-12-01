@@ -118,7 +118,7 @@
 			robotStatusError.set('');
 			setApiState('up');
 		} catch {
-			robotStatusError.set(t('Failed to parse the robot status payload.'));
+			robotStatusError.set('Failed to parse the robot status payload.');
 		}
 	}
 
@@ -153,7 +153,7 @@
 				},
 				onError: () => {
 					setApiState('down');
-					robotStatusError.set(t('Lost connection to the robot status stream.'));
+					robotStatusError.set('Lost connection to the robot status stream.');
 				},
 				events: {
 					init_progress: (event) => {

@@ -231,7 +231,7 @@
 	// Server-side 422s are scrubbed to a generic sentence, so name the bad field here.
 	const FIELD_PATTERNS: [string, () => string, RegExp][] = [
 		['target', () => target, /^([FB]|\d+|[FB]:\d+|\d+:\d+|[FB]:\d+:\d+)$/i],
-		['start', () => start, /^[FB]:\d+:\d+$/i],
+		['start cell', () => start, /^[FB]:\d+:\d+$/i],
 		['skip', () => skip, /^[FB]:\d+(:\d+)?(\s*,\s*[FB]:\d+(:\d+)?)*$/i]
 	];
 
@@ -315,7 +315,7 @@
 					/>
 				</td>
 				<td>
-					<span class="field-label">{t('start')}</span>
+					<span class="field-label">{t('start cell')}</span>
 					<input
 						type="text"
 						class="cell-input"

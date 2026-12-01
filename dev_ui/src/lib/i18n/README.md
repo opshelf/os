@@ -40,6 +40,7 @@ import { t } from '$lib/i18n.svelte';
 - Keys must be the exact English template used in `t(...)`, including `{placeholders}`.
   A value must contain exactly the same placeholder set as its key; `tests/i18n.test.mjs` enforces this.
 - One entry per unique English string; no duplicates.
+- Clarified keys (homographs whose bare English would render the wrong sense): `clear alarm` (motors), `clear line` (camera), `start cell` (cycle test field, vs the Start button), `reset changes` (revert form edits, vs robot `reset`).
 
 ## Chinese style (Simplified, factory floor)
 

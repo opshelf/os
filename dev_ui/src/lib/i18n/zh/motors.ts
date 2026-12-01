@@ -15,12 +15,10 @@ export const zhMotors: Record<string, string> = {
 	'tool motors': '工具电机',
 	'io motors': 'IO 电机',
 	'FRIDGE MOTORS': '冷藏电机',
-	HOME: '回零',
 	MOVE: '移动',
 	RECOVER: '恢复',
 	id: '编号',
 	motor: '电机',
-	status: '状态',
 	min: '下限',
 	POSITION: '位置',
 	'move to': '移动到',
@@ -90,5 +88,4 @@ export const zhMotors: Record<string, string> = {
 	'Moved {motor} to {position} {unit}.': '{motor}已移动到 {position} {unit}。',
 	'Moved the {section} motors.': '已移动{section}电机。',
 	'Moving the {section} motors failed.': '{section}电机移动失败。',
-	'gripper': '夹爪'
 };

@@ -1,13 +1,6 @@
 // Chinese strings for the calibration-b area. Keys are the exact English source text used with t().
 export const zhCalibrationB: Record<string, string> = {
 	// shared / buttons (FridgeCalibration, ShelfCalibration, RotationCalibration, IOBoxCalibration)
-	'save': '保存',
-	'reset': '复位',
-	'move': '移动',
-	'extend': '伸出',
-	'retract': '缩回',
-	'Warning: {warning}': '警告：{warning}',
-	'Home the robot before calibration movement.': '校准移动前先让机器人回零。',
 
 	// FridgeCalibration
 	'FRIDGE DOOR': '冷藏门',
@@ -30,7 +23,6 @@ export const zhCalibrationB: Record<string, string> = {
 	'loading rotation angles...': '正在加载旋转角度...',
 	'rotation angle a (front)': '旋转角度 A（前）',
 	'rotation angle b (back)': '旋转角度 B（后）',
-	'rotate': '旋转',
 	'Failed to load rotation angles.': '无法加载旋转角度。',
 	'Enter a number for the angle.': '请输入角度数值。',
 	'Rotated to front angle {angle} deg.': '已旋转到前置角度 {angle} 度。',
@@ -43,17 +35,12 @@ export const zhCalibrationB: Record<string, string> = {
 
 	// ShelfCalibration
 	'shelf stage extension': '货架平台伸出量',
-	'loading...': '加载中...',
 	'front': '前',
 	'back': '后',
 	'Failed to load shelf stage extension.': '无法加载货架平台伸出量。',
 	'Shelf stage extension saved.': '货架平台伸出量已保存。',
 	'Failed to save shelf stage extension.': '货架平台伸出量保存失败。',
 	'Values reset.': '数值已复位。',
-	'Stage extended.': '伸缩台已伸出。',
-	'Failed to extend stage.': '伸缩台伸出失败。',
-	'Stage retracted.': '伸缩台已缩回。',
-	'Failed to retract stage.': '伸缩台缩回失败。',
 
 	// CycleTestRunner
 	'cycle test': '循环测试',
@@ -70,10 +57,9 @@ export const zhCalibrationB: Record<string, string> = {
 	'shuffle': '乱序',
 	'pause after each cell': '每个仓位后暂停',
 	'start': '开始',
+	'start cell': '起点',
 	'continue': '继续',
-	'abort': '中止',
 	'test progress': '测试进度',
-	'state': '状态',
 	'{loop} of {total}': '{loop}/{total}',
 	'passed': '通过',
 	'remaining': '剩余',
@@ -82,9 +68,7 @@ export const zhCalibrationB: Record<string, string> = {
 	'failures': '失败次数',
 	'elapsed': '已用时',
 	'avg cycle': '平均循环耗时',
-	'failed': '失败',
 	'hardware fault': '硬件故障',
-	'error': '错误',
 	'Failed to load cycle test state.': '无法加载循环测试状态。',
 	'The cycle test failed.': '循环测试失败。',
 	'Failed at {cell}: {error}.': '{cell} 失败：{error}。',
@@ -102,14 +86,9 @@ export const zhCalibrationB: Record<string, string> = {
 	'io door position': 'IO box 门位置',
 	'loading io door position...': '正在加载 IO box 门位置...',
 	'position': '位置',
-	'close': '关闭',
-	'open': '打开',
 	'step': '步进',
 	'start calibration': '开始校准',
 	'move all': '全部移动',
-	'grip': '夹紧',
-	'release': '松开',
-	'test': '测试',
 	'test with gripper': '带夹爪测试',
 	'Failed to load IO box calibration.': '无法加载 IO box 校准。',
 	'Failed to load IO door position.': '无法加载 IO box 门位置。',
@@ -141,10 +120,7 @@ export const zhCalibrationB: Record<string, string> = {
 	'Stage and Z retracted.': '平台与 Z 轴已缩回。',
 	'Failed to retract.': '缩回失败。',
 	'Gripper gripped.': '夹爪已夹紧。',
-	'Failed to grip.': '夹爪夹紧失败。',
 	'Gripper released.': '夹爪已松开。',
-	'Failed to release gripper.': '夹爪松开失败。',
-	'Other motors require homing. Use the motors page.': '其他电机需要回零，请前往电机页面处理。',
 	'target': '目标',
 	'skip': '跳过'
 };

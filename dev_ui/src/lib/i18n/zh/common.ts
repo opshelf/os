@@ -63,5 +63,6 @@ export const zhCommon: Record<string, string> = {
 	'The session could not be refreshed.': '会话无法刷新。',
 	'Not signed in.': '未登录。',
 	'The developer PIN cookie is missing. Open the dev UI through the relay.': '缺少开发者 PIN cookie。通过中继打开开发界面。',
-	'sizer camera': '尺寸测量摄像头'
+	'sizer camera': '尺寸测量摄像头',
+	'reset changes': '撤销修改',
 };

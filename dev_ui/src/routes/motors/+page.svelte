@@ -12,6 +12,7 @@
 		probeMotors,
 		getMotorLimitSwitches,
 		getMotorLimitSwitch,
+		ApiError,
 		apiFetch,
 		type MotorList,
 		type MotorLimitSwitchState,
@@ -179,8 +180,14 @@
 			motorPositions = nextPositions;
 			moveTargets = nextTargets;
 		} catch (err) {
+			// Key on the backend's English sentence: err.message is already localized, so a
+			// language toggle would otherwise look like a new fault and revive a dismissed toast.
 			pollState.report(
-				err instanceof Error ? err.message : t('The motor positions could not be read.')
+				err instanceof ApiError && typeof err.detail?.message === 'string'
+					? err.detail.message
+					: err instanceof Error
+						? err.message
+						: 'The motor positions could not be read.'
 			);
 		} finally {
 			isProbing = false;

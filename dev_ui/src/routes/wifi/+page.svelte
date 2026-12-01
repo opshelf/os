@@ -178,7 +178,7 @@
 		{t('save')}
 	</button>
 	<button type="button" on:click={didClickReset} disabled={isConnecting === true}>
-		{t('reset')}
+		{t('reset changes')}
 	</button>
 	<button type="button" on:click={didClickRefresh} disabled={isScanning === true}>
 		{t('refresh')}

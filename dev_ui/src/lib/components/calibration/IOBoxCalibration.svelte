@@ -109,7 +109,7 @@
 	const needsOtherHome = $derived(
 		needsHome && (needsHomeAxes.length === 0 || needsHomeAxes.some((axis) => !TOOL_AXES.has(axis)))
 	);
-	const homeMessage = $derived(needsHome ? t(HOME_REQUIRED_MESSAGE) : '');
+	const homeMessage = $derived(needsHome ? HOME_REQUIRED_MESSAGE : '');
 	const selectedFields = $derived(POSITION_FIELDS[selectedPosition]);
 	const isMultiItem = $derived(selectedPosition === 'multi_item');
 	const dirtyAxes = $derived(
@@ -924,7 +924,7 @@
 {/if}
 
 {#if needsOtherHome === true}
-	<StatusMessage message={t('Other motors require homing. Use the motors page.')} />
+	<StatusMessage message="Other motors require homing. Use the motors page." />
 {/if}
 
 <style>

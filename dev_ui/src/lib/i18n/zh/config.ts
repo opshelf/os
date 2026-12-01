@@ -23,7 +23,6 @@ export const zhConfig: Record<string, string> = {
 	'save and restart': '保存并重启',
 	'{count} change in {section}': '{section} 中 {count} 处改动',
 	'{count} changes in {section}': '{section} 中 {count} 处改动',
-	close: '关闭',
 	'The configuration could not be read.': '无法读取配置。',
 	'The configuration could not be checked.': '无法校验配置。',
 	'The configuration could not be saved.': '无法保存配置。',

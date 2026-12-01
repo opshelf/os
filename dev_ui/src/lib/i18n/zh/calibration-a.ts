@@ -6,12 +6,9 @@ export const zhCalibrationA: Record<string, string> = {
 	manual: '手动',
 	stage: '伸缩台',
 	rotation: '旋转',
-	fridge: '冷藏',
 	test: '测试',
 
 	// CellCalibration: selection
-	'loading storage grid...': '正在加载存储布局…',
-	'Failed to load storage grid.': '存储布局加载失败。',
 	'cell selection': '仓位选择',
 	side: '侧',
 	shelf: '货架',
@@ -26,9 +23,6 @@ export const zhCalibrationA: Record<string, string> = {
 	extend: '伸出',
 	retract: '缩回',
 	GRIPPER: '夹爪',
-	grip: '夹紧',
-	release: '松开',
-	revert: '还原',
 	'save & test': '保存并测试',
 
 	// CellCalibration: status and error copy
@@ -99,13 +93,10 @@ export const zhCalibrationA: Record<string, string> = {
 	'Failed to request retrieve command.': '取出命令请求失败。',
 	'Tool motors homed.': '工具电机已回零。',
 	'Failed to home tool motors.': '工具电机回零失败。',
-	quick: '快速测试',
-	cycle: '循环测试',
 	STORE: '存入',
 	RETRIEVE: '取出',
 	'home tool motors': '工具电机回零',
 	'cell {cell} is {status}; select another cell to run tests':
 		'仓位 {cell} 状态为 {status}，改用其他仓位运行测试。',
 	'Other motors require homing. Use the motors page.': '其他电机需要回零，请前往电机页面处理。',
-	'Home the robot before calibration movement.': '校准移动前先让机器人回零。'
 };

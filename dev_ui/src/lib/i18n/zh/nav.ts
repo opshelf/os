@@ -8,7 +8,6 @@ export const zhNav: Record<string, string> = {
 	scale: '电子秤',
 	sizer: '尺寸测量',
 	scanner: '扫码',
-	printer: '打印机',
 	wifi: '网络',
 	more: '更多',
 	Close: '关闭',

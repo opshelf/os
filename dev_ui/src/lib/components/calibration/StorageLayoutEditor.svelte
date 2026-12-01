@@ -7,7 +7,7 @@
 </script>
 
 <script lang="ts">
-	import { onMount } from 'svelte';
+	import { onMount, untrack } from 'svelte';
 	import { browser } from '$app/environment';
 	import { page } from '$app/state';
 	import { generateRandomBarcode } from '$lib/barcode';
@@ -745,11 +745,12 @@
 	);
 
 	// A new selection (or a reloaded grid under the same selection) starts the form clean.
+	// Untracked so the language toggle (t('Mixed') reads lang) cannot discard unsaved input.
 	$effect(() => {
 		if (selectionFingerprint === '') {
 			return;
 		}
-		populateEditorFromSelection();
+		untrack(populateEditorFromSelection);
 	});
 
 	function formatFieldValue(value: number): string {
@@ -2050,7 +2051,7 @@
 			onclick={() => didResetEditor()}
 			disabled={busy === true || editorDirty === false}
 			>
-				{t('reset')}
+				{t('reset changes')}
 			</button>
 			<button
 				type="submit"
