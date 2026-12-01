@@ -220,7 +220,7 @@
 					</tr>
 					<tr>
 						<td>{t('error')}</td>
-						<td class:status-error={status.error !== null}>{status.error ?? '-'}</td>
+						<td class:status-error={status.error !== null}>{status.error ? t(status.error) : '-'}</td>
 					</tr>
 				{/if}
 			</tbody>

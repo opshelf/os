@@ -131,7 +131,7 @@
 						<td>{reading.sensor_channel}</td>
 						<td>{formatOptionalNumber(reading.depth_mm)} mm</td>
 						<td>{formatOptionalNumber(reading.depth_delta_mm)} mm</td>
-						<td>{reading.error ?? '-'}</td>
+						<td>{reading.error ? t(reading.error) : '-'}</td>
 					</tr>
 				{:else}
 					<tr>

@@ -95,7 +95,7 @@
 						<td class="step-status">
 							{t(statusText(component))}
 							{#if state === 'failed' && component.reason}
-								<span class="step-reason">{component.reason}</span>
+								<span class="step-reason">{t(component.reason)}</span>
 							{/if}
 						</td>
 					</tr>

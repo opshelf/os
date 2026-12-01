@@ -243,7 +243,7 @@
 					<tr><td>{t('decimal position')}</td><td>{scaleStatus.decimal_position ?? '-'}</td></tr>
 					<tr><td>{t('updated at')}</td><td>{scaleStatus.updated_at ?? '-'}</td></tr>
 					{#if scaleStatus.error}
-						<tr><td>{t('error')}</td><td>{scaleStatus.error}</td></tr>
+						<tr><td>{t('error')}</td><td>{t(scaleStatus.error)}</td></tr>
 					{/if}
 				{:else}
 					<tr><td colspan="2">{t('waiting for scale status...')}</td></tr>
