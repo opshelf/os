@@ -17,7 +17,7 @@
 		type WorkerStatusPayload
 	} from '$lib';
 	import { devicePath, stripDeviceId } from '$lib/nav';
-	import { getLang, setLang, t } from '$lib/i18n.svelte';
+	import { t } from '$lib/i18n.svelte';
 	import { createToastSource, postToast } from '$lib/toasts';
 	import NeedsHomeToast from '$lib/components/NeedsHomeToast.svelte';
 	import SafetyAckAlert from '$lib/components/SafetyAckAlert.svelte';
@@ -223,13 +223,6 @@
 			</li>
 		{/if}
 
-		<li>
-			<button
-				type="button"
-				class="lang-toggle"
-				onclick={() => setLang(getLang() === 'en' ? 'zh' : 'en')}>{getLang() === 'en' ? '中文' : 'EN'}</button
-			>
-		</li>
 	</ul>
 
 	{#if isMoreOpen === true}

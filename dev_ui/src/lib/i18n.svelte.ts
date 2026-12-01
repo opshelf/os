@@ -1,20 +1,33 @@
-// Reactive language state. Components call t() in markup; reading the state inside t() makes the
-// render reactive, so the header toggle re-renders every wrapped string without a reload.
-// Strings built outside a render (thrown errors, reported conditions) hold the language they were
-// built in; the toast stack re-translates on render, and toasts already on screen are stale by
-// design once the language changes.
+// Operator language is chosen once at load from the Cloudflare Access identity, never from a
+// visible control: accounts on the assembly-line domain read Chinese, everyone else English.
+// Accept-Language is deliberately never consulted: the Chinese Windows installs on the line
+// report en-US. Strings built outside a render (thrown errors, reported conditions) hold the
+// language they were built in.
 
 import { browser } from '$app/environment';
-import { LANG_COOKIE, resolveLang, translate, translateError, type Lang, type Params } from './i18n/messages';
+import { langForEmail, translate, translateError, type Lang, type Params } from './i18n/messages';
 
-function readCookie(name: string): string | null {
-	const match = document.cookie.match(new RegExp(`(?:^|; )${name}=([^;]*)`));
-	return match?.[1] ?? null;
-}
+const ACCESS_COOKIE = 'CF_Authorization';
 
-function writeCookie(lang: Lang): void {
-	document.cookie = `${LANG_COOKIE}=${lang}; Path=/; Max-Age=31536000; SameSite=Lax`;
-	document.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'en';
+// Access keeps the identity in CF_Authorization; HttpOnly is off by default, so the static SPA can
+// read the email claim. The claim is not verified here — it only chooses copy, while every API call
+// is still verified by the tunnel gateway.
+function accessEmail(): string | null {
+	const match = document.cookie.match(new RegExp(`(?:^|; )${ACCESS_COOKIE}=([^;]*)`));
+
+	if (match === null) {
+		return null;
+	}
+
+	try {
+		const payload = match[1].split('.')[1].replace(/-/g, '+').replace(/_/g, '/');
+		const bytes = Uint8Array.from(atob(payload), (char) => char.charCodeAt(0));
+		const claims = JSON.parse(new TextDecoder().decode(bytes)) as { email?: unknown };
+
+		return typeof claims.email === 'string' ? claims.email : null;
+	} catch {
+		return null;
+	}
 }
 
 function initialLang(): Lang {
@@ -22,33 +35,13 @@ function initialLang(): Lang {
 		return 'en';
 	}
 
-	// ?lang=zh from the fleet dashboard pins the choice in the cookie, exactly like the fleet
-	// dashboard's own toggle; afterwards navigation inside the UI needs no parameter.
-	const param = new URLSearchParams(location.search).get('lang');
-	const lang = resolveLang(param, readCookie(LANG_COOKIE));
-
-	if (param === 'en' || param === 'zh') {
-		writeCookie(lang);
-	} else {
-		document.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'en';
-	}
+	const lang = langForEmail(accessEmail());
+	document.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'en';
 
 	return lang;
 }
 
-let lang: Lang = $state(initialLang());
-
-export function getLang(): Lang {
-	return lang;
-}
-
-export function setLang(next: Lang): void {
-	lang = next;
-
-	if (browser === true) {
-		writeCookie(next);
-	}
-}
+const lang: Lang = initialLang();
 
 /** Operator-facing UI text. The English source is the key; Chinese wins when translated. */
 export function t(text: string, params?: Params): string {

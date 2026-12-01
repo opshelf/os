@@ -3,8 +3,7 @@ import {
 	ZH_FRAGMENTS,
 	ZH_TEXT,
 	interpolate,
-	parseLang,
-	resolveLang,
+	langForEmail,
 	translate,
 	translateError
 } from '../src/lib/i18n/messages.ts';
@@ -12,10 +11,19 @@ import {
 const out = [];
 const check = (label, ok) => out.push(`${ok ? 'PASS' : 'FAIL'} ${label}`);
 
-check('parseLang accepts only en/zh', parseLang('en') === 'en' && parseLang('zh') === 'zh' && parseLang('de') === null);
-check('param outranks cookie', resolveLang('en', 'zh') === 'en' && resolveLang('zh', 'en') === 'zh');
-check('cookie wins without param', resolveLang(null, 'zh') === 'zh');
-check('default is English', resolveLang(null, null) === 'en' && resolveLang('de', 'de') === 'en');
+check(
+	'assembly-line domain reads Chinese, case-insensitively',
+	langForEmail('line3@szbuilder.com') === 'zh' &&
+		langForEmail('QA@SZBUILDER.COM') === 'zh' &&
+		langForEmail('qa@sz.szbuilder.com') === 'zh'
+);
+check(
+	'every other identity reads English',
+	langForEmail('eng@opshelf.com') === 'en' &&
+		langForEmail('notszbuilder@evil.example') === 'en' &&
+		langForEmail('szbuilder.com@evil.example') === 'en'
+);
+check('missing identity reads English', langForEmail(null) === 'en' && langForEmail('') === 'en' && langForEmail('no-at') === 'en');
 
 check('untranslated text falls back to English', translate('A string nobody translated', 'zh') === 'A string nobody translated');
 check('English ignores the table', translate('The device API did not answer. Check that the device is online.', 'en').startsWith('The device API'));

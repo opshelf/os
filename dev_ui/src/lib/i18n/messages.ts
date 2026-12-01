@@ -20,7 +20,8 @@ import { ZH_BACKEND, ZH_ERRORS } from './zh/errors.ts';
 
 export type Lang = 'en' | 'zh';
 
-export const LANG_COOKIE = 'opshelf_lang';
+/** Accounts whose engineers work in Chinese. Matches the fleet dashboard's ZH_EMAIL_DOMAINS default. */
+export const ZH_EMAIL_DOMAINS = ['szbuilder.com'];
 
 // Fragment order fixes nothing (English keys never collide across areas with different copy),
 // it only keeps the merged table stable for tests. Single source for ZH_TEXT and the duplicate-key test.
@@ -42,15 +43,12 @@ export const ZH_TEXT: Record<string, string> = Object.assign({}, ...Object.value
 
 export type Params = Record<string, string | number>;
 
-export function parseLang(value: string | null | undefined): Lang | null {
-	return value === 'en' || value === 'zh' ? value : null;
-}
+/** The default language for an Access identity: Chinese for the assembly-line domain, else English. */
+export function langForEmail(email: string | null | undefined): Lang {
+	const at = (email ?? '').lastIndexOf('@');
+	const domain = at === -1 ? '' : (email as string).slice(at + 1).toLowerCase();
 
-// Same priority as the fleet dashboard: a ?lang= override first, then the pinned cookie, and
-// English otherwise. Accept-Language is deliberately never consulted: the Chinese Windows
-// installs on the line report en-US.
-export function resolveLang(param: string | null, cookie: string | null): Lang {
-	return parseLang(param) ?? parseLang(cookie) ?? 'en';
+	return ZH_EMAIL_DOMAINS.some((d) => domain === d || domain.endsWith(`.${d}`)) ? 'zh' : 'en';
 }
 
 export function interpolate(template: string, params?: Params): string {

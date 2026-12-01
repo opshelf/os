@@ -129,18 +129,6 @@ nav a.active {
 	padding: 7px 0;
 }
 
-/* the EN/中文 language switch sits in the nav row next to the close link */
-button.lang-toggle {
-	width: auto;
-	margin: 0;
-	padding: 0.2em 0.6em;
-	border: 2px solid currentColor;
-	background: transparent;
-	box-shadow: none;
-	color: inherit;
-	font-size: 0.85em;
-}
-
 a.close-btn {
 	background-color: black;
 	color: white;
