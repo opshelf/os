@@ -117,7 +117,7 @@
 			if (result.success === true) {
 				message = t('Zero calibration successful.');
 			} else {
-				calibrationError = result.error ?? t('Zero calibration failed.');
+				calibrationError = t(result.error ?? 'Zero calibration failed.');
 			}
 			await fetchCalibrationStatus();
 		} catch (err) {
@@ -137,7 +137,7 @@
 			if (result.success === true) {
 				message = t('Weight calibration successful.');
 			} else {
-				calibrationError = result.error ?? t('Weight calibration failed.');
+				calibrationError = t(result.error ?? 'Weight calibration failed.');
 			}
 			await fetchCalibrationStatus();
 		} catch (err) {

@@ -35,7 +35,7 @@
 
 	function reportFailure(motor: string, detail: string): void {
 		const named = t('Homing {motor} failed.', { motor: motorLabel(motor) });
-		failureSource.report(detail === '' ? named : `${named} ${detail}`, { key: `home-failed:${motor}` });
+		failureSource.report(detail === '' ? named : `${named} ${t(detail)}`, { key: `home-failed:${motor}` });
 		hasFailed = true;
 		resolvingMotors = null;
 	}
