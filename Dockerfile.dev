@@ -8,11 +8,23 @@ FROM ${BASE_IMAGE}
 ENV UV_PYTHON=3.13
 ENV UV_CACHE_DIR=/tmp/uv-cache
 
+WORKDIR /app/openshelf_hardware
+COPY openshelf_hardware/pyproject.toml openshelf_hardware/uv.lock ./
+COPY openshelf_hardware/packages/hardware/pyproject.toml packages/hardware/
+COPY openshelf_hardware/packages/openshelf_os/pyproject.toml packages/openshelf_os/
+COPY openshelf_hardware/packages/openshelf_os_server/pyproject.toml packages/openshelf_os_server/
+
+# Same lock as the runtime image, plus the dev group; --frozen keeps uv from re-resolving.
+RUN uv sync --frozen --all-packages --group dev --no-install-workspace \
+	&& rm -rf "$UV_CACHE_DIR"
+
 WORKDIR /app
 COPY openshelf_hardware/ /app/openshelf_hardware/
 WORKDIR /app/openshelf_hardware
 
-# Same lock as the runtime image, plus the dev group; --frozen keeps uv from re-resolving.
-# data/, EXPOSE and ENTRYPOINT come from the base image.
+# Install editable workspace members; data/, EXPOSE and ENTRYPOINT come from the base image.
 RUN uv sync --frozen --all-packages --group dev \
 	&& rm -rf "$UV_CACHE_DIR"
+
+ARG OPSHELF_DEPS_HASH=unknown
+LABEL org.opshelf.deps-hash="${OPSHELF_DEPS_HASH}"

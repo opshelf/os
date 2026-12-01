@@ -10,4 +10,7 @@ RUN npx svelte-kit sync
 
 EXPOSE 8080
 
+ARG OPSHELF_DEPS_HASH=unknown
+LABEL org.opshelf.deps-hash="${OPSHELF_DEPS_HASH}"
+
 CMD ["npm", "run", "develop", "--", "--host", "0.0.0.0", "--port", "8080"]
