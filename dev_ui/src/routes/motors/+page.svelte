@@ -331,9 +331,9 @@
 
 		try {
 			await controlGripper(state);
-			message = t('Gripper {state}.', { state });
+			message = t('Gripper {state}.', { state: t(state) });
 		} catch (err) {
-			error = err instanceof Error ? err.message : t('Gripper {state} failed.', { state });
+			error = err instanceof Error ? err.message : t('Gripper {state} failed.', { state: t(state) });
 		} finally {
 			gripperAction = null;
 		}
@@ -346,9 +346,9 @@
 
 		try {
 			await controlDoor(action);
-			message = t('Door {action} complete.', { action });
+			message = t('Door {action} complete.', { action: t(action) });
 		} catch (err) {
-			error = err instanceof Error ? err.message : t('Door {action} failed.', { action });
+			error = err instanceof Error ? err.message : t('Door {action} failed.', { action: t(action) });
 		} finally {
 			doorAction = null;
 		}

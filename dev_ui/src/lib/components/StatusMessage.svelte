@@ -14,6 +14,17 @@
 
 	let { message, params }: Props = $props();
 
+	// String params are English enum tokens (cell status); a value without a zh entry stays as is.
+	function localizedParams(values: Params | undefined): Params | undefined {
+		if (values === undefined) {
+			return undefined;
+		}
+
+		return Object.fromEntries(
+			Object.entries(values).map(([key, value]) => [key, typeof value === 'string' ? t(value) : value])
+		);
+	}
+
 	$effect(() => {
 		if (message.trim() === '') {
 			return;
@@ -21,7 +32,7 @@
 
 		postToast(
 			'status',
-			untrack(() => t(message, params)),
+			untrack(() => t(message, localizedParams(params))),
 			undefined,
 			interpolate(message, params)
 		);
