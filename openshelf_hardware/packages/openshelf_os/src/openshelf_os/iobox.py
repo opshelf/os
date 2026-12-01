@@ -128,12 +128,20 @@ class IOBox:
 
         self._logger.info("IO parameters reloaded from config.json")
 
-    def _emit_init(self, component: str, phase: str, detail: str = "", reason: Optional[str] = None) -> None:
+    def _emit_init(
+        self,
+        component: str,
+        phase: str,
+        detail: str = "",
+        reason: Optional[str] = None,
+        code: Optional[str] = None,
+        params: Optional[dict[str, object]] = None,
+    ) -> None:
         reporter = getattr(self, "_init_reporter", None)
         if reporter is None:
             return
         try:
-            reporter(component, phase, detail, reason)
+            reporter(component, phase, detail, reason, code, params)
         except Exception:
             pass
 
@@ -175,7 +183,7 @@ class IOBox:
                 self._emit_init("scale", "ready")
             else:
                 self._scale_ready = False
-                self._emit_init("scale", "failed", reason="The scale bus is not connected.")
+                self._emit_init("scale", "failed", code="scale_bus_disconnected")
         else:
             self._logger.info("Scale disabled via config")
 
@@ -230,7 +238,7 @@ class IOBox:
             )
             self._emit_init("light_curtain", "ready")
         except Exception:
-            self._emit_init("light_curtain", "failed", reason="The light curtain did not start. Check its connection.")
+            self._emit_init("light_curtain", "failed", code="light_curtain_start_failed")
             raise
 
     async def _ensure_scale_ready(self) -> None:

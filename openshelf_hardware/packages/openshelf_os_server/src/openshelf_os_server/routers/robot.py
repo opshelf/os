@@ -129,6 +129,7 @@ class ScaleCalibrationStatusResponse(BaseModel):
 class ScaleCalibrationResult(BaseModel):
     success: bool
     error: str | None = None
+    code: str | None = None
     status: ScaleCalibrationStatusResponse | None = None
 
 
@@ -595,7 +596,7 @@ async def _validate_mock_store(command: StoreItemCommand, db: AsyncSession) -> N
     try:
         validate_mass(item_data)
     except ValidationError as exc:
-        raise api_error(422, "validation_failed", str(exc)) from exc
+        raise api_error(422, exc.code, "", exc.params) from exc
 
     access_level_id = item_data.get("access_level_id")
     if access_level_id is not None and await db.get(AccessLevel, access_level_id) is None:
@@ -618,7 +619,7 @@ def _validate_new_mock_store_item(item_data: dict[str, Any]) -> dict[str, Any]:
         if item_data.get("weight") is not None and float(item_data["weight"]) <= 0:
             raise ValueError
     except (KeyError, TypeError, ValueError) as exc:
-        raise api_error(status.HTTP_422_UNPROCESSABLE_ENTITY, "dimension_invalid", "Enter a size and weight greater than zero.") from exc
+        raise api_error(status.HTTP_422_UNPROCESSABLE_ENTITY, "dimension_and_weight_invalid") from exc
     return dimensions
 
 
@@ -687,7 +688,7 @@ def _validate_requested_store_location(item_data: dict[str, Any], worker: Any) -
     ):
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail=error_detail("That cell is reserved. Choose another one.", "cell_unavailable"),
+            detail=error_detail("", "cell_reserved"),
         )
 
     cell = grid.get_cell_if_present(location)
@@ -754,7 +755,7 @@ async def _validate_mock_store_location(
     if occupied is not None:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail=error_detail("That cell is occupied. Choose another one.", "cell_unavailable"),
+            detail=error_detail("", "cell_occupied_choose_another"),
         )
 
     # A live bin home is unavailable for explicit stores, as in production; automatic
@@ -762,7 +763,7 @@ async def _validate_mock_store_location(
     if await is_reserved_bin_location((side, shelf_idx, cell_idx), db):
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail=error_detail("That cell is reserved. Choose another one.", "cell_unavailable"),
+            detail=error_detail("", "cell_reserved"),
         )
 
     if isinstance(dimensions, dict) and mock_cell_fits(dimensions) is False:
@@ -871,11 +872,7 @@ async def _submit_mock_command(
             ) from exc
         except ValueError as exc:
             logger.info("Mock robot command rejected: %s", exc)
-            raise api_error(
-                status.HTTP_422_UNPROCESSABLE_ENTITY,
-                "request_invalid",
-                "That command is not valid for the robot right now. Check the cell and try again.",
-            ) from exc
+            raise api_error(status.HTTP_422_UNPROCESSABLE_ENTITY, "command_invalid_for_robot") from exc
     return CommandAcceptedResponse.model_validate(
         {"message": "success", "command_id": row.command_id, "status": row.status}
     )
@@ -922,7 +919,7 @@ def _new_enrollment_item(item_data: dict[str, Any]) -> Item:
         ItemValidator.validate_weight(item_data.get("weight"))
         validate_mass(item_data)
     except ValidationError as exc:
-        raise api_error(422, "validation_failed", str(exc)) from exc
+        raise api_error(422, exc.code, "", exc.params) from exc
     # Prepare enrollment for the command admission transaction, so
     # rejected submissions cannot establish an operator baseline.
     item = Item(barcode=str(barcode), name=str(item_data.get("name") or barcode),
@@ -946,7 +943,7 @@ async def _prepare_store_command(
     if any(key in item_data for key in MASS_FIELDS) and (
         not isinstance(barcode, str) or not barcode.strip() or len(barcode) > BARCODE_MAX_LENGTH
     ):
-        raise api_error(status.HTTP_422_UNPROCESSABLE_ENTITY, "barcode_required", "Enter the item barcode before entering container weights.")
+        raise api_error(status.HTTP_422_UNPROCESSABLE_ENTITY, "container_weights_barcode_required")
     _parse_requested_store_location(item_data)
     await _validate_direct_store_reservation(item_data, db)
     human_dimensions_source = "command_payload" if item_data.get("dimensions") is not None else "none"
@@ -1102,11 +1099,7 @@ async def _admit_command(
             ) from exc
         except ValueError as exc:
             logger.info("Robot command rejected: %s", exc)
-            raise api_error(
-                status.HTTP_422_UNPROCESSABLE_CONTENT,
-                "request_invalid",
-                "That command is not valid for the robot right now. Check the cell and try again.",
-            ) from exc
+            raise api_error(status.HTTP_422_UNPROCESSABLE_CONTENT, "command_invalid_for_robot") from exc
         if was_replay is False:
             await enqueue_persisted(worker, command, row)
     return CommandAcceptedResponse(
@@ -1892,7 +1885,7 @@ async def home_motor(
         if get_operating_mode() != OperatingMode.development:
             raise api_error(status.HTTP_403_FORBIDDEN, "development_mode_only", "")
         if motor_name != "y_axis":
-            raise api_error(status.HTTP_400_BAD_REQUEST, "request_invalid", "Skipping the pre-home approach is only supported for the Y axis.")
+            raise api_error(status.HTTP_400_BAD_REQUEST, "pre_home_approach_y_only")
 
     motor = worker._robot._get_motor_by_name(motor_name)
 
@@ -1937,11 +1930,7 @@ async def home_motor(
         raise api_error(status.HTTP_409_CONFLICT, "tool_not_retracted", "") from exc
     except RotationClearanceError as exc:
         logger.warning("Motor home refused", exc_info=exc)
-        raise api_error(
-            status.HTTP_409_CONFLICT,
-            "rotation_blocked",
-            "The tool is not clear to move. Retract the tool and home the rotation, then try again.",
-        ) from exc
+        raise api_error(status.HTTP_409_CONFLICT, "rotation_tool_not_clear") from exc
     except Exception as exc:
         logger.error("Motor home failed: %s", exc, exc_info=exc)
         if motor_name == "fridge_door":
@@ -2241,18 +2230,17 @@ async def move_motor(
         raise api_error(status.HTTP_409_CONFLICT, "tool_not_retracted", "") from exc
     except RotationClearanceError as exc:
         logger.warning("Motor move refused", exc_info=exc)
-        message = "The tool is not clear to move. Retract the tool and home the rotation, then try again."
+        code = "rotation_tool_not_clear"
+        params: dict[str, object] = {}
         x_motor = getattr(worker._robot._tool, "_mx", None)
         if motor_name == "rotate" and x_motor is not None and getattr(x_motor, "_is_homed", True) is False:
             # The tool never drives an unhomed X into the rotation window; the engineer jogs it there.
             tool = worker._robot._tool
             if tool._is_in_rotation_x_window(x_motor, float(await x_motor.get_position())) is False:
                 window_min_mm, window_max_mm = tool._rotation_x_window(x_motor)
-                message = (
-                    "The x axis is not homed, so it is not moved for the turn. Move the x axis to between "
-                    f"{window_min_mm:.0f} and {window_max_mm:.0f} mm, then turn the tool."
-                )
-        raise api_error(status.HTTP_409_CONFLICT, "rotation_blocked", message) from exc
+                code = "rotation_x_window"
+                params = {"min": f"{window_min_mm:.0f}", "max": f"{window_max_mm:.0f}"}
+        raise api_error(status.HTTP_409_CONFLICT, code, "", params) from exc
     except Exception as exc:
         logger.warning("Motor move failed: %s", exc, exc_info=exc)
         raise hardware_api_error(
@@ -2294,32 +2282,16 @@ async def run_y_descent_trial(
     configured_peak_current = int(params.Ip)
     lower_mm = max(float(getattr(params, "lower_lim", 0.0)), Y_MIN_TARGET_MM)
     if not lower_mm <= request.end_mm < request.start_mm <= float(params.lim):
-        raise api_error(
-            status.HTTP_400_BAD_REQUEST,
-            "request_invalid",
-            "The trial must descend between the Y travel limits.",
-        )
+        raise api_error(status.HTTP_400_BAD_REQUEST, "trial_descent_limits_invalid")
     if request.pause_at_mm is not None and not request.end_mm < request.pause_at_mm < request.start_mm:
-        raise api_error(
-            status.HTTP_400_BAD_REQUEST,
-            "request_invalid",
-            "The pause must fall between the end and the start of the descent.",
-        )
+        raise api_error(status.HTTP_400_BAD_REQUEST, "trial_pause_invalid")
     if request.rpm is not None and request.rpm > int(params.rpm):
-        raise api_error(
-            status.HTTP_400_BAD_REQUEST,
-            "request_invalid",
-            "A trial speed cannot exceed the configured Y speed.",
-        )
+        raise api_error(status.HTTP_400_BAD_REQUEST, "trial_speed_invalid")
     if any(
         current is not None and current > configured_peak_current
         for current in (request.descent_peak_current, request.approach_peak_current)
     ):
-        raise api_error(
-            status.HTTP_400_BAD_REQUEST,
-            "request_invalid",
-            "A trial current cannot exceed the configured Y current.",
-        )
+        raise api_error(status.HTTP_400_BAD_REQUEST, "trial_current_invalid")
     if motor.is_homed() is False:
         raise api_error(status.HTTP_409_CONFLICT, "home_required", "")
 

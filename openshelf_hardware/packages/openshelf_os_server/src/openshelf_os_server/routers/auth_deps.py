@@ -147,7 +147,7 @@ async def get_current_user(
 	if user is None:
 		raise HTTPException(
 			status_code=status.HTTP_401_UNAUTHORIZED,
-			detail=error_detail("That operator account is not active.", "unauthorized"),
+			detail=error_detail("", "account_inactive"),
 			headers={"WWW-Authenticate": "Bearer"},
 		)
 
@@ -352,7 +352,7 @@ async def require_relay_or_admin(
 	if getattr(request.state, "relay_service_authenticated", False):
 		return current_user
 	if current_user.role.name != "admin":
-		raise api_error(status.HTTP_403_FORBIDDEN, "forbidden", "Only an administrator can do that.")
+		raise api_error(status.HTTP_403_FORBIDDEN, "admin_required")
 	return current_user
 
 

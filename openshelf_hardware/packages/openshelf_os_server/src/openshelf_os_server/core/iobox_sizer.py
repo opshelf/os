@@ -32,6 +32,7 @@ class IOBoxSizerRuntime:
 	service: IOBoxSizerService | None = None
 	available: bool = False
 	last_error: str | None = None
+	last_error_code: str | None = None
 	last_measurement_time: str | None = None
 
 
@@ -98,6 +99,7 @@ async def init_iobox_sizer() -> None:
 			)
 		_runtime.available = False
 		_runtime.last_error = CODE_MESSAGES["iobox_sizer_unavailable"]
+		_runtime.last_error_code = "iobox_sizer_unavailable"
 		_runtime.service = None
 		logger.warning(
 			"iobox_sizer_unavailable",
@@ -125,6 +127,7 @@ async def init_iobox_sizer() -> None:
 	_runtime.service = service
 	_runtime.available = True
 	_runtime.last_error = TOF_UNAVAILABLE_MESSAGE if tof_error is not None else None
+	_runtime.last_error_code = "iobox_tof_unavailable" if tof_error is not None else None
 	await init_sizer_camera_manager(service.camera)
 	logger.info(
 		"iobox_sizer_initialized",
@@ -173,6 +176,7 @@ def get_iobox_sizer_status() -> dict[str, Any]:
 		"camera": config.camera.model_dump(mode="json"),
 		"tof_channels": config.tof.channels,
 		"last_error": runtime.last_error if runtime is not None else None,
+		"last_error_code": runtime.last_error_code if runtime is not None else None,
 		"last_measurement_time": runtime.last_measurement_time if runtime is not None else None,
 	}
 
@@ -198,6 +202,7 @@ async def measure_iobox_size() -> IOBoxSizerMeasurement:
 			except Exception as exc:
 				if runtime is not None:
 					runtime.last_error = MEASUREMENT_FAILED_MESSAGE
+					runtime.last_error_code = "iobox_measure_failed"
 				logger.warning(
 					"iobox_sizer_measurement_failed",
 					error=str(exc),
@@ -208,6 +213,7 @@ async def measure_iobox_size() -> IOBoxSizerMeasurement:
 		except Exception as exc:
 			if runtime is not None:
 				runtime.last_error = MEASUREMENT_FAILED_MESSAGE
+				runtime.last_error_code = "iobox_measure_failed"
 			logger.warning(
 				"iobox_sizer_measurement_failed",
 				error=str(exc),

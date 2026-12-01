@@ -104,7 +104,7 @@ async def test_direct_store_rejects_live_bin_barcode_in_both_modes(
                 db,
             )
         assert home_error.value.status_code == 409
-        assert home_error.value.detail["code"] == "cell_unavailable"
+        assert home_error.value.detail["code"] == "cell_reserved"
 
         await robot_router._validate_direct_store_reservation(
             {"barcode": "123456789013", "location": tray_home}, db
@@ -235,7 +235,7 @@ async def test_return_rejects_occupied_tray_home(monkeypatch) -> None:
         occupant_barcode = occupant.barcode
         # An item recorded in the cell the tray returns to is rejected at confirmation.
         await StorageService(db).add_item_location(occupant_barcode, *home)
-        with pytest.raises(BinWorkflowConflict, match="cell has an item stored in it"):
+        with pytest.raises(BinWorkflowConflict, match="bin_cell_occupied"):
             await service.prepare_return(returned, [])
 
         await StorageService(db).remove_item_location(occupant_barcode, *home)
@@ -335,7 +335,7 @@ async def test_return_close_and_store_use_persisted_state_across_sessions(monkey
             else:
                 await storage_router.store_returned_tray(workflow_id, request, store_db)
                 assert returned.state == "awaiting_operator"
-                with pytest.raises(BinWorkflowConflict, match="Wait for the bin to finish moving"):
+                with pytest.raises(BinWorkflowConflict, match="bin_wait_for_move"):
                     await service.close(returned)
                 assert returned.state == "returning_bin"
                 assert (await service.begin_return("900000008000")).id == workflow_id
@@ -361,7 +361,7 @@ async def test_return_close_and_store_use_persisted_state_across_sessions(monkey
             assert (await db.get(StorageBin, tray_id)).status == "at_home"
             assert (await service.item_bin(selected_id)).id == tray_id
             assert await service.item_bin(omitted_id) is None
-            with pytest.raises(BinWorkflowConflict, match="already in"):
+            with pytest.raises(BinWorkflowConflict, match="bin_already_in_machine"):
                 await service.begin_return("900000008000")
 
 
@@ -418,7 +418,7 @@ async def test_return_rejects_unexpected_and_cross_tray_items_before_motion():
         await service.close(w, items[0].barcode)
         returned = await service.begin_return(trays[0].barcode)
         rid, other_id = returned.id, items[2].id
-        with pytest.raises(BinWorkflowConflict, match="never in this bin|compartment"):
+        with pytest.raises(BinWorkflowConflict, match="bin_confirmed_unknown_item|bin_compartment_required"):
             await service.prepare_return(returned, [other_id])
         await db.refresh(returned)
         assert returned.state == "awaiting_operator"
@@ -469,7 +469,7 @@ async def test_same_item_cannot_checkout_two_trays():
         )
         service = BinStorageService(db)
         assert await service.begin("store", target, None)
-        with pytest.raises(BinWorkflowConflict, match="bin task in progress"):
+        with pytest.raises(BinWorkflowConflict, match="bin_task_in_progress"):
             await service.begin("store", target, None)
         assert len(await service.active_workflows()) == 1
         assert (
@@ -605,7 +605,7 @@ async def test_bin_start_refuses_while_a_cycle_is_held_out_of_the_queue():
         _queued_commands=[object()],
     )
 
-    with pytest.raises(BinWorkflowConflict, match="other tasks waiting"):
+    with pytest.raises(BinWorkflowConflict, match="robot_queue_busy"):
         await bin_storage.ensure_worker_queue_empty_for_bin_start(worker)
 
 
@@ -681,6 +681,7 @@ async def test_crash_recovery_endpoint_leaves_conflicting_return_outside(monkeyp
         assert [entry["error"] for entry in response["unresolved"]] == [
             "The bin's cell has an item stored in it."
         ]
+        assert [entry["error_code"] for entry in response["unresolved"]] == ["bin_cell_occupied"]
         await db.refresh(trays[0])
         assert trays[0].status == "outside"
 

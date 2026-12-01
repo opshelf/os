@@ -30,16 +30,45 @@ check('English ignores the table', translate('The device API did not answer. Che
 check('interpolation works in English', interpolate('Cycle {done} of {total}', { done: 2, total: 9 }) === 'Cycle 2 of 9');
 check('unknown placeholders stay', interpolate('Keep {missing}', { other: 1 }) === 'Keep {missing}');
 check('translate interpolates the fallback', translate('Nothing covers {x}', 'zh', { x: 5 }) === 'Nothing covers 5');
+check(
+	'glossary field names translate',
+	translate('Enter a {field} greater than zero.', 'zh', { field: 'shelf number' }).includes('货架号')
+);
+check(
+	'operator data is never translated',
+	translate('The device connected to {ssid}.', 'zh', { ssid: 'camera' }).includes('camera')
+);
 
 const knownSentence = 'A cycle test is already running.';
 const knownZh = translateError('any_code', knownSentence, 'zh');
 check('exact known backend sentence translates in zh', knownZh !== knownSentence && /[\u4e00-\u9fff]/.test(knownZh));
 check('known sentence stays English for en', translateError('any_code', knownSentence, 'en') === knownSentence);
-check('unknown specific sentence keeps English despite a known code', translateError('robot_crashed', 'A trial speed cannot exceed the configured Y speed.', 'zh') === 'A trial speed cannot exceed the configured Y speed.');
+check(
+	'a known code translates even when the sentence is unknown',
+	translateError('robot_crashed', 'A trial speed cannot exceed the configured Y speed.', 'zh') !==
+		'A trial speed cannot exceed the configured Y speed.'
+);
 const emptyHit = translateError('robot_crashed', '', 'zh');
 check('empty message with a known code yields the code zh line', /[\u4e00-\u9fff]/.test(emptyHit));
 check('empty message stays empty for en', translateError('robot_crashed', '', 'en') === '');
 check('unknown code falls back to the backend message', translateError('brand_new_code', 'backend sentence', 'zh') === 'backend sentence');
+
+const interpolated = translateError('barcode_too_long', 'That barcode is longer than 64 characters.', 'zh', {
+	max: 64
+});
+check('code line interpolates params', interpolated.includes('64') && !interpolated.includes('{max}'), interpolated);
+const composed = translateError(
+	'motor_fault',
+	'The tool could not retract. A motor stalled. Retry the move.',
+	'zh',
+	{ action_code: 'tool_retract_failed' }
+);
+check(
+	'action_code renders the leading sentence too',
+	composed.startsWith(translateError('tool_retract_failed', '', 'zh')) &&
+		composed.endsWith(translateError('motor_fault', '', 'zh')),
+	composed
+);
 
 const tables = [{ ZH_TEXT }, await import('../src/lib/i18n/zh/errors.ts')];
 for (const mod of tables) {
@@ -47,6 +76,10 @@ for (const mod of tables) {
 		const bad = Object.entries(table).filter(([key, value]) => {
 			if (typeof value !== 'string' || value.trim() === '') {
 				return true;
+			}
+			if (name === 'ZH_ERRORS') {
+				// Codes carry no sentence, so the placeholder check lives in the parity test.
+				return false;
 			}
 			const keyHoles = (key.match(/\{\w+\}/g) ?? []).sort().join();
 			const valueHoles = (value.match(/\{\w+\}/g) ?? []).sort().join();

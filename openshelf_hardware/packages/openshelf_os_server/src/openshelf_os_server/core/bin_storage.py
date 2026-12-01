@@ -118,23 +118,23 @@ class RobotEventPublisher(Protocol):
 async def ensure_worker_queue_empty_for_bin_start(worker: RobotWorker) -> None:
     """Reject a new bin retrieval while any unrelated robot work is active."""
     if get_manual_motion_operation() not in {None, "robot_command_enqueue"}:
-        raise BinWorkflowConflict("The robot is busy with a manual move.")
+        raise BinWorkflowConflict("robot_manual_move_busy")
 
     worker_state = cast(dict[str, Any], getattr(worker, "__dict__", {}))
     if worker_state.get("_demo_cycling") is True:
-        raise BinWorkflowConflict("The robot is running the demo cycle.")
+        raise BinWorkflowConflict("demo_running")
 
     # A laser session is scheduled before its background task has acquired the
     # manual-motion gate, so inspect its durable-in-process admission marker too.
     if await is_laser_auto_calibration_running():
-        raise BinWorkflowConflict("The robot is calibrating.")
+        raise BinWorkflowConflict("calibration_running")
 
     if worker_state.get("_current_command") is not None:
-        raise BinWorkflowConflict("The robot is busy with another task.")
+        raise BinWorkflowConflict("robot_busy")
 
     # A cycle held back for a due home is out of the queue but still tracked in _queued_commands.
     if _has_pending_commands(worker_state):
-        raise BinWorkflowConflict("The robot has other tasks waiting.")
+        raise BinWorkflowConflict("robot_queue_busy")
 
 
 async def is_io_box_occupied(worker: RobotWorker) -> bool:
@@ -165,7 +165,7 @@ async def is_io_box_occupied(worker: RobotWorker) -> bool:
 def ensure_worker_homed_for_bin_motion(worker: RobotWorker) -> None:
     """Reject bin motion until an explicitly requested reset has completed."""
     if worker.needs_reset():
-        raise BinWorkflowConflict("The robot needs to be reset before the bin can move.")
+        raise BinWorkflowConflict("bin_reset_required")
 
 
 def _utc_now() -> datetime:
@@ -184,11 +184,17 @@ def _location(bin_row: StorageBin) -> dict[str, Any]:
 
 
 class BinWorkflowConflict(RuntimeError):
-    pass
+    """A bin workflow refused the request. ``code`` names the served sentence and
+    ``params`` carry its values, so a client renders its own copy."""
+
+    def __init__(self, code: str, params: Optional[dict[str, Any]] = None):
+        super().__init__(code)
+        self.code = code
+        self.params: dict[str, Any] = dict(params or {})
 
 
 class NoCompatibleBinError(BinWorkflowConflict):
-    """A bin store found no bin; the message is the operator-facing cause."""
+    """A bin store found no bin; the code names the operator-facing cause."""
 
 
 class DirectStoreReservationError(ValueError):
@@ -710,7 +716,7 @@ class BinStorageService:
             if membership is not None and (
                 membership.bin_id != bin_row.id or membership.compartment != workflow.compartment
             ):
-                return "The item's compartment changed since this task started."
+                return "bin_compartment_changed"
             selected = [workflow.compartment]
             others = (
                 (
@@ -730,9 +736,9 @@ class BinStorageService:
             not isinstance(number, int) or isinstance(number, bool) or number < 1 or number > count
             for number in selected
         ):
-            return "An item in this bin has no compartment."
+            return "bin_compartment_required"
         if len(selected) != len(set(selected)):
-            return "Two items in this bin are assigned to the same compartment."
+            return "bin_compartment_duplicate"
         return None
 
     @classmethod
@@ -832,7 +838,7 @@ class BinStorageService:
         if item_dimensions is None:
             # A record without a usable size fits no bin, so the height and footprint
             # causes below would be guesses about a size nobody measured.
-            return "The item needs its size measured before it can go in a bin."
+            return "bin_item_needs_measure"
         item_height = item_dimensions[1]
         known_heights = [
             dimension[0]
@@ -843,8 +849,8 @@ class BinStorageService:
             if dimension is not None
         ]
         if known_heights and all(item_height > known for known in known_heights):
-            return "The item is taller than every bin compartment."
-        return "The item's footprint is larger than every bin compartment."
+            return "bin_item_too_tall"
+        return "bin_item_too_large"
 
     @classmethod
     def _tightest_bin(
@@ -893,7 +899,7 @@ class BinStorageService:
             .all()
         )
         if not bins:
-            return None, "No bin is set up on this machine."
+            return None, "no_bin_configured"
         members_by_bin: dict[int, list[Item]] = {}
         fitting: list[StorageBin] = []
         for row in bins:
@@ -913,7 +919,7 @@ class BinStorageService:
         if not fitting:
             return None, self._no_fit_reason(item, bins)
         if not any(row.status == "at_home" for row in fitting):
-            return None, "Every bin that fits this item is outside the machine."
+            return None, "bins_outside"
         roomy: list[tuple[StorageBin, list[Item]]] = []
         for row in fitting:
             if row.status != "at_home":
@@ -929,10 +935,10 @@ class BinStorageService:
                 continue
             roomy.append((row, members))
         if not roomy:
-            return None, "Every bin that fits this item is full."
+            return None, "bins_full"
         chosen = self._tightest_bin(item, roomy)
         if chosen is None:
-            return None, "The bins with room hold items with a different access level."
+            return None, "bins_access_mismatch"
         return chosen, None
 
     async def _apply_return_contents(
@@ -982,14 +988,14 @@ class BinStorageService:
             )
         ).scalar_one_or_none()
         if occupied_home is not None:
-            return "The bin's cell has an item stored in it."
+            return "bin_cell_occupied"
         compartment_error = await self._compartment_error(workflow, bin_row)
         if compartment_error:
             return compartment_error
         candidate_ids = set((workflow.resolution or {}).get("candidate_item_ids", []))
         confirmed_ids = set((workflow.resolution or {}).get("confirmed_item_ids", []))
         if not confirmed_ids.issubset(candidate_ids):
-            return "The confirmed items include one that was never in this bin."
+            return "bin_confirmed_unknown_item"
         items = (
             (await self.session.execute(select(Item).where(Item.id.in_(confirmed_ids))))
             .scalars()
@@ -998,9 +1004,9 @@ class BinStorageService:
             else []
         )
         if len(items) != len(confirmed_ids):
-            return "One of the confirmed items was deleted."
+            return "bin_confirmed_item_deleted"
         if len(items) > bin_row.max_items:
-            return "This bin is full."
+            return "bin_full"
         # Current members are accepted as they are: an admin may have resized or
         # re-leveled one while the bin was out, and re-checking it would strand
         # the bin outside. Only items that join now are validated against the bin.
@@ -1020,7 +1026,7 @@ class BinStorageService:
             )
         ).scalar_one_or_none()
         if direct_item is not None:
-            return "One of the confirmed items is stored in its own cell."
+            return "bin_confirmed_in_own_cell"
         other_membership = (
             await self.session.execute(
                 select(StorageBinItem.item_id)
@@ -1032,7 +1038,7 @@ class BinStorageService:
             )
         ).scalar_one_or_none()
         if other_membership is not None:
-            return "One of the confirmed items belongs to another bin."
+            return "bin_confirmed_other_bin"
         if bin_row.compartment_layout:
             positions = (workflow.resolution or {}).get("candidate_compartments", {})
             memberships = await self.session.scalars(
@@ -1042,7 +1048,7 @@ class BinStorageService:
                 )
             )
             if any(member.compartment != positions.get(str(member.item_id)) for member in memberships):
-                return "The item's compartment changed since this task started."
+                return "bin_compartment_changed"
         return None
 
     @classmethod
@@ -1059,18 +1065,18 @@ class BinStorageService:
         # items joining now; only the members that stay hold room and one level.
         staying = [member for member in members if member.id in confirmed_ids]
         if any(not cls._fits(item, bin_row) for item in joining):
-            return "One of the confirmed items does not fit this bin."
+            return "bin_confirmed_no_fit"
         if joining:
             if not cls._joining_items_have_volume(joining, staying, bin_row):
-                return "The confirmed items need more space than this bin has."
+                return "bin_confirmed_no_volume"
             if not cls._joining_items_share_a_level(joining, staying):
-                return "The confirmed items have different access levels."
+                return "bin_confirmed_mixed_levels"
         return None
 
     async def _store_invariant_error(self, bin_row: StorageBin, item: Item) -> Optional[str]:
         """Validate durable bin/item invariants without requiring live motion state."""
         if not bin_row.active or not self._fits(item, bin_row):
-            return "The item no longer fits this bin."
+            return "bin_item_no_longer_fits"
 
         direct_location = (
             await self.session.execute(
@@ -1078,7 +1084,7 @@ class BinStorageService:
             )
         ).scalar_one_or_none()
         if direct_location is not None:
-            return "The item is stored in its own cell."
+            return "bin_item_in_own_cell"
 
         members = (
             (
@@ -1092,11 +1098,11 @@ class BinStorageService:
             .all()
         )
         if len(members) >= bin_row.max_items:
-            return "This bin is full."
+            return "bin_full"
         if not self._has_volume_for(item, members, bin_row):
-            return "This bin does not have enough space."
+            return "bin_not_enough_space"
         if any(member.access_level_id != item.access_level_id for member in members):
-            return "The item's access level differs from the other items in this bin."
+            return "bin_access_level_mismatch"
         return None
 
     async def active_workflows(self) -> list[StorageBinWorkflow]:
@@ -1128,7 +1134,7 @@ class BinStorageService:
         tray = await self.session.get(StorageBin, row.bin_id)
         item = await self.session.get(Item, row.item_id) if row.item_id else None
         if tray is None:
-            raise BinWorkflowConflict("This bin no longer exists.")
+            raise BinWorkflowConflict("bin_gone")
         result = {
             "id": row.id,
             "operation": row.operation,
@@ -1254,7 +1260,7 @@ class BinStorageService:
                 return None
         elif operation == "store":
             if await self.item_bin(item.id):
-                raise BinWorkflowConflict("This item is already in a bin.")
+                raise BinWorkflowConflict("item_in_bin")
             tray, reason = await self.allocate_bin(item)
             if tray is None:
                 raise NoCompatibleBinError(reason)
@@ -1268,12 +1274,12 @@ class BinStorageService:
         )
         if cast(CursorResult, claimed).rowcount != 1:
             await self.session.rollback()
-            raise BinWorkflowConflict("This bin is outside the machine.")
+            raise BinWorkflowConflict("bin_outside_machine")
         if await self.item_has_active_workflow(item.id, exclude_bin_id=tray.id):
             # One interaction per item, not a lock on the item: an open interaction stops a
             # second one from starting, while edits and commands stay available.
             await self.session.rollback()
-            raise BinWorkflowConflict("This item already has a bin task in progress.")
+            raise BinWorkflowConflict("bin_task_in_progress")
         compartment = (
             (
                 await self.session.scalar(
@@ -1341,18 +1347,18 @@ class BinStorageService:
             await self.session.refresh(workflow)
             if workflow.state in {"completed", "cancelled", "failed"}:
                 return
-            raise BinWorkflowConflict("Wait for the bin to finish moving.")
+            raise BinWorkflowConflict("bin_wait_for_move")
         await self.session.refresh(workflow)
         if workflow.operation == BATCH_OPERATION:
             await self.session.rollback()
-            raise BinWorkflowConflict("This bin is in use by an import. Finish it on the import screen.")
+            raise BinWorkflowConflict("bin_import_in_progress")
         if workflow.operation == "return":
             await self.transition(workflow, "cancelled")
             return
         tray = await self.session.get(StorageBin, workflow.bin_id)
         item = await self.session.get(Item, workflow.item_id)
         if tray is None or item is None:
-            raise BinWorkflowConflict("This bin or item no longer exists.")
+            raise BinWorkflowConflict("bin_or_item_gone")
         member = await self.session.scalar(
             select(StorageBinItem).where(StorageBinItem.item_id == item.id)
         )
@@ -1378,10 +1384,10 @@ class BinStorageService:
                 return
             if scanned_barcode != item.barcode:
                 await self.session.rollback()
-                raise BinWorkflowConflict("The scanned label is not the item to take.")
+                raise BinWorkflowConflict("label_not_target_item")
             if member is not None:
                 if member.bin_id != tray.id:
-                    raise BinWorkflowConflict("This item is already in another bin.")
+                    raise BinWorkflowConflict("item_in_other_bin")
                 await self.session.delete(member)
             workflow.resolution = {
                 **(workflow.resolution or {}),
@@ -1412,10 +1418,10 @@ class BinStorageService:
                 # A stray bin scan must not drop the import's placements; the import
                 # screen returns this bin once the operator has filled it.
                 await self.session.rollback()
-                raise BinWorkflowConflict("This bin is in use by an import. Finish it on the import screen.")
+                raise BinWorkflowConflict("bin_import_in_progress")
             if workflow.state == "retrieving_bin":
                 await self.session.rollback()
-                raise BinWorkflowConflict("This bin is still on its way out.")
+                raise BinWorkflowConflict("bin_on_its_way_out")
             # A barcode return supersedes a dismissed/abandoned item instruction.
             workflow.state = "cancelled"
             workflow.completed_at = _utc_now()
@@ -1474,7 +1480,7 @@ class BinStorageService:
         await self.session.refresh(tray)
         if tray.status != "outside":
             await self.session.rollback()
-            raise BinWorkflowConflict("This bin is already in the machine.")
+            raise BinWorkflowConflict("bin_already_in_machine")
         existing = await self._claim_return_slot(tray)
         if existing is not None:
             return existing
@@ -1520,16 +1526,16 @@ class BinStorageService:
 
     async def prepare_return(self, workflow: StorageBinWorkflow, confirmed_ids: list[int]) -> bool:
         if workflow.operation != "return":
-            raise BinWorkflowConflict("Scan the bin's barcode to return it.")
+            raise BinWorkflowConflict("bin_return_scan_required")
         if workflow.state in {"returning_bin", "completed"}:
             if set(confirmed_ids) != set((workflow.resolution or {}).get("confirmed_item_ids", [])):
-                raise BinWorkflowConflict("The bin's contents were already confirmed.")
+                raise BinWorkflowConflict("bin_contents_confirmed")
             return False
         if workflow.state != "awaiting_operator":
-            raise BinWorkflowConflict("Scan the bin's barcode to start the return again.")
+            raise BinWorkflowConflict("bin_return_scan_required_again")
         tray = await self.session.get(StorageBin, workflow.bin_id)
         if tray is None:
-            raise BinWorkflowConflict("This bin no longer exists.")
+            raise BinWorkflowConflict("bin_gone")
         workflow.resolution = {**(workflow.resolution or {}), "confirmed_item_ids": confirmed_ids}
         error = await self._return_contents_error(workflow, tray)
         if error:
@@ -1555,7 +1561,7 @@ class BinStorageService:
             return
         tray = await self.session.get(StorageBin, workflow.bin_id)
         if tray is None:
-            raise BinWorkflowConflict("This bin no longer exists.")
+            raise BinWorkflowConflict("bin_gone")
         # Persist physical success before inventory finalization. Startup can finish
         # the database update without ever replaying the robot command.
         workflow.resolution = {**(workflow.resolution or {}), "physical_return_completed": True}
@@ -1565,7 +1571,11 @@ class BinStorageService:
         # failing it would allow a barcode scan to admit a second physical return.
         error = await self._return_contents_error(workflow, tray)
         if error:
-            workflow.error = error
+            # error is the field clients show verbatim; the code goes to failure_code.
+            from openshelf_os_server.errors import render_sentence  # noqa: PLC0415
+
+            workflow.error = render_sentence(error)
+            workflow.resolution = {**(workflow.resolution or {}), "failure_code": error}
             await self.session.commit()
             return
         await self._apply_return_contents(workflow, tray)
@@ -1719,7 +1729,7 @@ class BinStorageService:
         )
         if cast(CursorResult, claimed).rowcount != 1:
             await self.session.rollback()
-            raise BinWorkflowConflict("This bin is outside the machine.")
+            raise BinWorkflowConflict("bin_outside_machine")
         members = (
             await self.session.execute(
                 select(StorageBinItem.item_id, StorageBinItem.compartment).where(
@@ -1749,14 +1759,14 @@ class BinStorageService:
     async def batch_place_error(self, workflow: StorageBinWorkflow, item: Item) -> Optional[str]:
         """Why `item` cannot join the batch tray now, or None when it can."""
         if workflow.operation != BATCH_OPERATION:
-            return "This bin is not part of an import."
+            return "bin_not_batch"
         if workflow.state != "awaiting_operator":
-            return "Wait for the bin to arrive."
+            return "bin_not_arrived"
         tray = await self.session.get(StorageBin, workflow.bin_id)
         if tray is None:
-            return "This bin no longer exists."
+            return "bin_gone"
         if tray.compartment_layout is not None and await self._free_compartment(tray) is None:
-            return "This bin is full."
+            return "bin_full"
         return await self._store_invariant_error(tray, item)
 
     async def place_in_batch(self, workflow: StorageBinWorkflow, item: Item) -> Optional[int]:
@@ -1790,7 +1800,7 @@ class BinStorageService:
         if workflow.state in {"completed", "cancelled", "failed"}:
             return
         if workflow.state != "awaiting_operator":
-            raise BinWorkflowConflict("Wait for the bin to finish moving.")
+            raise BinWorkflowConflict("bin_wait_for_move")
         await self.transition(workflow, "completed", "import bin filled")
 
     async def start_retrieval(self, workflow: StorageBinWorkflow, worker: RobotWorker) -> None:

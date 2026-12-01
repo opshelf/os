@@ -194,7 +194,7 @@ async def _retract_for_rotation(retract_error: Exception) -> tuple[HTTPException
 	worker.set_needs_home = lambda *args, **kwargs: homing.append((args, kwargs))
 	with pytest.raises(HTTPException) as raised:
 		await calibration._retract_tool_for_move(
-			worker._robot._tool, worker, blocked_message="The tool could not retract far enough to rotate."
+			worker._robot._tool, worker, blocked_code="tool_retract_rotation_blocked"
 		)
 	return raised.value, homing
 

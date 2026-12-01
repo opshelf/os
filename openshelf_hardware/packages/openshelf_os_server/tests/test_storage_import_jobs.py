@@ -758,7 +758,7 @@ async def test_a_tray_left_outside_is_named_and_can_be_returned_during_the_impor
         )
         with pytest.raises(ImportJobError) as refused:
             await service.start_tray(job, None)
-        assert refused.value.code == "trays_outside"
+        assert refused.value.code == "tray_outside_return"
 
     # Scanning it opens the ordinary return, which the import does not own.
     opened = await client.post("/api/storage/bin-workflows/returns", json={"barcode": "900000000000"})
@@ -795,7 +795,7 @@ async def test_a_tray_on_its_way_home_is_not_called_unreturnable(mock_mode, tray
         )
         with pytest.raises(ImportJobError) as refused:
             await service.start_tray(job, None)
-        assert (refused.value.status_code, refused.value.code) == (409, "trays_outside")
+        assert (refused.value.status_code, refused.value.code) == (409, "tray_on_its_way_back")
 
 
 @pytest.mark.anyio
@@ -928,6 +928,7 @@ async def hold_the_return(db, service, bins, job, job_id):
     await bins.complete_return(returning)
     assert returning.state == "returning_bin"
     assert returning.error == "The bin's cell has an item stored in it."
+    assert returning.resolution["failure_code"] == "bin_cell_occupied"
     return returning
 
 
@@ -992,7 +993,7 @@ async def test_a_return_the_bin_refuses_up_front_leaves_the_tray_filling(mock_mo
         refused = await client.post(f"/api/import-jobs/{job_id}/tray/return")
         assert refused.status_code == 409, refused.text
         detail = refused.json()["detail"]
-        assert (detail["code"], detail["message"]) == ("tray_return_rejected", "The bin's cell has an item stored in it.")
+        assert (detail["code"], detail["message"]) == ("bin_cell_occupied", "The bin's cell has an item stored in it.")
         async with AsyncSessionLocal() as db:
             assert (await db.get(StorageBinWorkflow, workflow_id)).state == "awaiting_operator"
             open_returns = (

@@ -1,6 +1,7 @@
 import asyncio
 import ast
 import errno
+import json
 import logging
 import pathlib
 import re
@@ -505,6 +506,14 @@ def test_every_derived_code_has_its_own_sentence() -> None:
 	assert derived - CODE_MESSAGES.keys() == set()
 
 
+# Helper name -> index of its positional code argument.
+_POSITIONAL_CODE_HELPERS = {
+	"_build_error_detail": 0,
+	"_raise_motor_error": 1,
+	"_conflict_detail": 0,
+}
+
+
 def _emitted_router_codes() -> set[str]:
 	"""Extract every code literal a router call sets.
 
@@ -551,6 +560,22 @@ def _emitted_router_codes() -> set[str]:
 						and isinstance(value.value, str)
 					):
 						codes.add(value.value)
+	# Helpers whose code argument is positional and that also live outside the routers.
+	for source_dir in _source_dirs():
+		for path in sorted(source_dir.rglob("*.py")):
+			for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"), filename=str(path))):
+				if not isinstance(node, ast.Call):
+					continue
+				name = getattr(node.func, "id", getattr(node.func, "attr", None))
+				code_index = _POSITIONAL_CODE_HELPERS.get(name)
+				if code_index is None:
+					continue
+				positional = _positional(node, code_index)
+				if isinstance(positional, ast.Constant) and isinstance(positional.value, str):
+					codes.add(positional.value)
+				for keyword in node.keywords:
+					if keyword.arg == "code" and isinstance(keyword.value, ast.Constant) and isinstance(keyword.value.value, str):
+						codes.add(keyword.value.value)
 	return codes
 
 
@@ -572,8 +597,6 @@ _MESSAGE_ARGUMENT = {
 	"api_error": 2,
 	"hardware_api_error": 3,
 	"error_detail": 0,
-	"_build_error_detail": 0,
-	"_raise_motor_error": 1,
 }
 
 
@@ -638,7 +661,7 @@ def test_route_messages_do_not_restate_their_code_sentence() -> None:
 	and gets it. A restated copy drifts from the served sentence on the next edit, so a
 	route literal must add a word its code sentence lacks (a name, a reason, a step)."""
 	source_dir = pathlib.Path(__file__).resolve().parents[1] / "src" / "openshelf_os_server"
-	positions = {"api_error": (1, 2), "hardware_api_error": (2, 3), "error_detail": (1, 0), "CycleTestStartError": (0, 1)}
+	positions = {"api_error": (1, 2), "hardware_api_error": (2, 3), "error_detail": (1, 0)}
 
 	def words(text: str) -> set[str]:
 		return set(re.findall(r"[a-z0-9']+", text.lower())) - {"a", "an", "the", "this", "that"}
@@ -677,3 +700,186 @@ def test_code_messages_follow_operator_copy_rule() -> None:
 	for code, message in CODE_MESSAGES.items():
 		assert message[0].isupper() and message.endswith("."), code
 		assert "please" not in message.lower(), code
+
+
+def _source_dirs() -> list[pathlib.Path]:
+	"""Every tree that raises client-visible codes: the API's own modules plus the robot
+	and hardware packages behind the init, scale, and scanner channels."""
+	packages = pathlib.Path(__file__).resolve().parents[2]
+	return [
+		pathlib.Path(__file__).resolve().parents[1] / "src" / "openshelf_os_server",
+		packages / "openshelf_os" / "src" / "openshelf_os",
+		packages / "hardware" / "src" / "hardware",
+	]
+
+
+# Route call -> (code index, message index, params index); None where the helper has
+# no such positional argument and takes it by keyword or not at all.
+_CODED_CALLS = {
+	"api_error": (1, 2, 3),
+	"hardware_api_error": (2, 3, 4),
+	"error_detail": (1, 0, 2),
+	"_build_error_detail": (0, None, None),
+	"_raise_motor_error": (1, None, None),
+	"_conflict_detail": (0, None, None),
+	# The code sits at index 3 on Motor/Servo and 4 on Robot/IOBox/Tool; every site
+	# passes it by keyword.
+	"_emit_init": (None, None, None),
+	"set_overall": (2, None, 3),
+	"report": (None, None, None),
+}
+_CODED_EXCEPTIONS = {
+	# Exception -> (code index, params index).
+	"BinWorkflowConflict": (0, 1),
+	"NoCompatibleBinError": (0, 1),
+	"CycleTestStartError": (0, 1),
+	"ValidationError": (0, 1),
+	"CellOccupiedError": (0, 1),
+	"ImportJobError": (1, 2),
+}
+
+
+def _positional(call: ast.Call, index: int | None) -> ast.AST | None:
+	return None if index is None else call.args[index] if len(call.args) > index else None
+
+
+def _call_shape(call: ast.Call, code_index: int | None, message_index: int | None, params_index: int | None):
+	code = _positional(call, code_index)
+	message = _positional(call, message_index)
+	params = _positional(call, params_index)
+	for keyword in call.keywords:
+		if keyword.arg == "code":
+			code = keyword.value
+		elif keyword.arg == "message":
+			message = keyword.value
+		elif keyword.arg == "params":
+			params = keyword.value
+	return code, message, params
+
+
+def test_custom_copy_literals_are_their_own_codes() -> None:
+	"""A literal message that differs from its code's sentence needs a code of its own.
+
+	Otherwise a code-first client renders the canonical sentence and drops the route's
+	advice on the floor; the literal is the drift the code contract removes.
+	"""
+	offenders = []
+	for source_dir in _source_dirs():
+		for path in sorted(source_dir.rglob("*.py")):
+			if path.name == "errors.py":
+				continue
+			for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"), filename=str(path))):
+				if not isinstance(node, ast.Call):
+					continue
+				name = getattr(node.func, "id", getattr(node.func, "attr", None))
+				if name not in _CODED_CALLS:
+					continue
+				code, message, _params = _call_shape(node, *_CODED_CALLS[name])
+				if not (isinstance(message, ast.Constant) and isinstance(message.value, str) and message.value):
+					continue
+				if not (isinstance(code, ast.Constant) and isinstance(code.value, str)):
+					continue
+				if CODE_MESSAGES.get(code.value) == message.value:
+					continue
+				# A literal next to params is still a second sentence the code does not name.
+				offenders.append(f"{path.relative_to(source_dir)}:{node.lineno} {code.value}")
+	assert offenders == []
+
+
+def test_coded_exceptions_serve_registered_codes() -> None:
+	"""Exceptions whose message reaches a client carry a code of their own, never copy.
+
+	The registry is what renders the sentence, so an unregistered code would fall back to
+	a generic status line in a code-first client.
+	"""
+	unregistered = []
+	for source_dir in _source_dirs():
+		for path in sorted(source_dir.rglob("*.py")):
+			for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"), filename=str(path))):
+				if not isinstance(node, ast.Call):
+					continue
+				name = getattr(node.func, "id", getattr(node.func, "attr", None))
+				if name not in _CODED_EXCEPTIONS:
+					continue
+				index, _params_index = _CODED_EXCEPTIONS[name]
+				code = _positional(node, index)
+				for keyword in node.keywords:
+					if keyword.arg == "code":
+						code = keyword.value
+				if not (isinstance(code, ast.Constant) and isinstance(code.value, str)):
+					continue
+				if code.value not in CODE_MESSAGES:
+					unregistered.append(f"{path.relative_to(source_dir)}:{node.lineno} {name} {code.value}")
+	assert unregistered == []
+
+
+_HOLE = re.compile(r"\{(\w+)\}")
+
+
+def test_codes_with_placeholders_are_raised_with_params() -> None:
+	"""A code whose sentence has {placeholders} carries its values at every raise site.
+
+	The registry renders the sentence, so a site that drops params serves a literal
+	placeholder instead of the number or name that applies.
+	"""
+	offenders = []
+	for source_dir in _source_dirs():
+		for path in sorted(source_dir.rglob("*.py")):
+			if path.name == "errors.py":
+				continue
+			for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"), filename=str(path))):
+				if not isinstance(node, ast.Call):
+					continue
+				name = getattr(node.func, "id", getattr(node.func, "attr", None))
+				if name in _CODED_CALLS:
+					code, _message, params = _call_shape(node, *_CODED_CALLS[name])
+				elif name in _CODED_EXCEPTIONS:
+					index, params_index = _CODED_EXCEPTIONS[name]
+					code = _positional(node, index)
+					params = _positional(node, params_index)
+					for keyword in node.keywords:
+						if keyword.arg == "code":
+							code = keyword.value
+						elif keyword.arg == "params":
+							params = keyword.value
+				else:
+					continue
+				if not (isinstance(code, ast.Constant) and isinstance(code.value, str)):
+					continue
+				site = f"{path.relative_to(source_dir)}:{node.lineno} {code.value}"
+				holes = set(_HOLE.findall(CODE_MESSAGES.get(code.value, ""))) - {"action_code"}
+				if params is None or (isinstance(params, ast.Constant) and params.value is None):
+					if holes:
+						offenders.append(site)
+					continue
+				if not isinstance(params, (ast.Dict, ast.Name)):
+					offenders.append(site)
+					continue
+				if isinstance(params, ast.Dict):
+					# action_code composes the failed action's own sentence in front of this one.
+					keys = {key.value for key in params.keys if isinstance(key, ast.Constant)} - {"action_code"}
+					if keys != holes:
+						offenders.append(site)
+	assert offenders == []
+
+
+async def test_error_messages_serve_no_placeholder_templates() -> None:
+	"""The list is a client's copy without params, so a template in it prints {items} to
+	an operator. Parameterized codes stay out; such a client keeps its own copy."""
+	from openshelf_os_server.routers.system import get_error_messages
+
+	served = await get_error_messages()
+	parameterized = {code for code, message in CODE_MESSAGES.items() if "{" in message}
+	assert parameterized, "the registry should still carry parameterized codes"
+	assert served
+	assert not any("{" in message for message in served.values())
+	assert parameterized.isdisjoint(served)
+	assert len(served) == len(CODE_MESSAGES) - len(parameterized)
+
+
+def test_dev_ui_fixture_matches_the_registry() -> None:
+	"""dev_ui renders coded sentences from a checked-in copy of this registry, so a code
+	added, removed, or reworded here must reach it. Regenerate from openshelf_hardware
+	with ``uv run python ../scripts/dump-error-messages.py``."""
+	fixture = pathlib.Path(__file__).resolve().parents[4] / "dev_ui" / "tests" / "fixtures" / "error-messages.json"
+	assert json.loads(fixture.read_text(encoding="utf-8")) == CODE_MESSAGES

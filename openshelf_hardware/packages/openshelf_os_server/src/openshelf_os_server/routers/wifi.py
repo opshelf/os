@@ -12,7 +12,7 @@ from fastapi import APIRouter, Depends, status
 from pydantic import BaseModel
 
 from openshelf_os_server.core.logging_config import get_logger
-from openshelf_os_server.errors import api_error
+from openshelf_os_server.errors import api_error, render_sentence
 from openshelf_os_server.routers.auth_deps import get_current_user, require_permissions
 
 logger = get_logger(__name__)
@@ -55,6 +55,8 @@ class WifiConnectResponse(BaseModel):
 	success: bool
 	ssid: str
 	message: str
+	code: str = "wifi_connected"
+	params: dict[str, str] = {}
 
 
 class _NmcliResult:
@@ -294,7 +296,9 @@ async def perform_connect(requested_ssid: str, password: str) -> WifiConnectResp
 		await _run_nmcli("connection", "modify", PENDING_NAME, "connection.id", CONNECTION_NAME)
 		_write_config(ssid, password)
 		logger.info("wifi_connect_succeeded", ssid=ssid)
-		return WifiConnectResponse(success=True, ssid=ssid, message=f"Connected to {ssid}.")
+		return WifiConnectResponse(
+			success=True, ssid=ssid, message=render_sentence("wifi_connected", {"ssid": ssid}), params={"ssid": ssid}
+		)
 
 	restored = await _rollback(previous_connection)
 	detail = result.stderr.strip() or "connection did not activate"

@@ -75,23 +75,35 @@ _lock = asyncio.Lock()
 
 
 class ImportJobError(Exception):
-    """A rejected import request, mapped to an HTTP status by the router."""
+    """A rejected import request, mapped to an HTTP status by the router.
+
+    ``code`` names the served sentence and ``params`` carry its values, so a client
+    renders its own copy; ``errors`` is the per-row detail the import screen lists.
+    """
 
     def __init__(
         self,
         status_code: int,
         code: str,
-        message: str,
+        params: Optional[dict[str, Any]] = None,
         errors: Optional[list[dict[str, Any]]] = None,
     ) -> None:
-        super().__init__(message)
+        super().__init__(code)
         self.status_code = status_code
         self.code = code
-        self.message = message
+        self.params: dict[str, Any] = dict(params or {})
         self.errors = errors or []
 
+    @property
+    def message(self) -> str:
+        from openshelf_os_server.errors import render_sentence  # noqa: PLC0415
+
+        return render_sentence(self.code, self.params)
+
     def detail(self) -> dict[str, Any]:
-        detail: dict[str, Any] = {"code": self.code, "message": self.message}
+        from openshelf_os_server.errors import error_detail  # noqa: PLC0415
+
+        detail = error_detail("", self.code, self.params)
         if self.errors:
             detail["errors"] = self.errors
         return detail
@@ -301,7 +313,7 @@ class ImportJobService:
     async def get(self, job_id: str) -> ImportJob:
         job = await self.session.get(ImportJob, job_id)
         if job is None:
-            raise ImportJobError(404, "not_found", "That import is no longer on this machine.")
+            raise ImportJobError(404, "import_gone")
         return job
 
     async def units(
@@ -315,7 +327,7 @@ class ImportJobService:
     async def unit(self, job: ImportJob, unit_id: int) -> ImportJobUnit:
         unit = await self.session.get(ImportJobUnit, unit_id)
         if unit is None or unit.job_id != job.id:
-            raise ImportJobError(404, "not_found", "That item is no longer in this import.")
+            raise ImportJobError(404, "import_unit_gone")
         return unit
 
     async def counts(self, job: ImportJob) -> dict[str, int]:
@@ -336,13 +348,13 @@ class ImportJobService:
 
     async def create(self, rows: Sequence[ImportRowInput], filename: Optional[str]) -> ImportJob:
         if await self.open_job() is not None:
-            raise ImportJobError(409, "import_active", "Another import is still running. Finish it before starting this one.")
+            raise ImportJobError(409, "import_active")
         if not rows:
-            raise ImportJobError(422, "invalid_rows", "Choose at least one item to import.")
+            raise ImportJobError(422, "import_rows_empty")
         total = sum(max(0, row.quantity) for row in rows)
         if total > MAX_UNITS:
             raise ImportJobError(
-                422, "too_many_units", f"An import can load at most {MAX_UNITS} units; this one has {total}"
+                422, "too_many_units", {"max": MAX_UNITS, "count": total}
             )
 
         labels, prepared = await self._prepare_rows(rows)
@@ -374,7 +386,7 @@ class ImportJobService:
             prepared.append(_prepare_row(row, number, labels, levels_by_id, levels_by_name, error))
 
         if errors:
-            raise ImportJobError(422, "invalid_rows", "Some rows in the file cannot be imported.", errors)
+            raise ImportJobError(422, "invalid_rows", None, errors)
         return labels, prepared
 
     async def _check_barcodes_free(self, labels: dict[str, int]) -> set[str]:
@@ -386,7 +398,7 @@ class ImportJobService:
             raise ImportJobError(
                 409,
                 "barcodes_exist",
-                "Some barcodes in the file already exist on this machine.",
+                None,
                 [{"row": labels[barcode], "field": "barcode", "barcode": barcode, "message": "Already on this machine"} for barcode in conflicts],
             )
         return reserved
@@ -446,7 +458,7 @@ class ImportJobService:
             chosen.update(unused)
         if len(fresh) >= count:
             return fresh[:count]
-        raise ImportJobError(503, "barcode_generation_failed", "A barcode could not be generated. Try again.")
+        raise ImportJobError(503, "barcode_generation_failed")
 
     # ---------------------------------------------------------- reconciliation
 
@@ -610,7 +622,7 @@ class ImportJobService:
         except ValueError as exc:
             logger.warning("Storage bin config sync rejected during an import", exc_info=exc)
             raise ImportJobError(
-                409, "tray_config_conflict", CODE_MESSAGES["tray_config_conflict"]
+                409, "tray_config_conflict"
             ) from exc
 
     def _tray_takes(self, trays: Sequence[StorageBin], unit: ImportJobUnit) -> bool:
@@ -654,18 +666,14 @@ class ImportJobService:
                 continue
             # This tray could take the item; the operator returns it with a scan, then fetches again.
             return ImportJobError(
-                409,
-                "trays_outside",
-                f"Bin {tray.barcode} is outside the machine. Put it in the IO box and scan it to return it, then fetch a bin again.",
+                409, "tray_outside_return", {"bin": tray.barcode},
             )
         if coming_home is not None:
             return ImportJobError(
-                409,
-                "trays_outside",
-                f"Bin {coming_home.barcode} is on its way back. Fetch a bin again once it is home.",
+                409, "tray_on_its_way_back", {"bin": coming_home.barcode},
             )
         return ImportJobError(
-            409, "no_tray_free", "No multi-item bin with a free compartment fits this item. Skip it to continue."
+            409, "no_tray_free"
         )
 
     async def _small_group(
@@ -883,7 +891,7 @@ class ImportJobService:
 
     def _require_active(self, job: ImportJob) -> None:
         if job.state != "active":
-            raise ImportJobError(409, "import_not_active", "This import is no longer running")
+            raise ImportJobError(409, "import_not_active")
 
     async def _current_pending(self, job: ImportJob) -> Optional[ImportJobUnit]:
         return await self.session.scalar(
@@ -985,22 +993,22 @@ class ImportJobService:
         """
         barcode = _clean(scanned) if isinstance(scanned, str) else None
         if barcode is None or len(barcode) > BARCODE_MAX_LENGTH or not _printable(barcode):
-            raise ImportJobError(422, "invalid_barcode", "Barcode must be printable ASCII up to 255 characters")
+            raise ImportJobError(422, "invalid_barcode")
         if barcode == unit.barcode:
             return
         if not unit.barcode_generated:
-            raise ImportJobError(409, "barcode_from_file", "This item's barcode comes from the import file")
+            raise ImportJobError(409, "barcode_from_file")
         owner = await self.session.scalar(select(Item.id).where(Item.barcode == barcode))
         if owner is not None and owner != unit.item_id:
-            raise ImportJobError(409, "barcode_in_use", "This barcode already belongs to an item on this machine")
+            raise ImportJobError(409, "barcode_in_use")
         if barcode in await reserved_bin_barcodes(self.session):
-            raise ImportJobError(409, "barcode_is_bin", "This barcode belongs to a bin")
+            raise ImportJobError(409, "barcode_is_bin")
         if await self.session.scalar(
             select(ImportJobUnit.id).where(ImportJobUnit.job_id == job.id, ImportJobUnit.barcode == barcode).limit(1)
         ) is not None:
-            raise ImportJobError(409, "barcode_in_import", "Another item in this import already has this barcode")
+            raise ImportJobError(409, "barcode_in_import")
         if await self.session.scalar(select(User.id).where(User.login_barcode == barcode).limit(1)) is not None:
-            raise ImportJobError(409, "barcode_is_badge", "This barcode is a sign-in badge")
+            raise ImportJobError(409, "barcode_is_badge")
         unit.barcode = barcode
         if unit.item_id is not None:
             item = await self.session.get(Item, unit.item_id)
@@ -1012,9 +1020,9 @@ class ImportJobService:
         self._require_active(job)
         unit = await self.unit(job, unit_id)
         if unit.status != "in_progress" or unit.stage != "measured":
-            raise ImportJobError(409, "unit_not_measured", "Measure this item first")
+            raise ImportJobError(409, "unit_not_measured")
         if await self._command_admitted(unit):
-            raise ImportJobError(409, "unit_storing", "This item is already being stored")
+            raise ImportJobError(409, "unit_storing")
         await self._use_scanned_barcode(job, unit, scanned)
         await self.session.commit()
         return unit
@@ -1054,28 +1062,28 @@ class ImportJobService:
         unit = await self.unit(job, unit_id)
         measured = _valid_dimensions(dimensions)
         if measured is None:
-            raise ImportJobError(422, "invalid_dimensions", "Enter a size greater than zero.")
+            raise ImportJobError(422, "dimension_invalid")
         if unit.small:
             # Only a small unit no tray compartment takes is stored on its own.
             await self._sync_tray_config()
             if self._tray_takes(await self._trays(), unit):
-                raise ImportJobError(409, "small_unit", "This item goes in a multi-item bin")
+                raise ImportJobError(409, "small_unit")
         if unit.status == "in_progress" and unit.stage == "measured":
             if await self._command_admitted(unit):
-                raise ImportJobError(409, "unit_storing", "This item is already being stored")
+                raise ImportJobError(409, "unit_storing")
         elif unit.status == "pending":
             current = await self._current_pending(job)
             if current is None or current.id != unit.id:
-                raise ImportJobError(409, "not_current", "Load the items in the order the file lists them.")
+                raise ImportJobError(409, "import_order")
         else:
-            raise ImportJobError(409, "unit_not_pending", "That item was already handled.")
+            raise ImportJobError(409, "unit_not_pending")
 
         if await self._barcode_taken(unit):
             await self._skip(unit)
             self.notice = f"{unit.name} was skipped: its barcode already exists on this machine."
         elif not await self.free_cell_fits(measured):
             # The operator chooses another size or skips the item.
-            raise ImportJobError(409, "no_cell_fits", "No free storage cell fits this item. Choose another size or skip it.")
+            raise ImportJobError(409, "no_cell_fits")
         else:
             item = await self._create_item(job, unit, measured)
             if unit.status == "pending":
@@ -1107,14 +1115,14 @@ class ImportJobService:
         unit = await self.unit(job, unit_id)
         if unit.status == "pending":
             if job.state != "active":
-                raise ImportJobError(409, "import_not_active", "This import is no longer running")
+                raise ImportJobError(409, "import_not_active")
         elif unit.status == "in_progress" and unit.stage == "measured":
             await self.reconcile(job)
             await self.session.refresh(unit)
             if unit.stage != "measured" or await self._command_admitted(unit):
-                raise ImportJobError(409, "unit_storing", "This item is already being stored")
+                raise ImportJobError(409, "unit_storing")
         else:
-            raise ImportJobError(409, "unit_not_skippable", "That item can no longer be skipped.")
+            raise ImportJobError(409, "unit_not_skippable")
         await self._skip(unit)
         await self.session.commit()
         await self.settle(job)
@@ -1157,21 +1165,21 @@ class ImportJobService:
         self._require_active(job)
         workflow = await self._tray_workflow(job)
         if workflow is not None and workflow.state in ("retrieving_bin", "awaiting_operator"):
-            raise ImportJobError(409, "tray_active", "A bin is already out. Return it first.")
+            raise ImportJobError(409, "tray_active")
         if any(unit.stage in ("placed", "returning") for unit in await self.units(job, ["in_progress"])):
-            raise ImportJobError(409, "tray_outside", "Return the current bin first")
+            raise ImportJobError(409, "tray_outside")
         first = await self._current_pending(job)
         await self._sync_tray_config()
         trays = await self._trays()
         if first is None or not first.small or not self._tray_takes(trays, first):
-            raise ImportJobError(409, "not_current", "That item does not belong in the bin.")
+            raise ImportJobError(409, "not_current")
         tray, _ = await self._batch_tray(await self._small_group(job, first, trays))
         if tray is None:
             raise await self._no_tray(first)
         try:
             workflow = await self.bins.begin_batch(tray, user_id, job.id)
         except BinWorkflowConflict as exc:
-            raise ImportJobError(409, "tray_unavailable", str(exc)) from exc
+            raise ImportJobError(409, exc.code, exc.params) from exc
         job.tray_workflow_id = workflow.id
         await self.session.commit()
         return workflow
@@ -1183,7 +1191,7 @@ class ImportJobService:
         except (TypeError, ValueError):
             measured_height = math.nan
         if isinstance(height, bool) or not math.isfinite(measured_height) or measured_height <= 0:
-            raise ImportJobError(422, "invalid_dimensions", "Enter a height greater than zero.")
+            raise ImportJobError(422, "invalid_height")
         return measured_height
 
     async def _require_tray_access(self, tray: StorageBin, unit: ImportJobUnit) -> None:
@@ -1195,7 +1203,7 @@ class ImportJobService:
             )
         ).all()
         if any(level != unit.access_level_id for level in members):
-            raise ImportJobError(409, "access_level_mismatch", "This item's access level does not match this bin.")
+            raise ImportJobError(409, "access_level_mismatch")
 
     async def place_in_tray(
         self, job: ImportJob, unit_id: int, height: Any, barcode: Optional[str] = None
@@ -1206,16 +1214,16 @@ class ImportJobService:
         """
         workflow = await self._tray_workflow(job)
         if workflow is None or workflow.state != "awaiting_operator":
-            raise ImportJobError(409, "tray_not_ready", "Wait for the bin to arrive.")
+            raise ImportJobError(409, "bin_not_arrived")
         if job.state != "active":
-            raise ImportJobError(409, "import_not_active", "This import was stopped")
+            raise ImportJobError(409, "import_stopped")
         unit = await self.unit(job, unit_id)
         if unit.status != "pending" or not unit.small:
-            raise ImportJobError(409, "unit_not_pending", "That item was already handled.")
+            raise ImportJobError(409, "unit_not_pending")
         measured_height = self._tray_height(height)
         tray = await self.session.get(StorageBin, workflow.bin_id)
         if tray is None:
-            raise ImportJobError(409, "tray_missing", "This bin no longer exists.")
+            raise ImportJobError(409, "bin_gone")
         await self._require_tray_access(tray, unit)
         if barcode is not None:
             await self._use_scanned_barcode(job, unit, barcode)
@@ -1227,7 +1235,7 @@ class ImportJobService:
             return unit
         footprint = {key: value for key, value in (unit.planned_dimensions or {}).items() if key != "height"}
         if not self.bins.batch_fits(tray, footprint):
-            raise ImportJobError(409, "unit_wrong_tray", "This item does not fit this bin. Return the bin to get one that fits.")
+            raise ImportJobError(409, "unit_wrong_tray")
         maximum = self.bins.batch_max_height(tray)
         if measured_height > maximum:
             # Not skipped: the measured height leaves this bin for a taller one, else to storing it alone.
@@ -1243,17 +1251,17 @@ class ImportJobService:
         dimensions = self.bins.batch_item_dimensions(tray, measured_height, unit.planned_dimensions)
         probe = Item(barcode=unit.barcode, name=unit.name, dimensions=dimensions, access_level_id=unit.access_level_id)
         error = await self.bins.batch_place_error(workflow, probe)
-        if error == "This bin is full.":
-            raise ImportJobError(409, "tray_full", "This bin is full. Return it to continue.")
+        if error == "bin_full":
+            raise ImportJobError(409, "tray_full")
         if error:
-            raise ImportJobError(409, "tray_rejected", error)
+            raise ImportJobError(409, error)
         item = await self._create_item(job, unit, dimensions)
         try:
             compartment = await self.bins.place_in_batch(workflow, item)
         except BinWorkflowConflict as exc:
             await self.session.rollback()
             await self._discard_item_by_id(item.id)
-            raise ImportJobError(409, "tray_rejected", str(exc)) from exc
+            raise ImportJobError(409, exc.code, exc.params) from exc
         unit.status = "in_progress"
         unit.stage = "placed"
         unit.item_id = item.id
@@ -1275,7 +1283,7 @@ class ImportJobService:
         """The tray the kiosk returns next: the filling batch tray or one whose return failed."""
         workflow = await self._tray_workflow(job)
         if workflow is not None and workflow.state == "retrieving_bin":
-            raise ImportJobError(409, "tray_not_ready", "Wait for the bin to arrive.")
+            raise ImportJobError(409, "bin_not_arrived")
         bin_id: Optional[int] = None
         if workflow is not None and workflow.state == "awaiting_operator":
             bin_id = workflow.bin_id
@@ -1284,10 +1292,10 @@ class ImportJobService:
             if placed:
                 bin_id = placed[0].bin_id
         if bin_id is None:
-            raise ImportJobError(409, "no_tray", "No bin is waiting to be returned.")
+            raise ImportJobError(409, "no_tray")
         tray = await self.session.get(StorageBin, bin_id)
         if tray is None:
-            raise ImportJobError(409, "tray_missing", "This bin no longer exists.")
+            raise ImportJobError(409, "bin_gone")
         return tray
 
     async def begin_tray_return(self, job: ImportJob) -> Optional[StorageBinWorkflow]:
@@ -1322,15 +1330,21 @@ class ImportJobService:
         try:
             returning = await self.bins.begin_return(tray.barcode)
             if returning is None:
-                raise BinWorkflowConflict("This bin no longer exists.")
+                raise BinWorkflowConflict("bin_gone")
             returning_id = returning.id
             candidates = [int(i) for i in (returning.resolution or {}).get("candidate_item_ids", [])]
             prepared = await self.bins.prepare_return(returning, candidates)
         except BinWorkflowConflict as exc:
+            # The cancel note lands in workflow history, a sentence-valued field.
+            from openshelf_os_server.errors import render_sentence  # noqa: PLC0415
+
             await self._undo_tray_return(
-                str(exc), returning_id=returning_id, workflow_id=workflow_id, reopen=reopen
+                render_sentence(exc.code, exc.params),
+                returning_id=returning_id,
+                workflow_id=workflow_id,
+                reopen=reopen,
             )
-            raise ImportJobError(409, "tray_return_rejected", str(exc)) from exc
+            raise ImportJobError(409, exc.code, exc.params) from exc
         for unit in placed:
             unit.stage = "returning"
             unit.request_id = returning.id

@@ -43,7 +43,7 @@ async def test_tool_only_home_leaves_the_gantry_where_it_is():
     """A reset after a gripper feedback fault re-zeroes the tool without moving the gantry."""
     tool = _make_tool()
     tool._mr = AsyncMock()
-    tool._emit_init = lambda *args: None
+    tool._emit_init = lambda *args, **kwargs: None
     events = _record_home_order(tool)
 
     await tool.home(axes=["z_axis", "stage", "rotate"])
@@ -86,7 +86,7 @@ async def test_isolated_home_keeps_the_provisional_x_home_when_rotate_fails():
     """With the tool angle still unknown a second X home could false-home on the same upright."""
     tool = _make_tool()
     tool._mr = AsyncMock()
-    tool._emit_init = lambda *args: None
+    tool._emit_init = lambda *args, **kwargs: None
     events = _record_home_order(tool)
     tool._home_rotate_sequence = AsyncMock(side_effect=RuntimeError("rotate fault"))
 
@@ -101,7 +101,7 @@ async def test_isolated_home_keeps_the_provisional_x_home_when_rotate_fails():
 async def test_isolated_home_keeps_the_provisional_x_home_when_rotate_dependency_fails():
     tool = _make_tool()
     tool._mr = AsyncMock()
-    tool._emit_init = lambda *args: None
+    tool._emit_init = lambda *args, **kwargs: None
     events = _record_home_order(tool)
     tool._ms.home.side_effect = RuntimeError("stage fault")
 
@@ -116,7 +116,7 @@ async def test_isolated_home_keeps_the_provisional_x_home_when_rotate_dependency
 async def test_isolated_home_skips_rotate_when_x_home_fails():
     tool = _make_tool()
     tool._mr = AsyncMock()
-    tool._emit_init = lambda *args: None
+    tool._emit_init = lambda *args, **kwargs: None
     events = _record_home_order(tool)
     tool._mx.home.side_effect = RuntimeError("x fault")
 

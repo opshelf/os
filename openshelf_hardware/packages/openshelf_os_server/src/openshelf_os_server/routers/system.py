@@ -83,8 +83,12 @@ async def get_error_messages() -> dict[str, str]:
     The machine owns this copy: a client that shows its own sentence for a code (instead
     of `detail.message`) reads it here, so the kiosk and this API cannot drift apart.
     Public, because sign-in failures need it before there is a session.
+
+    A sentence with {placeholders} needs the raise site's params, which this list does not
+    carry, so those codes are omitted: a client holding only this map would print the
+    braces to an operator. Such a client keeps its own copy for them.
     """
-    return CODE_MESSAGES
+    return {code: message for code, message in CODE_MESSAGES.items() if "{" not in message}
 
 
 @router.get(

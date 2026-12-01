@@ -184,7 +184,7 @@ async def _ensure_cell_is_testable(
 		raise api_error(status.HTTP_400_BAD_REQUEST, "cell_not_found", "") from exc
 
 	if cell.status in UNTESTABLE_CELL_STATUSES:
-		raise api_error(status.HTTP_400_BAD_REQUEST, "cell_unavailable", "That cell is disabled or under maintenance and cannot be used for calibration tests.")
+		raise api_error(status.HTTP_400_BAD_REQUEST, "calibration_cell_unavailable")
 
 	if not allow_tray_home:
 		# Grip tests exercise the tray in its home; single-item transfers would record a fake
@@ -193,7 +193,7 @@ async def _ensure_cell_is_testable(
 			if await is_reserved_bin_location(
 				(location.side.value, location.shelf_idx, location.cell_idx), session
 			):
-				raise api_error(status.HTTP_400_BAD_REQUEST, "cell_unavailable", "That cell is a bin home and cannot be used for this calibration test.")
+				raise api_error(status.HTTP_400_BAD_REQUEST, "cell_bin_home")
 
 	return cell
 
@@ -206,14 +206,14 @@ def _build_laser_auto_calibration_scope(
 	include_gripper_calibration: bool | None = None,
 ) -> LaserAutoCalibrationScope:
 	if shelf_idx is not None and shelf_idx < 0:
-		raise api_error(status.HTTP_400_BAD_REQUEST, "request_invalid", "The shelf number cannot be negative.")
+		raise api_error(status.HTTP_400_BAD_REQUEST, "negative_value_invalid", "", {"field": "shelf number"})
 
 	if cell_idx is not None and cell_idx < 0:
-		raise api_error(status.HTTP_400_BAD_REQUEST, "request_invalid", "The cell number cannot be negative.")
+		raise api_error(status.HTTP_400_BAD_REQUEST, "negative_value_invalid", "", {"field": "cell number"})
 
 	if mode == "both":
 		if side is not None or shelf_idx is not None or cell_idx is not None:
-			raise api_error(status.HTTP_400_BAD_REQUEST, "request_invalid", "Both-sides mode cannot be limited to a side, shelf or cell.")
+			raise api_error(status.HTTP_400_BAD_REQUEST, "both_sides_selection_invalid")
 
 		return LaserAutoCalibrationScope(
 			mode="both",
@@ -222,7 +222,7 @@ def _build_laser_auto_calibration_scope(
 
 	if side is None:
 		if shelf_idx is not None or cell_idx is not None:
-			raise api_error(status.HTTP_400_BAD_REQUEST, "request_invalid", "Choose a side when you choose a shelf or cell.")
+			raise api_error(status.HTTP_400_BAD_REQUEST, "side_required_with_selection")
 
 		return LaserAutoCalibrationScope(
 			mode="all",
@@ -230,7 +230,7 @@ def _build_laser_auto_calibration_scope(
 		)
 
 	if cell_idx is not None and shelf_idx is None:
-		raise api_error(status.HTTP_400_BAD_REQUEST, "request_invalid", "Choose a shelf when you choose a cell.")
+		raise api_error(status.HTTP_400_BAD_REQUEST, "shelf_required_with_cell")
 
 	if shelf_idx is None:
 		return LaserAutoCalibrationScope(
@@ -342,14 +342,14 @@ _current_position: Optional[PositionResponse] = None
 
 
 def _build_error_detail(
-	message: str,
-	*,
 	code: str,
+	*,
+	params: Optional[dict[str, object]] = None,
 	needs_home: bool = False,
 	needs_home_axes: Optional[list[str]] = None,
 	reason: Optional[str] = None,
 ) -> dict[str, object]:
-	detail: dict[str, object] = error_detail(message, code)
+	detail: dict[str, object] = error_detail("", code, params)
 	if needs_home:
 		detail["needs_home"] = True
 		if needs_home_axes is not None:
@@ -363,14 +363,13 @@ def _ensure_ready(worker) -> None:
 	if worker.needs_home() is False and worker.needs_reset() is True:
 		raise HTTPException(
 			status_code=status.HTTP_409_CONFLICT,
-			detail=_build_error_detail("Recover the tool before calibration movement.", code="reset_required"),
+			detail=_build_error_detail("tool_recover_required"),
 		)
 	if worker.needs_home():
 		raise HTTPException(
 			status_code=status.HTTP_409_CONFLICT,
 			detail=_build_error_detail(
-				"Home required before calibration movement.",
-				code="home_required",
+				"home_required_calibration",
 				needs_home=True,
 				needs_home_axes=worker.needs_home_axes(),
 				reason=worker.needs_home_reason(),
@@ -475,7 +474,7 @@ async def _retract_tool_for_move(
 	tool,
 	worker,
 	*,
-	blocked_message: Optional[str] = None,
+	blocked_code: Optional[str] = None,
 ) -> None:
 	"""Bring Z and stage back to their retract positions before a manual move.
 
@@ -493,7 +492,7 @@ async def _retract_tool_for_move(
 	A motor fault during the retract means the axes lost their position, so it goes through
 	`_raise_motor_error` like every other move in this module: 409 plus `needs_home`.
 
-	`blocked_message` reports a retract that finished with the tool still past the rotation
+	`blocked_code` reports a retract that finished with the tool still past the rotation
 	clearance limits as blocked (409, no `needs_home`) instead of as a motor fault, the same
 	way the rotation route already reports clearance failures. Only the clearance shortfall
 	Tool.retract wraps (a MovementError cause) counts: a drive fault (a failed move, recovery
@@ -502,43 +501,44 @@ async def _retract_tool_for_move(
 	try:
 		await tool.retract()
 	except MovementError as e:
-		if blocked_message is None or not isinstance(e.__cause__, MovementError):
+		if blocked_code is None or not isinstance(e.__cause__, MovementError):
 			# tool.retract() wraps every failure, drive faults included, as MovementError,
 			# which most callers' (MotorError, HardwareMotorError) clauses do not catch.
-			await _raise_motor_error(worker, "The tool could not retract.", e)
+			await _raise_motor_error(worker, "tool_retract_failed", e)
 		raise HTTPException(
 			status_code=status.HTTP_409_CONFLICT,
-			detail=_build_error_detail(f"{blocked_message} {CODE_MESSAGES['rotation_blocked']}", code="rotation_blocked"),
+			detail=_build_error_detail("rotation_blocked", params={"action_code": blocked_code or "tool_retract_failed"}),
 		) from e
 	except (MotorError, HardwareMotorError, ToolError) as e:
-		await _raise_motor_error(worker, "The tool could not retract.", e)
+		await _raise_motor_error(worker, "tool_retract_failed", e)
 
 
 async def _raise_motor_error(
 	worker,
-	action: str,
+	action_code: str,
 	exc: Exception,
 	*,
 	axes: Optional[list[str]] = None,
+	params: Optional[dict[str, object]] = None,
 ) -> None:
-	"""Raise the 409 for a motion failure. `action` is the operator sentence for what
-	failed; the cause sentence comes from the classified code, and the exception itself
-	reaches the log."""
+	"""Raise the 409 for a motion failure. `action_code` names what failed; the cause
+	sentence comes from the classified code, and both codes reach the client so each
+	renders the pair in its own language. The exception itself reaches the log."""
+	composed = {"action_code": action_code, **(params or {})}
 	if axes is None:
 		if isinstance(exc, GripVerificationError):
 			# A grip miss keeps every position: open the fingers and withdraw instead of homing.
 			try:
 				await worker._robot.recover(fault_needs_home_axes(worker._robot, exc) or None)
 			except Exception as recover_error:
-				logger.warning(action, exc_info=exc)
-				await _raise_motor_error(worker, f"{action} The tool could not recover.", recover_error)
+				logger.warning(action_code, exc_info=exc)
+				await _raise_motor_error(worker, "tool_recover_failed", recover_error)
 			raise HTTPException(
 				status_code=status.HTTP_409_CONFLICT,
-				detail=_build_error_detail(action, code=exc.failure_code),
+				detail=_build_error_detail(exc.failure_code, params=composed),
 			) from exc
 		if is_rotation_clearance_refusal(exc):
 			# Nothing moved; only a sibling motor the run cancelled has to home.
-			message = f"{action} {CODE_MESSAGES['rotation_blocked']}"
 			refusal_axes = fault_needs_home_axes(worker._robot, exc)
 			if refusal_axes:
 				# Recovery parses the reason for motor names, so it stays exception text, not operator copy.
@@ -547,8 +547,8 @@ async def _raise_motor_error(
 			raise HTTPException(
 				status_code=status.HTTP_409_CONFLICT,
 				detail=_build_error_detail(
-					message,
-					code="rotation_blocked",
+					"rotation_blocked",
+					params=composed,
 					needs_home=bool(refusal_axes),
 					needs_home_axes=worker.needs_home_axes() if refusal_axes else None,
 				),
@@ -559,15 +559,14 @@ async def _raise_motor_error(
 			axes = None if named_axis is None else [named_axis]
 	classified = classify_hardware_error(exc)
 	code = "motor_fault" if classified is None else classified[1]
-	message = f"{action} {CODE_MESSAGES[code]}"
 	# Recovery parses the reason for motor names, so it stays exception text, not operator copy.
 	worker.set_needs_home(f"Calibration motion failed: {exc}", axes=axes)
 	await worker.get_status_snapshot(force_refresh=True)
 	raise HTTPException(
 		status_code=status.HTTP_409_CONFLICT,
 		detail=_build_error_detail(
-			message,
-			code=code,
+			code,
+			params=composed,
 			needs_home=True,
 			needs_home_axes=worker.needs_home_axes(),
 		),
@@ -582,19 +581,19 @@ def _get_shelf(grid, side: StorageModuleSide, shelf_idx: int):
 	try:
 		return grid.get_shelf(side, shelf_idx)
 	except IndexError as e:
-		raise api_error(status.HTTP_400_BAD_REQUEST, "shelf_not_found", f"Shelf {shelf_idx} does not exist.") from e
+		raise api_error(status.HTTP_400_BAD_REQUEST, "shelf_not_found") from e
 
 
 def _get_cell(shelf, cell_idx: int):
 	try:
 		return shelf.get_cell(cell_idx)
 	except IndexError as e:
-		raise api_error(status.HTTP_400_BAD_REQUEST, "cell_not_found", f"Cell {cell_idx} does not exist.") from e
+		raise api_error(status.HTTP_400_BAD_REQUEST, "cell_not_found") from e
 
 
 def _validate_non_negative_index(index: int, label: str) -> None:
 	if index < 0:
-		raise api_error(status.HTTP_400_BAD_REQUEST, "request_invalid", f"The {label} cannot be negative.")
+		raise api_error(status.HTTP_400_BAD_REQUEST, "negative_value_invalid", "", {"field": label})
 
 
 def _find_shelf(grid, side: StorageModuleSide, shelf_idx: int):
@@ -726,7 +725,7 @@ async def _move_tool_to_coordinate(
 					target_z = grip_ext + coord.z_offset
 					await tool._mg.move_to_position(target_z, rpm=grip_rpm, accel=grip_accel)
 	except (MotorError, HardwareMotorError, ToolError) as e:
-		await _raise_motor_error(worker, "The robot could not move to the cell.", e)
+		await _raise_motor_error(worker, "robot_move_to_cell_failed", e)
 
 	slide_extension = await _get_current_stage_extension(tool)
 
@@ -774,7 +773,7 @@ async def _build_clamped_manual_coordinate(tool, request: MovePositionRequest) -
 
 def _get_stage_limit(tool) -> float:
 	if tool._ms is None:
-		raise api_error(status.HTTP_503_SERVICE_UNAVAILABLE, "motor_not_configured", "The stage motor is not configured on this machine.")
+		raise api_error(status.HTTP_503_SERVICE_UNAVAILABLE, "motor_not_configured", "")
 	return tool._ms._params.lim
 
 
@@ -788,7 +787,7 @@ def _get_stage_limit_from_config(config) -> Optional[float]:
 
 def _validate_stage_target(value: float, limit: float, label: str) -> None:
 	if value < 0 or value > limit:
-		raise api_error(status.HTTP_400_BAD_REQUEST, "request_invalid", f"The {label} must be between 0 and {limit} mm, not {value} mm.")
+		raise api_error(status.HTTP_400_BAD_REQUEST, "value_out_of_range", "", {"field": label, "limit": limit, "value": value})
 
 
 @router.get(
@@ -893,7 +892,7 @@ async def abort_laser_auto_calibration() -> LaserAutoCalibrationSnapshot:
 	try:
 		return await manager.abort()
 	except RuntimeError as exc:
-		raise api_error(status.HTTP_409_CONFLICT, "laser_calibration_not_running", str(exc)) from exc
+		raise api_error(status.HTTP_409_CONFLICT, "laser_calibration_not_running") from exc
 
 
 class LaserZStallSetting(BaseModel):
@@ -1018,14 +1017,14 @@ async def stream_laser_auto_calibration(
 			# The manager records its task synchronously before this gate is released.
 			await manager.ensure_session_started(worker, requested_scope)
 		except RuntimeError as exc:
-			raise api_error(status.HTTP_409_CONFLICT, "laser_calibration_running", str(exc)) from exc
+			raise api_error(status.HTTP_409_CONFLICT, "laser_calibration_scope_conflict") from exc
 		except ValueError as exc:
 			raise api_error(status.HTTP_400_BAD_REQUEST, "laser_scope_invalid", "") from exc
 	else:
 		snapshot = await manager.get_snapshot()
 
 		if snapshot.requested_scope.model_dump() != requested_scope.model_dump():
-			raise api_error(status.HTTP_409_CONFLICT, "laser_calibration_running", "Laser auto calibration is already running with a different scope.")
+			raise api_error(status.HTTP_409_CONFLICT, "laser_calibration_scope_conflict")
 
 	queue, initial_snapshot = await manager.subscribe()
 
@@ -1174,23 +1173,23 @@ async def jog_axis(request: JogRequest) -> PositionResponse:
 		async with manual_motion_guard("calibration_jog", worker=worker):
 			if request.axis == "x":
 				if tool._mx is None:
-					raise api_error(status.HTTP_503_SERVICE_UNAVAILABLE, "motor_not_configured", "The X motor is not configured on this machine.")
+					raise api_error(status.HTTP_503_SERVICE_UNAVAILABLE, "motor_not_configured", "")
 				await _clear_motors_for_move(tool, gantry=True)
 				new_x = _clamp_value(new_x + request.delta, x_limit, "X axis", warnings)
 				await tool._mx.move_to_position(new_x)
 			elif request.axis == "y":
 				if tool._my is None:
-					raise api_error(status.HTTP_503_SERVICE_UNAVAILABLE, "motor_not_configured", "The Y motor is not configured on this machine.")
+					raise api_error(status.HTTP_503_SERVICE_UNAVAILABLE, "motor_not_configured", "")
 				await _clear_motors_for_move(tool, gantry=True)
 				new_y = _clamp_value(new_y + request.delta, y_limit, "Y axis", warnings)
 				await tool._my.move_to_position(new_y)
 			elif request.axis == "z":
 				if tool._mg is None:
-					raise api_error(status.HTTP_503_SERVICE_UNAVAILABLE, "motor_not_configured", "The gripper motor is not configured on this machine.")
+					raise api_error(status.HTTP_503_SERVICE_UNAVAILABLE, "motor_not_configured", "")
 				await _clear_motors_for_move(tool, gripper=True)
 				grip_ext = await tool.get_param("Z_EXTENSION_PLACE")
 				if grip_ext is None:
-					raise api_error(status.HTTP_500_INTERNAL_SERVER_ERROR, "config_error", "The Z place extension is not set in the robot settings.")
+					raise api_error(status.HTTP_500_INTERNAL_SERVER_ERROR, "z_place_extension_missing")
 				current_gripper_pos = grip_ext + _current_position.z_offset
 				z_limit = tool._mg._params.lim
 				new_gripper_pos = _clamp_value(current_gripper_pos + request.delta, z_limit, "Z axis", warnings)
@@ -1200,20 +1199,20 @@ async def jog_axis(request: JogRequest) -> PositionResponse:
 				await tool._mg.move_to_position(new_gripper_pos, rpm=grip_rpm, accel=grip_accel)
 			elif request.axis == "stage":
 				if tool._ms is None:
-					raise api_error(status.HTTP_503_SERVICE_UNAVAILABLE, "motor_not_configured", "The stage motor is not configured on this machine.")
+					raise api_error(status.HTTP_503_SERVICE_UNAVAILABLE, "motor_not_configured", "")
 				await _clear_motors_for_move(tool, stage=True)
 				new_slide = _clamp_value(new_slide + request.delta, stage_limit, "stage", warnings)
 				await tool._ms.move_to_position(new_slide)
 	except (MotorError, HardwareMotorError, RotationClearanceError) as e:
 		if isinstance(e, RotationClearanceError):
 			logger.warning("Calibration jog refused", exc_info=e)
-			await _raise_motor_error(worker, ROTATION_JOG_BLOCKED_MESSAGE, e)
+			await _raise_motor_error(worker, "rotation_tool_not_clear", e)
 		axes: Optional[list[str]] = None
 		if request.axis == "z":
 			axes = ["z_axis"]
 		elif request.axis == "stage":
 			axes = ["stage"]
-		await _raise_motor_error(worker, "The axis could not jog.", e, axes=axes)
+		await _raise_motor_error(worker, "axis_jog_failed", e, axes=axes)
 
 	warnings_payload = warnings if warnings else None
 	_current_position = PositionResponse(
@@ -1269,7 +1268,7 @@ async def _perform_quick_test(worker, location: StorageModuleCellLocation) -> No
 			await _clear_motors_for_move(tool, gantry=True, gripper=True, stage=True, rotation=True)
 			await tool.retract()
 		except (MotorError, HardwareMotorError, ToolError) as e:
-			await _raise_motor_error(worker, "The tool could not retract.", e)
+			await _raise_motor_error(worker, "tool_retract_failed", e)
 
 		coord = coordinate
 		_current_position = PositionResponse(
@@ -1283,7 +1282,7 @@ async def _perform_quick_test(worker, location: StorageModuleCellLocation) -> No
 			await tool.pick(coord)
 			await tool.place(coord)
 		except (MotorError, HardwareMotorError, ToolError) as e:
-			await _raise_motor_error(worker, "The cell test failed.", e)
+			await _raise_motor_error(worker, "cell_test_failed", e)
 
 
 
@@ -1337,7 +1336,16 @@ async def grip_probe(request: GripProbeRequest) -> list[GripProbePoint]:
 	far = [z for z in request.z_offsets if abs(float(z) - float(coordinate.z_offset)) > GRIP_PROBE_MAX_DEVIATION_MM]
 
 	if far:
-		raise api_error(status.HTTP_400_BAD_REQUEST, "request_invalid", f"These Z offsets are more than {GRIP_PROBE_MAX_DEVIATION_MM:.0f} mm from the cell's {coordinate.z_offset:.2f} mm: {', '.join(f'{z:g}' for z in far)}.")
+		raise api_error(
+			status.HTTP_400_BAD_REQUEST,
+			"z_offset_deviation",
+			"",
+			{
+				"limit": f"{GRIP_PROBE_MAX_DEVIATION_MM:.0f}",
+				"reference": f"{coordinate.z_offset:.2f}",
+				"offsets": ", ".join(f"{z:g}" for z in far),
+			},
+		)
 
 	tool = worker._robot._tool
 	target_position: Literal["front", "back"] = "front" if coordinate.s == 0 else "back"
@@ -1363,7 +1371,7 @@ async def grip_probe(request: GripProbeRequest) -> list[GripProbePoint]:
 					)
 				)
 		except (MotorError, HardwareMotorError, ToolError) as e:
-			await _raise_motor_error(worker, f"The grip probe failed after {len(points)} points.", e)
+			await _raise_motor_error(worker, "grip_probe_failed", e, params={"count": len(points)})
 
 	return points
 
@@ -1416,7 +1424,7 @@ async def calibrate_gripper_open_position_route(request: GripperOpenPositionRequ
 			await tool.retract()
 			return await calibrate_gripper_open_position(worker, sides)
 		except (MotorError, HardwareMotorError, ToolError) as e:
-			await _raise_motor_error(worker, "The gripper open position measurement failed.", e)
+			await _raise_motor_error(worker, "gripper_open_position_failed", e)
 			raise
 
 
@@ -1478,7 +1486,7 @@ async def _perform_cycle_test(worker, location: StorageModuleCellLocation) -> No
 
 			grid.save()
 		except (MotorError, HardwareMotorError, ToolError) as e:
-			await _raise_motor_error(worker, "The cycle test failed.", e)
+			await _raise_motor_error(worker, "cell_test_failed", e)
 		except HTTPException:
 			# The pre-retract already answered a motor fault with 409 and needs_home.
 			raise
@@ -1721,7 +1729,7 @@ def _validate_saved_dimensions(dimensions: Dimensions) -> None:
 		("length", dimensions.length),
 	):
 		if not value > 0:
-			raise api_error(status.HTTP_400_BAD_REQUEST, "dimension_invalid", f"Enter a {field} greater than zero.")
+			raise api_error(status.HTTP_400_BAD_REQUEST, "dimension_field_invalid", "", {"field": field})
 
 
 @router.post(
@@ -1750,7 +1758,7 @@ async def save_calibration(request: SaveRequest):
 		try:
 			new_status = CellStatus(request.status)
 		except ValueError:
-			raise api_error(status.HTTP_400_BAD_REQUEST, "cell_status_invalid", "Choose a cell status: available, occupied, maintenance or disabled.")
+			raise api_error(status.HTTP_400_BAD_REQUEST, "cell_status_choice_invalid")
 
 	# Read tray homes before changing anything, so a coordinate save cannot silently
 	# change the cell a checked-out tray returns to.
@@ -1824,7 +1832,7 @@ async def home_tool_motors() -> CalibrationStatusResponse:
 	tool = worker._robot._tool
 
 	if tool._ms is None or tool._mg is None:
-		raise api_error(status.HTTP_503_SERVICE_UNAVAILABLE, "motor_not_configured", "The tool motors are not configured on this machine.")
+		raise api_error(status.HTTP_503_SERVICE_UNAVAILABLE, "tool_motors_not_configured")
 
 	try:
 		async with manual_motion_guard(
@@ -1836,7 +1844,7 @@ async def home_tool_motors() -> CalibrationStatusResponse:
 			await tool._ms.home()
 			await tool._mg.home()
 	except (MotorError, HardwareMotorError) as e:
-		await _raise_motor_error(worker, "The tool motors could not be homed.", e, axes=["stage", "z_axis"])
+		await _raise_motor_error(worker, "tool_motors_home_failed", e, axes=["stage", "z_axis"])
 
 	worker.clear_needs_home_axes(["stage", "z_axis"])
 	_clear_matching_tool_motor_crash_state(worker, ["stage", "z_axis"])
@@ -1940,12 +1948,12 @@ def _get_iobox_door_config(config):
 	try:
 		return config.robot.io.motors.by_name("door")
 	except KeyError as exc:
-		raise api_error(status.HTTP_503_SERVICE_UNAVAILABLE, "motor_not_configured", "The IO door motor is not configured on this machine.") from exc
+		raise api_error(status.HTTP_503_SERVICE_UNAVAILABLE, "motor_not_configured", "") from exc
 
 
 def _validate_iobox_door_positions(close: float, open: float) -> None:
 	if close >= open:
-		raise api_error(status.HTTP_400_BAD_REQUEST, "door_positions_invalid", "The IO door close position must be less than the open position.")
+		raise api_error(status.HTTP_400_BAD_REQUEST, "io_door_positions_invalid")
 
 
 def _with_iobox_door_positions(door_config, close: float, open: float):
@@ -2006,7 +2014,7 @@ async def move_iobox_door(request: IOBoxDoorMoveRequest):
 	io = worker._robot._io
 	motor = io._md
 	if motor is None:
-		raise api_error(status.HTTP_503_SERVICE_UNAVAILABLE, "motor_not_configured", "The IO door motor is not configured on this machine.")
+		raise api_error(status.HTTP_503_SERVICE_UNAVAILABLE, "motor_not_configured", "")
 
 	temporary_config = _with_iobox_door_positions(motor._params, request.close, request.open)
 	target = request.close if request.position == "close" else request.open
@@ -2152,7 +2160,7 @@ async def move_to_iobox_position(position: IOBoxPositionName) -> IOBoxPositionRe
 			await _retract_tool_for_move(tool, worker)
 			await tool.rotate_to_position("front", restore_x=False)
 		except (MotorError, HardwareMotorError) as e:
-			await _raise_motor_error(worker, "The robot could not move to the IO box position.", e, axes=["rotate"])
+			await _raise_motor_error(worker, "robot_move_to_iobox_failed", e, axes=["rotate"])
 
 		try:
 			await io.open_door()
@@ -2162,7 +2170,7 @@ async def move_to_iobox_position(position: IOBoxPositionName) -> IOBoxPositionRe
 		try:
 			await tool.move(AxisCoordinate(x, y))
 		except (MotorError, HardwareMotorError) as e:
-			await _raise_motor_error(worker, "The robot could not move to the IO box position.", e)
+			await _raise_motor_error(worker, "robot_move_to_iobox_failed", e)
 	iobox_current.warnings = None
 
 	return iobox_current
@@ -2202,21 +2210,21 @@ async def jog_iobox_axis(request: IOBoxJogRequest) -> IOBoxPositionResponse:
 		async with manual_motion_guard("calibration_iobox_jog", worker=worker):
 			if request.axis == "x":
 				if tool._mx is None:
-					raise api_error(status.HTTP_503_SERVICE_UNAVAILABLE, "motor_not_configured", "The X motor is not configured on this machine.")
+					raise api_error(status.HTTP_503_SERVICE_UNAVAILABLE, "motor_not_configured", "")
 				await _clear_motors_for_move(tool, gantry=True)
 				new_value = _clamp_value(current_value + request.delta, tool._mx._params.lim, "X axis", warnings)
 				new_value = _round_iobox_calibration_value(new_value)
 				await tool._mx.move_to_position(new_value)
 			elif request.axis == "y":
 				if tool._my is None:
-					raise api_error(status.HTTP_503_SERVICE_UNAVAILABLE, "motor_not_configured", "The Y motor is not configured on this machine.")
+					raise api_error(status.HTTP_503_SERVICE_UNAVAILABLE, "motor_not_configured", "")
 				await _clear_motors_for_move(tool, gantry=True)
 				new_value = _clamp_value(current_value + request.delta, tool._my._params.lim, "Y axis", warnings)
 				new_value = _round_iobox_calibration_value(new_value)
 				await tool._my.move_to_position(new_value)
 			elif request.axis == "z":
 				if tool._mg is None:
-					raise api_error(status.HTTP_503_SERVICE_UNAVAILABLE, "motor_not_configured", "The gripper motor is not configured on this machine.")
+					raise api_error(status.HTTP_503_SERVICE_UNAVAILABLE, "motor_not_configured", "")
 				await _clear_motors_for_move(tool, gripper=True)
 				new_value = _clamp_value(current_value + request.delta, tool._mg._params.lim, "Z axis", warnings)
 				new_value = _round_iobox_calibration_value(new_value)
@@ -2225,7 +2233,7 @@ async def jog_iobox_axis(request: IOBoxJogRequest) -> IOBoxPositionResponse:
 				await tool._mg.move_to_position(new_value, rpm=grip_rpm, accel=grip_accel)
 			else:
 				if tool._ms is None:
-					raise api_error(status.HTTP_503_SERVICE_UNAVAILABLE, "motor_not_configured", "The stage motor is not configured on this machine.")
+					raise api_error(status.HTTP_503_SERVICE_UNAVAILABLE, "motor_not_configured", "")
 				await _clear_motors_for_move(tool, stage=True)
 				new_value = _clamp_value(current_value + request.delta, tool._ms._params.lim, "stage", warnings)
 				new_value = _round_iobox_calibration_value(new_value)
@@ -2234,13 +2242,13 @@ async def jog_iobox_axis(request: IOBoxJogRequest) -> IOBoxPositionResponse:
 	except (MotorError, HardwareMotorError, RotationClearanceError) as e:
 		if isinstance(e, RotationClearanceError):
 			logger.warning("Calibration IO box jog refused", exc_info=e)
-			await _raise_motor_error(worker, ROTATION_JOG_BLOCKED_MESSAGE, e)
+			await _raise_motor_error(worker, "rotation_tool_not_clear", e)
 		axes: Optional[list[str]] = None
 		if request.axis == "z":
 			axes = ["z_axis"]
 		elif request.axis == "stage":
 			axes = ["stage"]
-		await _raise_motor_error(worker, "The IO box axis could not jog.", e, axes=axes)
+		await _raise_motor_error(worker, "iobox_axis_jog_failed", e, axes=axes)
 
 	iobox_current.warnings = warnings if warnings else None
 
@@ -2278,7 +2286,7 @@ async def test_iobox_sequence(with_gripper: bool = False):
 			await _retract_tool_for_move(tool, worker)
 			await tool.rotate_to_position("front", restore_x=False)
 		except (MotorError, HardwareMotorError) as e:
-			await _raise_motor_error(worker, "The IO box test failed.", e)
+			await _raise_motor_error(worker, "iobox_test_failed", e)
 
 		try:
 			await io.open_door()
@@ -2288,7 +2296,7 @@ async def test_iobox_sequence(with_gripper: bool = False):
 		try:
 			await tool.move(AxisCoordinate(iobox_current.pickup_low_x, iobox_current.pickup_low_y))
 		except (MotorError, HardwareMotorError) as e:
-			await _raise_motor_error(worker, "The IO box test failed.", e)
+			await _raise_motor_error(worker, "iobox_test_failed", e)
 
 		stage_ext = iobox_current.stage_extension
 		grip_ext = iobox_current.z_extension
@@ -2300,7 +2308,7 @@ async def test_iobox_sequence(with_gripper: bool = False):
 			raise api_error(status.HTTP_503_SERVICE_UNAVAILABLE, "motor_not_configured", "")
 
 		if stage_nudge is None:
-			raise api_error(status.HTTP_500_INTERNAL_SERVER_ERROR, "config_error", "The stage nudge distance is not set in the robot settings.")
+			raise api_error(status.HTTP_500_INTERNAL_SERVER_ERROR, "stage_nudge_distance_missing")
 
 		stage_limit = _get_stage_limit(tool)
 		_validate_stage_target(stage_ext, stage_limit, "IO box stage extension")
@@ -2320,7 +2328,7 @@ async def test_iobox_sequence(with_gripper: bool = False):
 			if with_gripper is True:
 				await tool.release("io test release")
 		except (MotorError, HardwareMotorError, ToolError) as e:
-			await _raise_motor_error(worker, "The IO box test failed.", e)
+			await _raise_motor_error(worker, "iobox_test_failed", e)
 	return {"success": True}
 
 
@@ -2368,7 +2376,7 @@ async def test_iobox_multi_item_cycle():
 			await _retract_tool_for_move(tool, worker)
 			await tool.rotate_to_position("front", restore_x=False)
 		except (MotorError, HardwareMotorError) as e:
-			await _raise_motor_error(worker, "The IO box multi-item test failed.", e)
+			await _raise_motor_error(worker, "iobox_multi_item_test_failed", e)
 
 		try:
 			await io.open_door()
@@ -2386,7 +2394,7 @@ async def test_iobox_multi_item_cycle():
 			await tool.release("multi-item test release")
 			await tool.retract_empty()
 		except (MotorError, HardwareMotorError, ToolError) as e:
-			await _raise_motor_error(worker, "The IO box multi-item test failed.", e)
+			await _raise_motor_error(worker, "iobox_multi_item_test_failed", e)
 	return {"success": True}
 
 
@@ -2437,14 +2445,14 @@ async def save_iobox_calibration(request: IOBoxSaveRequest):
 			await worker._robot._tool.release("save home release")
 		except GripVerificationError as e:
 			# Homing would drag what the gripper still holds.
-			await _raise_motor_error(worker, "The gripper did not release before homing.", e)
+			await _raise_motor_error(worker, "gripper_release_before_home_failed", e)
 		except Exception:
 			pass
 
 		try:
 			await worker._robot._tool.home()
 		except (MotorError, HardwareMotorError) as e:
-			await _raise_motor_error(worker, "The tool could not be homed.", e)
+			await _raise_motor_error(worker, "tool_home_failed", e)
 
 		try:
 			await worker._robot._io.home_door()
@@ -2528,7 +2536,7 @@ async def rotate_to_angle(
 
 	tool = worker._robot._tool
 	if tool._mr is None:
-		raise api_error(status.HTTP_503_SERVICE_UNAVAILABLE, "motor_not_configured", "The rotation motor is not configured on this machine.")
+		raise api_error(status.HTTP_503_SERVICE_UNAVAILABLE, "motor_not_configured", "")
 
 	rotation_limit = tool._mr._params.lim
 	clamped_angle = max(0, min(rotation_limit, angle))
@@ -2539,7 +2547,7 @@ async def rotate_to_angle(
 				return {"success": True}
 			# A rotation is only safe once both tool axes are retracted; retract instead of
 			# rejecting a rotation that starts from an extended tool.
-			await _retract_tool_for_move(tool, worker, blocked_message="The tool could not retract far enough to rotate.")
+			await _retract_tool_for_move(tool, worker, blocked_code="tool_retract_rotation_blocked")
 			original_x = await tool.ensure_safe_rotation_x_position()
 			try:
 				await tool.ensure_safe_rotation_stage_extension()
@@ -2547,16 +2555,16 @@ async def rotate_to_angle(
 			finally:
 				await tool.restore_safe_rotation_x_position(original_x)
 	except (MotorError, HardwareMotorError) as e:
-		await _raise_motor_error(worker, "The tool could not rotate.", e)
+		await _raise_motor_error(worker, "tool_rotate_failed", e)
 	except MovementError as e:
 		raise HTTPException(
 			status_code=status.HTTP_409_CONFLICT,
-			detail=_build_error_detail(CODE_MESSAGES["rotation_blocked"], code="rotation_blocked"),
+			detail=_build_error_detail("rotation_blocked"),
 		) from e
 	except ConfigError as e:
 		raise HTTPException(
 			status_code=status.HTTP_400_BAD_REQUEST,
-			detail=_build_error_detail("The rotation settings are not valid. Check the rotation configuration.", code="config_error"),
+			detail=_build_error_detail("config_error"),
 		) from e
 
 	return {"success": True}
@@ -2635,8 +2643,9 @@ def _validate_fridge_positions(
 	if not lower_limit <= request.left < request.center < request.right <= upper_limit:
 		raise api_error(
 			status.HTTP_400_BAD_REQUEST,
-			"request_invalid",
-			f"Fridge positions must satisfy {lower_limit} <= left < center < right <= {upper_limit}.",
+			"fridge_positions_invalid",
+			"",
+			{"lower": lower_limit, "upper": upper_limit},
 		)
 
 	return DemoFridgeDoorPositionsSettings(
@@ -2689,13 +2698,13 @@ async def move_fridge_door_for_calibration(request: FridgeDoorMoveRequest):
 
 	fridge = getattr(worker._robot, "_fridge", None)
 	if fridge is None:
-		raise api_error(status.HTTP_503_SERVICE_UNAVAILABLE, "fridge_not_configured", "The fridge door is not available in the active runtime.")
+		raise api_error(status.HTTP_503_SERVICE_UNAVAILABLE, "fridge_runtime_unavailable")
 
 	motor = fridge._door
 	lower_limit = float(motor._params.lower_lim)
 	upper_limit = float(motor._params.lim)
 	if request.position < lower_limit or request.position > upper_limit:
-		raise api_error(status.HTTP_400_BAD_REQUEST, "request_invalid", f"The fridge position must be within {lower_limit}-{upper_limit} mm.")
+		raise api_error(status.HTTP_400_BAD_REQUEST, "fridge_position_out_of_range", "", {"lower": lower_limit, "upper": upper_limit})
 
 	try:
 		async with manual_motion_guard("calibration_fridge_door", worker=worker):
@@ -2704,7 +2713,7 @@ async def move_fridge_door_for_calibration(request: FridgeDoorMoveRequest):
 		logger.warning("Fridge door move refused", exc_info=exc)
 		raise api_error(status.HTTP_409_CONFLICT, "tool_not_retracted", "") from exc
 	except (MotorError, HardwareMotorError) as exc:
-		await _raise_motor_error(worker, "The fridge door could not move.", exc, axes=["fridge_door"])
+		await _raise_motor_error(worker, "fridge_door_move_failed", exc, axes=["fridge_door"])
 
 	return {"success": True, "position": request.position}
 
@@ -2804,7 +2813,7 @@ async def save_shelf_stage_extension(request: ShelfStageExtensionSaveRequest):
 		stage_limit = _get_stage_limit_from_config(config)
 
 	if stage_limit is None:
-		raise api_error(status.HTTP_503_SERVICE_UNAVAILABLE, "motor_not_configured", "The stage motor has no travel limit configured.")
+		raise api_error(status.HTTP_503_SERVICE_UNAVAILABLE, "stage_travel_limit_missing")
 
 	_validate_stage_target(request.front, stage_limit, "front shelf stage extension")
 	_validate_stage_target(request.back, stage_limit, "back shelf stage extension")
@@ -2851,7 +2860,7 @@ async def move_stage(request: StageMoveRequest):
 	tool = worker._robot._tool
 
 	if tool._ms is None:
-		raise api_error(status.HTTP_503_SERVICE_UNAVAILABLE, "motor_not_configured", "The stage motor is not configured on this machine.")
+		raise api_error(status.HTTP_503_SERVICE_UNAVAILABLE, "motor_not_configured", "")
 
 	stage_limit = tool._ms._params.lim
 
@@ -2864,7 +2873,7 @@ async def move_stage(request: StageMoveRequest):
 			await tool._ms.move_to_position(target)
 			await tool._ms.stop()
 	except (MotorError, HardwareMotorError) as e:
-		await _raise_motor_error(worker, "The stage could not move.", e)
+		await _raise_motor_error(worker, "stage_move_failed", e)
 
 	return {"position": target, "warnings": warnings if warnings else None}
 
@@ -2900,4 +2909,4 @@ async def abort_calibration():
 		await worker.get_status_snapshot(force_refresh=True)
 		return {"success": True}
 	except (MotorError, HardwareMotorError) as e:
-		await _raise_motor_error(worker, "The calibration could not be aborted.", e)
+		await _raise_motor_error(worker, "calibration_abort_failed", e)

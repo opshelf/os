@@ -60,6 +60,7 @@ class PrinterStatusResponse(BaseModel):
     healthy: bool
     simulated: bool = False
     error: str | None = None
+    error_code: str | None = None
     paper_out: bool = False
     paper_near_end: bool = False
     cover_open: bool = False
@@ -247,14 +248,16 @@ async def get_printer_status() -> PrinterStatusResponse:
             connected=False,
             healthy=False,
             error=PRINTER_UNREADABLE_MESSAGE,
+            error_code="printer_status_unreadable",
         )
 
-    failure_reason = current_status.failure_reason()
+    failure_code = current_status.failure_code()
     return PrinterStatusResponse(
         enabled=settings.printer.enabled,
         connected=True,
-        healthy=failure_reason is None,
-        error=failure_reason,
+        healthy=failure_code is None,
+        error=current_status.failure_reason(),
+        error_code=failure_code,
         paper_out=current_status.paper_out,
         paper_near_end=current_status.paper_near_end,
         cover_open=current_status.cover_open,

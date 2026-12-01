@@ -93,12 +93,19 @@ class Servo:
         self.holding: Optional[bool] = None
         self._on_init_progress: Optional[Callable[[str, str, Optional[str]], None]] = None
 
-    def _emit_init(self, phase: str, detail: str = "", reason: Optional[str] = None) -> None:
+    def _emit_init(
+        self,
+        phase: str,
+        detail: str = "",
+        reason: Optional[str] = None,
+        code: Optional[str] = None,
+        params: Optional[dict[str, object]] = None,
+    ) -> None:
         reporter = getattr(self, "_on_init_progress", None)
         if reporter is None:
             return
         try:
-            reporter(phase, detail, reason)
+            reporter(phase, detail, reason, code, params)
         except Exception:
             pass
 
@@ -143,7 +150,7 @@ class Servo:
             self._configured = True
             self._emit_init("ready")
         except Exception as e:
-            self._emit_init("failed", detail="configure", reason="The servo could not be configured. Check its cable.")
+            self._emit_init("failed", detail="configure", code="servo_config_failed")
             raise MotorError(f"Failed to configure servo: {str(e)}") from e
 
     @property

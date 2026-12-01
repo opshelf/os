@@ -18,17 +18,16 @@ def validate_mass(values: dict[str, Any], tare: float | None = None) -> None:
                 valid = False
             if not valid:
                 raise ValidationError(
-                    f"Enter a {_MASS_LABELS[key]} of zero or more."
-                    if key == "net_weight"
-                    else f"Enter a {_MASS_LABELS[key]} greater than zero."
+                    "weight_zero_invalid" if key == "net_weight" else "dimension_field_invalid",
+                    {"field": _MASS_LABELS[key]},
                 )
     if "net_weight" in values:
         if "weight" in values:
-            raise ValidationError("Enter either the gross weight or the net weight, not both.")
+            raise ValidationError("weight_conflict")
         if values["net_weight"] is not None and values.get("tare_weight", tare) is None:
-            raise ValidationError("Enter the container weight together with the net weight.")
+            raise ValidationError("container_weight_required")
         if values["net_weight"] is not None and not math.isfinite(float(values["net_weight"]) + float(values.get("tare_weight", tare) or 0)):
-            raise ValidationError("Total gross mass must be finite")
+            raise ValidationError("gross_mass_invalid")
 
 def apply_mass(item: Item, values: dict[str, Any], *, enrollment: bool = False) -> None:
     validate_mass(values, item.tare_weight)

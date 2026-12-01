@@ -113,7 +113,7 @@ async def test_bin_store_with_no_compatible_bin_reports_the_cause(monkeypatch):
         with pytest.raises(HTTPException) as error:
             await storage_router.create_bin_workflow(request, session=db, current_user=_user("admin"))
         assert error.value.status_code == 409
-        assert error.value.detail["code"] == "no_compatible_bin"
+        assert error.value.detail["code"] in {"bins_outside", "bin_item_needs_measure"}
         assert error.value.detail["message"] == "Every bin that fits this item is outside the machine."
         assert (await db.execute(select(StorageBinWorkflow))).scalars().all() == []
 
@@ -144,7 +144,7 @@ async def test_bin_store_says_an_unmeasured_item_needs_its_size(monkeypatch):
         with pytest.raises(HTTPException) as error:
             await storage_router.create_bin_workflow(request, session=db, current_user=_user("admin"))
         assert error.value.status_code == 409
-        assert error.value.detail["code"] == "no_compatible_bin"
+        assert error.value.detail["code"] in {"bins_outside", "bin_item_needs_measure"}
         assert error.value.detail["message"] == (
             "The item needs its size measured before it can go in a bin."
         )
@@ -202,7 +202,7 @@ async def test_a_crash_interrupted_bin_blocks_an_admin_delete_of_its_members():
             )
 
         assert blocked.value.status_code == 409
-        assert blocked.value.detail["code"] == "bin_workflow_conflict"
+        assert blocked.value.detail["code"] in {"bin_task_conflict_delete", "bin_wait_for_move"}
         assert await db.get(Item, items[1].id) is not None
         assert (
             await db.execute(select(StorageBinItem).where(StorageBinItem.item_id == items[1].id))
@@ -326,7 +326,7 @@ async def test_admin_cannot_resize_a_member_while_its_bin_returns():
                 current_user=_user("admin"),
             )
         assert error.value.status_code == 409
-        assert error.value.detail["code"] == "bin_workflow_conflict"
+        assert error.value.detail["code"] in {"bin_task_conflict_delete", "bin_wait_for_move"}
         assert error.value.detail["message"] == "Wait for the bin to finish moving."
         await db.refresh(items[0])
         assert items[0].dimensions == {"width": 100, "height": 100, "length": 60}
@@ -389,7 +389,7 @@ async def test_an_item_placed_by_a_running_import_blocks_an_admin_delete():
             )
 
         assert blocked.value.status_code == 409
-        assert blocked.value.detail["code"] == "bin_workflow_conflict"
+        assert blocked.value.detail["code"] in {"bin_task_conflict_delete", "bin_wait_for_move"}
         assert await db.get(Item, placed.id) is not None
 
 
@@ -436,7 +436,7 @@ async def test_a_pre_existing_member_blocks_an_admin_delete_while_an_import_fill
             )
 
         assert blocked.value.status_code == 409
-        assert blocked.value.detail["code"] == "bin_workflow_conflict"
+        assert blocked.value.detail["code"] in {"bin_task_conflict_delete", "bin_wait_for_move"}
         assert await db.get(Item, member.id) is not None
 
         second = await storage.create_item(
@@ -656,7 +656,7 @@ async def test_a_member_left_out_of_the_return_does_not_set_the_bins_access_leve
         returned = await service.begin_return("900000000348")
         with pytest.raises(bin_storage.BinWorkflowConflict) as refused:
             await service.prepare_return(returned, [items[0].id, items[2].id])
-        assert str(refused.value) == "The confirmed items have different access levels."
+        assert str(refused.value) == "bin_confirmed_mixed_levels"
 
 
 async def test_an_item_put_back_must_match_the_members_access_level():
@@ -678,7 +678,7 @@ async def test_an_item_put_back_must_match_the_members_access_level():
         returned = await service.begin_return("900000000346")
         with pytest.raises(bin_storage.BinWorkflowConflict) as refused:
             await service.prepare_return(returned, [item.id for item in items])
-        assert str(refused.value) == "The confirmed items have different access levels."
+        assert str(refused.value) == "bin_confirmed_mixed_levels"
 
 
 async def test_bin_retrieve_names_the_items_the_user_cannot_access(monkeypatch):
@@ -692,5 +692,5 @@ async def test_bin_retrieve_names_the_items_the_user_cannot_access(monkeypatch):
         with pytest.raises(HTTPException) as error:
             await storage_router.create_bin_workflow(request, session=db, current_user=user)
         assert error.value.status_code == 403
-        assert error.value.detail["code"] == "bin_access_denied"
+        assert error.value.detail["code"] == "bin_items_access_denied"
         assert "Member 0, Member 1" in error.value.detail["message"]

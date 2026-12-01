@@ -81,6 +81,7 @@ class ScaleStatus(BaseModel):
     decimal_position: Optional[int] = None
     updated_at: Optional[str] = None
     error: Optional[str] = None
+    error_code: Optional[str] = None
 
 
 class RobotStatus(BaseModel):

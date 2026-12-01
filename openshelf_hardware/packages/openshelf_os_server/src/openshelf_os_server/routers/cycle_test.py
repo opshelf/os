@@ -55,7 +55,7 @@ async def start_cycle_test(
 	try:
 		return await get_cycle_test_manager().start(request.app, current_user, config)
 	except CycleTestStartError as exc:
-		raise api_error(status.HTTP_409_CONFLICT, exc.code, exc.message) from exc
+		raise api_error(status.HTTP_409_CONFLICT, exc.code, "", exc.params) from exc
 
 
 @router.get(

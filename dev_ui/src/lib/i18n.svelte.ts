@@ -48,7 +48,11 @@ export function t(text: string, params?: Params): string {
 	return translate(text, lang, params);
 }
 
-/** A robot API error sentence: the Chinese line for the exact backend sentence, else the message. */
-export function errorText(code: string | undefined, fallback: string): string {
-	return translateError(code, fallback, lang);
+/** A robot API error: the Chinese line for the code, else the backend's English sentence. */
+export function errorText(
+	code: string | undefined,
+	fallback: string,
+	params?: Params
+): string {
+	return translateError(code, fallback, lang, params);
 }

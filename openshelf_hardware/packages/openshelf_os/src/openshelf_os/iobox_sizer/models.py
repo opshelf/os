@@ -12,6 +12,7 @@ class IOBoxSizerToFReading(BaseModel):
     depth_mm: float | None = None
     depth_delta_mm: float | None = None
     error: str | None = None
+    error_code: str | None = None
 
 
 class IOBoxSizerDimensions(BaseModel):

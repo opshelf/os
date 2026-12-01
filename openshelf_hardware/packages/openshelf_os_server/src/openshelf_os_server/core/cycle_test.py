@@ -180,10 +180,12 @@ class CycleTestSnapshot(BaseModel):
 
 
 class CycleTestStartError(Exception):
-	def __init__(self, code: str, message: str):
-		super().__init__(message)
+	"""A refused start. The code names the served sentence; params carry its values."""
+
+	def __init__(self, code: str, params: Optional[dict[str, Any]] = None):
+		super().__init__(code)
 		self.code = code
-		self.message = message
+		self.params: dict[str, Any] = dict(params or {})
 
 
 def _now() -> str:
@@ -994,13 +996,10 @@ class CycleTestManager:
 	async def start(self, app: Any, user: Any, config: CycleTestConfig) -> CycleTestSnapshot:
 		async with self._lock:
 			if self.is_active():
-				raise CycleTestStartError("cycle_test_running", "")
+				raise CycleTestStartError("cycle_test_running")
 			# Quick tests only pick and place trays; the other modes create and delete items.
 			if config.mode != "quick" and get_operating_mode() not in ALLOWED_MODES:
-				raise CycleTestStartError(
-					"cycle_test_mode",
-					"",
-				)
+				raise CycleTestStartError("cycle_test_mode")
 			self._abort = False
 			self._log.clear()
 			now = _now()

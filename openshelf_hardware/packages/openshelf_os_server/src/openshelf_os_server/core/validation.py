@@ -6,8 +6,13 @@ from openshelf_os.config.settings import BARCODE_MAX_LENGTH
 
 
 class ValidationError(Exception):
-    """Custom validation error."""
-    pass
+    """A client input problem. The code names the sentence and the params carry the
+    values, so a client renders its own copy instead of matching English text."""
+
+    def __init__(self, code: str = "validation_failed", params: Optional[Dict[str, Any]] = None):
+        super().__init__(code)
+        self.code = code
+        self.params: Dict[str, Any] = dict(params or {})
 
 
 class CellOccupiedError(ValidationError):
@@ -32,21 +37,21 @@ class ItemValidator:
         required_keys = ["width", "height", "length"]
         for key in required_keys:
             if key not in dimensions:
-                raise ValidationError(f"Enter the item {key}.")
+                raise ValidationError("item_dimension_required", {"field": key})
             if _is_positive_number(dimensions[key]) is False:
-                raise ValidationError(f"Enter a {key} greater than zero.")
+                raise ValidationError("dimension_field_invalid", {"field": key})
 
     @staticmethod
     def validate_weight(weight: Optional[float]) -> None:
         """Validate item weight."""
         if weight is not None and _is_positive_number(weight) is False:
-            raise ValidationError("Weight must be a positive number")
+            raise ValidationError("weight_invalid")
 
     @staticmethod
     def validate_name(name: str) -> None:
         """Validate item name."""
         if len(name.strip()) == 0:
-            raise ValidationError("Name cannot be empty")
+            raise ValidationError("name_required")
 
 
 class LocationValidator:
@@ -56,13 +61,13 @@ class LocationValidator:
     def validate_shelf_idx(shelf_idx: int) -> None:
         """Validate shelf index."""
         if shelf_idx < 0:
-            raise ValidationError("Shelf index cannot be negative")
+            raise ValidationError("negative_value_invalid", {"field": "shelf index"})
 
     @staticmethod
     def validate_cell_idx(cell_idx: int) -> None:
         """Validate cell index."""
         if cell_idx < 0:
-            raise ValidationError("Cell index cannot be negative")
+            raise ValidationError("negative_value_invalid", {"field": "cell index"})
 
     @staticmethod
     def validate_location(shelf_idx: int, cell_idx: int) -> None:
@@ -84,11 +89,11 @@ class StorageValidator:
         ItemValidator.validate_weight(weight)
 
         if not isinstance(barcode, str):
-            raise ValidationError("Barcode must be a string")
+            raise ValidationError("barcode_required")
         if len(barcode.strip()) == 0:
-            raise ValidationError("Barcode cannot be empty")
+            raise ValidationError("barcode_required")
         if len(barcode) > BARCODE_MAX_LENGTH:
-            raise ValidationError(f"Barcode cannot exceed {BARCODE_MAX_LENGTH} characters")
+            raise ValidationError("barcode_too_long", {"max": BARCODE_MAX_LENGTH})
 
     @staticmethod
     def validate_item_update(name: Optional[str] = None, dimensions: Optional[Dict[str, float]] = None,

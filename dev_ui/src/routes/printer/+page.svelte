@@ -10,7 +10,7 @@
 		type PrinterStatus
 	} from '$lib';
 	import { generateRandomBarcode } from '$lib/barcode';
-	import { t } from '$lib/i18n.svelte';
+	import { errorText, t } from '$lib/i18n.svelte';
 	import ErrorMessage from '$lib/components/ErrorMessage.svelte';
 	import StatusMessage from '$lib/components/StatusMessage.svelte';
 
@@ -220,7 +220,7 @@
 					</tr>
 					<tr>
 						<td>{t('error')}</td>
-						<td class:status-error={status.error !== null}>{status.error ? t(status.error) : '-'}</td>
+						<td class:status-error={status.error !== null}>{status.error ? errorText(status.error_code ?? undefined, status.error) : '-'}</td>
 					</tr>
 				{/if}
 			</tbody>

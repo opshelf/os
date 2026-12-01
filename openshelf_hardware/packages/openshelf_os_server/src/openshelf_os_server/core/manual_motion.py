@@ -36,9 +36,15 @@ def _log_lock_refusal(operation: str) -> None:
 	)
 
 
-def _conflict_detail(message: str, *, reason: str | None = None) -> dict[str, Any]:
+def _conflict_detail(
+	code: str,
+	*,
+	reason: str | None = None,
+	params: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+	"""The refusal's own code names the served sentence; ``reason`` stays a machine tag."""
 	extra = {} if reason is None else {"reason": reason}
-	return error_detail(message, "movement_in_progress", **extra)
+	return error_detail("", code, params, **extra)
 
 
 def get_manual_motion_operation() -> str | None:
@@ -87,10 +93,7 @@ def _raise_motion_interlock_conflict(worker_state: dict[str, Any]) -> NoReturn:
 		raise api_error(status.HTTP_409_CONFLICT, "home_required", "")
 	raise HTTPException(
 		status_code=status.HTTP_409_CONFLICT,
-		detail=_conflict_detail(
-			"Robot is paused by a safety interruption",
-			reason="safety_interruption",
-		),
+		detail=_conflict_detail("safety_interruption", reason="safety_interruption"),
 	)
 
 
@@ -125,10 +128,7 @@ def ensure_robot_available_for_manual_motion(
 	):
 		raise HTTPException(
 			status_code=status.HTTP_409_CONFLICT,
-			detail=_conflict_detail(
-				"Robot is paused by a safety interruption",
-				reason="safety_interruption",
-			),
+			detail=_conflict_detail("safety_interruption", reason="safety_interruption"),
 		)
 
 	if (
@@ -151,29 +151,20 @@ def ensure_robot_available_for_manual_motion(
 	if current_command is not None:
 		raise HTTPException(
 			status_code=status.HTTP_409_CONFLICT,
-			detail=_conflict_detail(
-				"The robot is busy with another task.",
-				reason="robot_command_in_progress",
-			),
+			detail=_conflict_detail("robot_busy", reason="robot_command_in_progress"),
 		)
 
 	if has_pending_commands is True:
 		raise HTTPException(
 			status_code=status.HTTP_409_CONFLICT,
-			detail=_conflict_detail(
-				"The robot has other tasks waiting.",
-				reason="robot_command_queued",
-			),
+			detail=_conflict_detail("robot_queue_busy", reason="robot_command_queued"),
 		)
 
 
 	if is_demo_cycling is True:
 		raise HTTPException(
 			status_code=status.HTTP_409_CONFLICT,
-			detail=_conflict_detail(
-				"The robot is running the demo cycle.",
-				reason="demo_cycle_in_progress",
-			),
+			detail=_conflict_detail("demo_running", reason="demo_cycle_in_progress"),
 		)
 
 
@@ -236,10 +227,7 @@ async def manual_motion_guard(
 		_log_lock_refusal(operation)
 		raise HTTPException(
 			status_code=status.HTTP_409_CONFLICT,
-			detail=_conflict_detail(
-				"",
-				reason=_current_operation,
-			),
+			detail=_conflict_detail("movement_in_progress", reason=_current_operation),
 		)
 
 	await _motion_lock.acquire()
@@ -322,10 +310,7 @@ async def robot_command_enqueue_guard() -> AsyncIterator[None]:
 		_log_lock_refusal("robot_command_enqueue")
 		raise HTTPException(
 			status_code=status.HTTP_409_CONFLICT,
-			detail=_conflict_detail(
-				"",
-				reason=_current_operation,
-			),
+			detail=_conflict_detail("movement_in_progress", reason=_current_operation),
 		)
 
 	await _motion_lock.acquire()

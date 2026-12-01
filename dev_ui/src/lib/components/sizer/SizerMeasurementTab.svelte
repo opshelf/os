@@ -4,7 +4,7 @@
 	import { measureSizer, type SizerMeasurement } from '$lib/api';
 	import ErrorMessage from '$lib/components/ErrorMessage.svelte';
 	import StatusMessage from '$lib/components/StatusMessage.svelte';
-	import { t } from '$lib/i18n.svelte';
+	import { errorText, t } from '$lib/i18n.svelte';
 
 	let measurement: SizerMeasurement | null = $state(null);
 	let measurementError = $state('');
@@ -131,7 +131,7 @@
 						<td>{reading.sensor_channel}</td>
 						<td>{formatOptionalNumber(reading.depth_mm)} mm</td>
 						<td>{formatOptionalNumber(reading.depth_delta_mm)} mm</td>
-						<td>{reading.error ? t(reading.error) : '-'}</td>
+						<td>{reading.error ? errorText(reading.error_code ?? undefined, reading.error) : '-'}</td>
 					</tr>
 				{:else}
 					<tr>

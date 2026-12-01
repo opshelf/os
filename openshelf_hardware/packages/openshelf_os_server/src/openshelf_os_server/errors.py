@@ -15,8 +15,8 @@ from __future__ import annotations
 import asyncio
 import logging
 from http import HTTPStatus
+from typing import Any, Mapping, cast
 import re
-from typing import Any, cast
 
 import sentry_sdk
 from fastapi import FastAPI, HTTPException, Request, status
@@ -175,6 +175,7 @@ CODE_MESSAGES: dict[str, str] = {
 	"demo_running": "The robot is running the demo cycle.",
 	"dev_user_missing": "The developer user is missing on this machine.",
 	"development_mode_only": "That is available only in development mode.",
+	"dimension_field_invalid": "Enter a {field} greater than zero.",
 	"dimension_invalid": "Enter a size greater than zero.",
 	"door_control_failed": "The machine's door did not move. Check that nothing blocks it before moving it again.",
 	"door_positions_invalid": "Those IO door positions are not valid.",
@@ -185,10 +186,14 @@ CODE_MESSAGES: dict[str, str] = {
 	"forbidden": "You do not have permission to do that.",
 	"frame_encode_failed": "The IO box camera image could not be read. Try again.",
 	"grip_detection_disabled": "Gripper object detection is turned off on this machine, so the gripper cannot measure its open position.",
+	"grip_probe_failed": "The grip probe failed after {count} points.",
+	"gripper_open_position_failed": "The gripper open position measurement failed.",
+	"gripper_release_before_home_failed": "The gripper did not release before homing.",
 	"grid_load_failed": "The shelf layout could not be read. Try again.",
 	"grid_update_failed": "The shelf layout could not be saved. Try again.",
 	"hardware_io": "A part of the machine did not respond. Check the machine and try again.",
 	"home_required": "The robot needs to be reset before this can continue.",
+	"home_required_calibration": "Home required before calibration movement.",
 	"internal_error": "The machine could not complete the action. Check the machine status before trying again.",
 	"invalid_location": "That cell is not valid.",
 	"io_box_occupied": IO_BOX_OCCUPIED_ERROR,
@@ -241,6 +246,7 @@ CODE_MESSAGES: dict[str, str] = {
 	"role_in_use": "This role still has operators assigned to it. Reassign them first.",
 	"role_name_in_use": "That role name is already in use.",
 	"role_not_found": "That role no longer exists.",
+	"safety_interruption": "The robot is paused by a safety interruption.",
 	"safety_interruption_active": "The robot is still stopped. Clear the reason and try again.",
 	"scale_calibration_failed": "The scale could not be calibrated. Check that it is steady and holds only the reference weight, then calibrate again.",
 	"scale_config_failed": "The scale is not available on this machine.",
@@ -259,6 +265,42 @@ CODE_MESSAGES: dict[str, str] = {
 	"tray_fetch_failed": "The bin could not be fetched. Check the robot status before fetching it again.",
 	TRAY_ON_TOOL_CODE: TRAY_ON_TOOL_ERROR,
 	"tray_return_failed": "The bin could not be returned. Check the robot status before returning it again.",
+	"access_level_mismatch": "This item's access level does not match this bin.",
+	"barcode_from_file": "This item's barcode comes from the import file.",
+	"barcode_generation_failed": "A barcode could not be generated. Try again.",
+	"barcode_in_import": "Another item in this import already has this barcode.",
+	"barcode_in_use": "This barcode already belongs to an item on this machine.",
+	"barcode_is_badge": "This barcode is a sign-in badge.",
+	"barcode_is_bin": "This barcode belongs to a bin.",
+	"barcodes_exist": "Some barcodes in the file already exist on this machine.",
+	"bin_not_arrived": "Wait for the bin to arrive.",
+	"bin_not_batch": "This bin is not part of an import.",
+	"import_active": "Another import is still running. Finish it before starting this one.",
+	"import_gone": "That import is no longer on this machine.",
+	"import_not_active": "This import is no longer running.",
+	"import_order": "Load the items in the order the file lists them.",
+	"import_rows_empty": "Choose at least one item to import.",
+	"import_stopped": "This import was stopped.",
+	"import_unit_gone": "That item is no longer in this import.",
+	"invalid_barcode": "Barcode must be printable ASCII up to 255 characters.",
+	"invalid_height": "Enter a height greater than zero.",
+	"invalid_rows": "Some rows in the file cannot be imported.",
+	"no_cell_fits": "No free storage cell fits this item. Choose another size or skip it.",
+	"no_tray": "No bin is waiting to be returned.",
+	"no_tray_free": "No multi-item bin with a free compartment fits this item. Skip it to continue.",
+	"not_current": "That item does not belong in the bin.",
+	"small_unit": "This item goes in a multi-item bin.",
+	"too_many_units": "An import can load at most {max} units; this one has {count}.",
+	"tray_active": "A bin is already out. Return it first.",
+	"tray_full": "This bin is full. Return it to continue.",
+	"tray_on_its_way_back": "Bin {bin} is on its way back. Fetch a bin again once it is home.",
+	"tray_outside": "Return the current bin first.",
+	"tray_outside_return": "Bin {bin} is outside the machine. Put it in the IO box and scan it to return it, then fetch a bin again.",
+	"unit_not_measured": "Measure this item first.",
+	"unit_not_pending": "That item was already handled.",
+	"unit_not_skippable": "That item can no longer be skipped.",
+	"unit_storing": "This item is already being stored.",
+	"unit_wrong_tray": "This item does not fit this bin. Return the bin to get one that fits.",
 	"unauthorized": "Your sign-in expired. Sign in again.",
 	"unknown_item": "That item could not be found.",
 	"user_not_found": "That operator account no longer exists.",
@@ -268,11 +310,199 @@ CODE_MESSAGES: dict[str, str] = {
 	"wifi_list_failed": "The network list could not be read. Try again.",
 	"wifi_network_required": "Choose a network to connect to.",
 	"wifi_unavailable": "Network settings are not available on this machine.",
+	# Sentences outside the HTTP body: init progress, printer, scale, sizer and Wi-Fi
+	# results. Each carries its code next to the sentence in the payload, so a client
+	# renders its own copy instead of matching English text.
+	"account_inactive": "That operator account is not active.",
+	"admin_required": "Only an administrator can do that.",
+	"axis_jog_failed": "The axis could not jog.",
+	"calibration_abort_failed": "The calibration could not be aborted.",
+	"cell_test_failed": "The cell test failed.",
+	"barcode_bin_taken": "That barcode is already used by another bin.",
+	"barcode_item_taken": "That barcode belongs to an item.",
+	"barcode_too_long": "That barcode is longer than {max} characters.",
+	"bin_access_level_mismatch": "The item's access level differs from the other items in this bin.",
+	"bin_cell_occupied": "The bin's cell has an item stored in it.",
+	"bin_compartment_duplicate": "Two items in this bin are assigned to the same compartment.",
+	"bin_compartment_required": "An item in this bin has no compartment.",
+	"bin_confirmed_in_own_cell": "One of the confirmed items is stored in its own cell.",
+	"bin_confirmed_mixed_levels": "The confirmed items have different access levels.",
+	"bin_confirmed_no_fit": "One of the confirmed items does not fit this bin.",
+	"bin_confirmed_no_volume": "The confirmed items need more space than this bin has.",
+	"bin_confirmed_other_bin": "One of the confirmed items belongs to another bin.",
+	"bin_compartment_changed": "The item's compartment changed since this task started.",
+	"bin_confirmed_item_deleted": "One of the confirmed items was deleted.",
+	"bin_confirmed_unknown_item": "The confirmed items include one that was never in this bin.",
+	"bin_full": "This bin is full.",
+	"bin_item_in_own_cell": "The item is stored in its own cell.",
+	"bin_item_needs_measure": "The item needs its size measured before it can go in a bin.",
+	"bin_item_no_longer_fits": "The item no longer fits this bin.",
+	"bin_item_too_large": "The item's footprint is larger than every bin compartment.",
+	"bin_item_too_tall": "The item is taller than every bin compartment.",
+	"bin_not_enough_space": "This bin does not have enough space.",
+	"bins_access_mismatch": "The bins with room hold items with a different access level.",
+	"bins_full": "Every bin that fits this item is full.",
+	"bins_outside": "Every bin that fits this item is outside the machine.",
+	"no_bin_configured": "No bin is set up on this machine.",
+	"weight_zero_invalid": "Enter a {field} of zero or more.",
+	"barcode_scanner_connect_failed": "The barcode scanner did not connect.",
+	"barcode_scanner_hid_mode": "The barcode scanner is in USB HID keyboard mode. Switch it to USB COM (serial) mode.",
+	"barcode_scanner_not_detected": "The barcode scanner is not detected. Check its cable.",
+	"bin_already_in_machine": "This bin is already in the machine.",
+	"bin_contents_confirmed": "The bin's contents were already confirmed.",
+	"bin_gone": "This bin no longer exists.",
+	"bin_import_in_progress": "This bin is in use by an import. Finish it on the import screen.",
+	"bin_items_access_denied": "This bin also holds items you cannot access: {items}. Ask a supervisor to retrieve it.",
+	"bin_layout_change_not_empty": "Empty the bin and return it before changing its compartment layout.",
+	"bin_on_its_way_out": "This bin is still on its way out.",
+	"bin_or_item_gone": "This bin or item no longer exists.",
+	"bin_outside_machine": "This bin is outside the machine.",
+	"bin_place_for_return": "Place the bin in the IO box before returning it.",
+	"bin_removal_not_empty": "Empty the bin and return it before removing it.",
+	"bin_reset_required": "The robot needs to be reset before the bin can move.",
+	"bin_return_scan_required": "Scan the bin's barcode to return it.",
+	"bin_return_scan_required_again": "Scan the bin's barcode to start the return again.",
+	"bin_task_conflict_delete": "Finish the bin task for this item before deleting it.",
+	"bin_task_in_progress": "This item already has a bin task in progress.",
+	"bin_wait_for_move": "Wait for the bin to finish moving.",
+	"both_sides_selection_invalid": "Both-sides mode cannot be limited to a side, shelf or cell.",
+	"bus_connect_failed": "The {name} bus did not connect. Check its cable and power.",
+	"cabinet_start_failed": "The cabinet did not start. Check its connection.",
+	"calibration_cell_unavailable": "That cell is disabled or under maintenance and cannot be used for calibration tests.",
+	"camera_frame_timeout": "The camera sent no picture within {seconds} seconds.",
+	"camera_not_set_up": "The camera is not set up.",
+	"camera_start_failed": "The camera did not start. Check its cable.",
+	"cell_bin_home": "That cell is a bin home and cannot be used for this calibration test.",
+	"cell_reserved": "That cell is reserved. Choose another one.",
+	"cell_item_occupied": "That cell already holds another item.",
+	"cell_occupied_choose_another": "That cell is occupied. Choose another one.",
+	"cell_status_choice_invalid": "Choose a cell status: available, occupied, maintenance or disabled.",
+	"command_invalid_for_robot": "That command is not valid for the robot right now. Check the cell and try again.",
+	"command_worker_start_failed": "The robot command worker did not start.",
+	"container_weight_required": "Enter the container weight together with the net weight.",
+	"container_weights_barcode_required": "Enter the item barcode before entering container weights.",
+	"dimension_and_weight_invalid": "Enter a size and weight greater than zero.",
+	"fridge_door_move_failed": "The fridge door could not move.",
+	"fridge_position_out_of_range": "The fridge position must be within {lower}-{upper} mm.",
+	"fridge_positions_invalid": "Fridge positions must satisfy {lower} <= left < center < right <= {upper}.",
+	"fridge_home_failed": "The fridge door did not home. Check that its path is clear.",
+	"fridge_home_tool_not_retracted": "The fridge door did not home because the tool is not retracted.",
+	"fridge_motor_start_failed": "The fridge door motor did not start. Check its connection.",
+	"fridge_runtime_unavailable": "The fridge door is not available in the active runtime.",
+	"gross_mass_invalid": "That gross mass is not valid.",
+	"homing_failed": "Homing failed. Check the motor before homing it again.",
+	"homing_obstructed": "Homing failed. Check for an obstruction, then home it again.",
+	"x_stage_home_required": "The x axis and stage have to home first.",
+	"startup_failed": "The robot did not start. Check the robot status.",
+	"homing_safety_stopped": "Homing was stopped by a safety guard. Clear it, then home it again.",
+	"homing_stopped": "Homing was stopped before it finished. Home it again.",
+	"homing_timeout": "Homing timed out. Check for an obstruction, then home it again.",
+	"io_door_positions_invalid": "The IO door close position must be less than the open position.",
+	"iobox_axis_jog_failed": "The IO box axis could not jog.",
+	"iobox_multi_item_test_failed": "The IO box multi-item test failed.",
+	"iobox_test_failed": "The IO box test failed.",
+	"iobox_measure_failed": "The IO box measurement failed. Try again.",
+	"iobox_tof_unavailable": "The IO box distance sensor did not respond. Check the sensor connection.",
+	"iobox_tof_no_reading": "The distance sensor returned no reading.",
+	"item_dimension_required": "Enter the item {field}.",
+	"item_in_bin": "This item is already in a bin.",
+	"item_in_other_bin": "This item is already in another bin.",
+	"label_not_target_item": "The scanned label is not the item to take.",
+	"laser_calibration_scope_conflict": "Laser auto calibration is already running with a different scope.",
+	"laser_start_failed": "The laser did not start. Check that it is connected.",
+	"light_curtain_start_failed": "The light curtain did not start. Check its connection.",
+	"motor_bus_connect_failed": "The motor bus did not connect. Check its cable and power.",
+	"motor_bus_offline": "The motor bus is not connected.",
+	"motor_config_failed": "The motor could not be configured. Check its drive and cable.",
+	"motor_settings_restore_failed": "The motor settings were not restored after homing. Check the drive.",
+	"name_required": "Enter the item name.",
+	"negative_value_invalid": "The {field} cannot be negative.",
+	"pre_home_approach_y_only": "Skipping the pre-home approach is only supported for the Y axis.",
+	"printer_cover_open": "The printer cover is open.",
+	"printer_cutter_stuck": "The printer cutter is stuck. Clear it, then print again.",
+	"printer_error": "The printer has an error. Restart the printer.",
+	"printer_feed_button_held": "The printer feed button is held.",
+	"printer_offline": "The printer is offline.",
+	"printer_paper_out": "The printer is out of paper.",
+	"printer_recovering": "The printer is recovering from an error. Wait a moment.",
+	"printer_status_unreadable": "The printer status could not be read. Check that the printer is connected and on.",
+	"printer_unrecoverable_error": "The printer has an error it cannot recover from. Restart the printer.",
+	"printer_waiting_online": "The printer is waiting to come back online.",
+	"robot_move_to_cell_failed": "The robot could not move to the cell.",
+	"robot_move_to_iobox_failed": "The robot could not move to the IO box position.",
+	"robot_manual_move_busy": "The robot is busy with a manual move.",
+	"robot_not_running": "The robot is not running.",
+	"robot_queue_busy": "The robot has other tasks waiting.",
+	"rotation_tool_not_clear": "The tool is not clear to move. Retract the tool and home the rotation, then try again.",
+	"rotation_x_window": "The x axis is not homed, so it is not moved for the turn. Move the x axis to between {min} and {max} mm, then turn the tool.",
+	"scale_bus_disconnected": "The scale bus is not connected.",
+	"scale_unreadable": "Could not read the scale. Check its cable.",
+	"scale_weight_command_failed": "The scale did not take the weight calibration command. Check its cable, then calibrate again.",
+	"scale_weight_timeout": "The scale weight calibration did not finish in time. Check that only the reference weight is on the scale, then calibrate again.",
+	"scale_zero_command_failed": "The scale did not take the zero calibration command. Check its cable, then calibrate again.",
+	"scale_zero_timeout": "The scale zero calibration did not finish in time. Check that the scale is empty and steady, then calibrate again.",
+	"servo_config_failed": "The servo could not be configured. Check its cable.",
+	"shelf_required_with_cell": "Choose a shelf when you choose a cell.",
+	"side_required_with_selection": "Choose a side when you choose a shelf or cell.",
+	"stage_nudge_distance_missing": "The stage nudge distance is not set in the robot settings.",
+	"stage_travel_limit_missing": "The stage motor has no travel limit configured.",
+	"stage_move_failed": "The stage could not move.",
+	"tool_home_failed": "The tool could not be homed.",
+	"tool_motors_home_failed": "The tool motors could not be homed.",
+	"tool_recover_failed": "The tool could not recover.",
+	"tool_recover_required": "Recover the tool before calibration movement.",
+	"tool_retract_failed": "The tool could not retract.",
+	"tool_retract_rotation_blocked": "The tool could not retract far enough to rotate.",
+	"tool_rotate_failed": "The tool could not rotate.",
+	"tool_motors_not_configured": "The tool motors are not configured on this machine.",
+	"trial_current_invalid": "A trial current cannot exceed the configured Y current.",
+	"trial_descent_limits_invalid": "The trial must descend between the Y travel limits.",
+	"trial_pause_invalid": "The pause must fall between the end and the start of the descent.",
+	"trial_speed_invalid": "A trial speed cannot exceed the configured Y speed.",
+	"value_out_of_range": "The {field} must be between 0 and {limit} mm, not {value} mm.",
+	"weight_conflict": "Enter either the gross weight or the net weight, not both.",
+	"weight_invalid": "Enter a weight greater than zero.",
+	"wifi_connected": "Connected to {ssid}.",
+	"z_offset_deviation": "These Z offsets are more than {limit} mm from the cell's {reference} mm: {offsets}.",
+	"z_place_extension_missing": "The Z place extension is not set in the robot settings.",
 	# Robot fault codes, shared with the worker's failure events.
 	**FAULT_MESSAGES,
 }
 
 GENERIC_ERROR_MESSAGE = CODE_MESSAGES["error"]
+
+_PARAM_PLACEHOLDER = re.compile(r"\{(\w+)\}")
+
+
+def render_sentence(code: str, params: Mapping[str, Any] | None = None) -> str:
+	"""The code's canonical sentence with its structured params filled in.
+
+	This is the one place a client-facing English sentence is composed. A code whose
+	sentence has placeholders is only ever raised with the full param set (enforced by
+	tests/test_error_handling.py), so an unfilled placeholder means a bug, not a state
+	a client should see.
+
+	``params["action_code"]`` composes a second sentence in front: a motion failure names
+	what the operator was doing ("The tool could not retract.") and then the classified
+	cause ("A motor stalled..."). Both codes reach the client, so a localizing client
+	renders both sentences in its own language.
+	"""
+	template = CODE_MESSAGES.get(code, GENERIC_ERROR_MESSAGE)
+	filled = _fill_params(template, params)
+	action = (params or {}).get("action_code")
+	if isinstance(action, str) and action != "":
+		prefix = _fill_params(CODE_MESSAGES.get(action, GENERIC_ERROR_MESSAGE), params)
+		return f"{prefix} {filled}"
+	return filled
+
+
+def _fill_params(template: str, params: Mapping[str, Any] | None) -> str:
+	if not params:
+		return template
+	return _PARAM_PLACEHOLDER.sub(
+		lambda match: str(params[match.group(1)]) if match.group(1) in params else match.group(0),
+		template,
+	)
 
 # Text that is never worth showing: a traceback, a formatted statement, or a
 # stack frame. The server log and Sentry keep the real detail.
@@ -417,25 +647,55 @@ def classify_hardware_error(exc: BaseException) -> tuple[int, str] | None:
 	return _FAULT_STATUS.get(code, status.HTTP_503_SERVICE_UNAVAILABLE), code
 
 
-def hardware_api_error(exc: BaseException, status_code: int, code: str, message: str) -> HTTPException:
+def hardware_api_error(
+	exc: BaseException,
+	status_code: int,
+	code: str,
+	message: str = "",
+	params: Mapping[str, Any] | None = None,
+) -> HTTPException:
 	"""``api_error`` for a failed hardware action, under the most specific code the
 	exception chain supports; the route's own code and copy are the fallback."""
 	classified = classify_hardware_error(exc)
 	if classified is None:
-		return api_error(status_code, code, message)
-	return api_error(classified[0], classified[1], CODE_MESSAGES[classified[1]])
+		return api_error(status_code, code, message, params)
+	return api_error(classified[0], classified[1], "")
 
 
-def error_detail(message: str, code: str, **extra: Any) -> dict[str, Any]:
-	"""Build the structured error body: ``{"message": ..., "code": ...}``."""
-	detail: dict[str, Any] = {"message": normalize_operator_message(message, code), "code": code}
+def error_detail(
+	message: str,
+	code: str,
+	params: Mapping[str, Any] | None = None,
+	**extra: Any,
+) -> dict[str, Any]:
+	"""Build the structured error body: ``{"message", "code", "params"}``.
+
+	An empty ``message`` renders the code's canonical sentence from ``params``, which is
+	how every client-facing sentence is built: the code identifies it, the params carry
+	the values. ``params`` reaches the client unchanged so a localizing client renders
+	its own copy of the same sentence instead of matching English text.
+	"""
+	detail: dict[str, Any] = {}
+	if message == "":
+		detail["message"] = render_sentence(code, params)
+	else:
+		detail["message"] = normalize_operator_message(message, code)
+	detail["code"] = code
+	if params:
+		detail["params"] = dict(params)
 	detail.update(extra)
 	return detail
 
 
-def api_error(status_code: int, code: str, message: str, **extra: Any) -> HTTPException:
-	"""Build an ``HTTPException`` whose detail carries message and code."""
-	return HTTPException(status_code=status_code, detail=error_detail(message, code, **extra))
+def api_error(
+	status_code: int,
+	code: str,
+	message: str = "",
+	params: Mapping[str, Any] | None = None,
+	**extra: Any,
+) -> HTTPException:
+	"""Build an ``HTTPException`` whose detail carries message, code and params."""
+	return HTTPException(status_code=status_code, detail=error_detail(message, code, params, **extra))
 
 
 def standardize_http_detail(exc: StarletteHTTPException) -> Any:
@@ -454,8 +714,12 @@ def standardize_http_detail(exc: StarletteHTTPException) -> Any:
 		code = str(detail.get("code") or DEFAULT_STATUS_CODES.get(exc.status_code, "error"))
 		detail["code"] = code
 		message = detail.get("message")
-		# A non-string message is not operator copy; its repr must not reach the wire.
-		detail["message"] = normalize_operator_message(message if isinstance(message, str) else "", code)
+		if isinstance(message, str) and message != "":
+			# A non-string message is not operator copy; its repr must not reach the wire.
+			detail["message"] = normalize_operator_message(message, code)
+		else:
+			params = detail.get("params")
+			detail["message"] = render_sentence(code, params if isinstance(params, dict) else None)
 		return detail
 	return exc.detail
 
@@ -502,25 +766,23 @@ MAPPED_EXCEPTIONS: list[tuple[type[Exception], int, str]] = [
 MAPPED_HEADERS: dict[str, dict[str, str]] = {"chemical_unavailable": {"Retry-After": "5"}}
 
 
-def _clean_message(exc: BaseException) -> str:
-	# SQLAlchemy DBAPIError messages carry a formatted [SQL: ...] tail and the
-	# database text names tables and columns, so the client gets the conflict
-	# sentence; the mapped handler logs the exception with its traceback.
-	if isinstance(exc, IntegrityError):
-		return CODE_MESSAGES["conflict"]
-	# Driver and timeout text ("[Errno 5] short write to printer: '/dev/usb/lp0'",
-	# "Gantry wait exceeded 30s timeout") is not operator copy; it reaches the log.
-	# TimeoutError is an OSError, so it is checked first.
-	if isinstance(exc, TimeoutError):
-		return CODE_MESSAGES["timeout"]
-	if isinstance(exc, OSError):
-		return CODE_MESSAGES["hardware_io"]
-	return str(exc) or CODE_MESSAGES["error"]
+def _mapped_code(exc: BaseException, default: str) -> str:
+	# Input problems carry their own code (ValidationError, CellOccupiedError); the
+	# mapped default only covers exceptions that describe no specific meaning.
+	# DBAPI exceptions carry their driver's `code` too, so only a registered code counts.
+	code = getattr(exc, "code", None)
+	return code if isinstance(code, str) and code in CODE_MESSAGES else default
 
 
-def _make_mapped_handler(status_code: int, code: str):
+def _mapped_params(exc: BaseException) -> dict[str, Any] | None:
+	params = getattr(exc, "params", None)
+	return params if isinstance(params, dict) and params else None
+
+
+def _make_mapped_handler(status_code: int, default_code: str):
 	async def handler(request: Request, exc: BaseException) -> JSONResponse:
-		message = _clean_message(exc)
+		code = _mapped_code(exc, default_code)
+		params = _mapped_params(exc)
 		# These mapped types never reach the 500 fallback, so the server-side
 		# diagnostic they logged before the mapping has to be emitted here.
 		# Client-input and normal-lookup outcomes (422/404) stay unlogged.
@@ -528,21 +790,19 @@ def _make_mapped_handler(status_code: int, code: str):
 		# LoggingIntegration turns every ERROR log into an issue event.
 		# An IntegrityError is an unexpected constraint violation, so its
 		# exception (and constraint text) goes to the log.
-		if code == "conflict":
+		if code in {"conflict", "cell_item_occupied"}:
 			logger.warning(
-				f"{status_code} {code}: {message} "
-				f"(correlation_id={request_correlation_id(request)})",
+				f"{status_code} {code} (correlation_id={request_correlation_id(request)})",
 				exc_info=exc if isinstance(exc, IntegrityError) else None,
 			)
 		elif code in {"hardware_io", "timeout"}:
 			logger.error(
-				f"{status_code} {code}: {message} "
-				f"(correlation_id={request_correlation_id(request)})",
+				f"{status_code} {code} (correlation_id={request_correlation_id(request)})",
 				exc_info=exc,
 			)
 		return JSONResponse(
 			status_code=status_code,
-			content={"detail": client_detail(request, error_detail(message, code))},
+			content={"detail": client_detail(request, error_detail("", code, params))},
 			headers=MAPPED_HEADERS.get(code, {}),
 		)
 

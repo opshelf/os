@@ -47,7 +47,7 @@ class DemoFridge:
         self._logger = logging.getLogger(__name__).getChild("DemoFridge")
         self._motion_lock = asyncio.Lock()
         self._init_reporter: Optional[
-            Callable[[str, str, str, Optional[str]], None]
+            Callable[[str, str, str, Optional[str], Optional[str], Optional[dict[str, object]]], None]
         ] = None
         self._cells = {
             self._location_key_from_config(cell): cell
@@ -89,11 +89,13 @@ class DemoFridge:
         phase: str,
         detail: str = "",
         reason: Optional[str] = None,
+        code: Optional[str] = None,
+        params: Optional[dict[str, object]] = None,
     ) -> None:
         if self._init_reporter is None:
             return
         try:
-            self._init_reporter("fridge_door", phase, detail, reason)
+            self._init_reporter("fridge_door", phase, detail, reason, code, params)
         except Exception:
             pass
 
@@ -102,7 +104,7 @@ class DemoFridge:
         try:
             await self._door.configure()
         except Exception as exc:
-            self._emit_init("failed", reason="The fridge door motor did not start. Check its connection.")
+            self._emit_init("failed", code="fridge_motor_start_failed")
             if isolate is True:
                 self._logger.warning("init fridge door configure failed", exc_info=exc)
                 return
@@ -187,10 +189,10 @@ class DemoFridge:
                 await self._move_door_to_locked(self.position_for_name("center"))
             self._emit_init("ready")
         except FridgeSafetyError:
-            self._emit_init("failed", detail="home", reason="The fridge door did not home because the tool is not retracted.")
+            self._emit_init("failed", detail="home", code="fridge_home_tool_not_retracted")
             raise
         except Exception as exc:
-            self._emit_init("failed", detail="home", reason="The fridge door did not home. Check that its path is clear.")
+            self._emit_init("failed", detail="home", code="fridge_home_failed")
             raise MotorError(f"Failed to home fridge door: {exc}") from exc
 
     async def open_for_cell(

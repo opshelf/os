@@ -26,6 +26,7 @@
 		printPrinterLabel,
 		startCalibrationTestQueue,
 		formatFailure,
+		formatFailureCode,
 		getCalibrationTestQueue,
 		abortCalibrationTestQueue,
 		storeItem,
@@ -45,6 +46,7 @@
 	import { postToast } from '$lib/toasts';
 	import { t } from '$lib/i18n.svelte';
 	import { translate } from '$lib/i18n/messages';
+	import { errorText } from '$lib/i18n.svelte';
 	import {
 		createReconnectingEventSource,
 		type ReconnectingEventSource
@@ -1237,7 +1239,7 @@
 	}
 
 	type TestMode = 'quick' | 'cycle' | 'store' | 'retrieve';
-	type TestCommandResult = { ok: boolean; error?: string };
+	type TestCommandResult = { ok: boolean; error?: string; code?: string };
 	type TestCommandWait = { commandId: string; resolve: (result: TestCommandResult) => void };
 	const UNTESTABLE_CELL_STATUSES = new Set(['disabled', 'maintenance']);
 	const TEST_COMMAND_TIMEOUT_MS = 120000;
@@ -1257,7 +1259,8 @@
 		pendingTestCommand = null;
 		const ok = data.message === 'success';
 		const error = ok ? undefined : formatFailure(data);
-		wait.resolve({ ok, error });
+		const code = ok ? undefined : formatFailureCode(data);
+		wait.resolve({ ok, error, code });
 	}
 
 	function waitForTestCommand(commandId: string): Promise<TestCommandResult> {
@@ -1422,7 +1425,13 @@
 					? sideInitialFor(event.side, vocabulary)
 					: sideInitialLetter;
 			const label = failed ? `${side}:${failed.shelf_idx}:${failed.cell_idx}` : 'test';
-			const reason = typeof event.error === 'string' ? t(event.error).replace(/[.。]+$/, '') : '';
+			const reason =
+				typeof event.error === 'string'
+					? errorText(
+							typeof event.code === 'string' ? event.code : undefined,
+							event.error
+						).replace(/[.。]+$/, '')
+					: '';
 			postToast(
 				'error',
 				reason === ''
@@ -1508,7 +1517,7 @@
 				const cellLabel = `${sideInitialLetter}:${target.shelf}:${target.cell.cell_idx}`;
 				const result = await runCellTest(mode, target);
 				if (result.ok === false) {
-					const reason = result.error ? t(result.error).replace(/[.。]+$/, '') : '';
+					const reason = result.error ? errorText(result.code, result.error).replace(/[.。]+$/, '') : '';
 					postToast(
 						'error',
 						reason === ''
