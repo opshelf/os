@@ -208,7 +208,10 @@
 	function handleNeedsHomeError(err: unknown): void {
 		if (err instanceof ApiError) {
 			applyNeedsHomeDetail(err.detail);
-			homeError = err.detail?.code === 'home_required' ? err.message : '';
+			homeError =
+				err.detail?.code === 'home_required' || err.detail?.code === 'home_required_calibration'
+					? err.message
+					: '';
 		}
 	}
 

@@ -379,7 +379,11 @@ class Scale:
                 extra={"unit_id": self.scale_id},
             )
 
-            return {"success": False, "error": "The scale did not take the zero calibration command. Check its cable, then calibrate again."}
+            return {
+                "success": False,
+                "code": "scale_zero_command_failed",
+                "error": "The scale did not take the zero calibration command. Check its cable, then calibrate again.",
+            }
 
         loop = asyncio.get_event_loop()
         deadline = loop.time() + timeout
@@ -398,6 +402,7 @@ class Scale:
 
         return {
             "success": False,
+            "code": "scale_zero_timeout",
             "error": "The scale zero calibration did not finish in time. Check that the scale is empty and steady, then calibrate again.",
             "status": await self.get_calibration_status(),
         }
@@ -411,7 +416,11 @@ class Scale:
                 extra={"unit_id": self.scale_id},
             )
 
-            return {"success": False, "error": "The scale did not take the weight calibration command. Check its cable, then calibrate again."}
+            return {
+                "success": False,
+                "code": "scale_weight_command_failed",
+                "error": "The scale did not take the weight calibration command. Check its cable, then calibrate again.",
+            }
 
         loop = asyncio.get_event_loop()
         deadline = loop.time() + timeout
@@ -430,6 +439,7 @@ class Scale:
 
         return {
             "success": False,
+            "code": "scale_weight_timeout",
             "error": "The scale weight calibration did not finish in time. Check that only the reference weight is on the scale, then calibrate again.",
             "status": await self.get_calibration_status(),
         }

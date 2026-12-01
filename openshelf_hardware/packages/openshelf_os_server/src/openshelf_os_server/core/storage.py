@@ -202,9 +202,7 @@ class StorageService:
             existing_location = existing.scalar_one_or_none()
 
             if existing_location is not None:
-                raise CellOccupiedError(
-                    "That cell already holds another item."
-                )
+                raise CellOccupiedError("cell_item_occupied")
 
             try:
                 location = ItemLocation(
@@ -222,9 +220,7 @@ class StorageService:
                 return location
             except IntegrityError as exc:
                 await self.session.rollback()
-                raise CellOccupiedError(
-                    "That cell already holds another item."
-                ) from exc
+                raise CellOccupiedError("cell_item_occupied") from exc
             except Exception:
                 await self.session.rollback()
                 raise

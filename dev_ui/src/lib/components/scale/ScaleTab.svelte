@@ -13,7 +13,7 @@
 	import ErrorMessage from '$lib/components/ErrorMessage.svelte';
 	import StatusMessage from '$lib/components/StatusMessage.svelte';
 	import { robotStatus } from '$lib';
-	import { t } from '$lib/i18n.svelte';
+	import { errorText, t } from '$lib/i18n.svelte';
 
 	type ScaleView = 'status' | 'calibration';
 	type ScaleStatus = {
@@ -27,6 +27,7 @@
 		decimal_position?: number | null;
 		updated_at?: string | null;
 		error?: string | null;
+		error_code?: string | null;
 	};
 
 	let { selectedView }: { selectedView: ScaleView } = $props();
@@ -117,7 +118,7 @@
 			if (result.success === true) {
 				message = t('Zero calibration successful.');
 			} else {
-				calibrationError = t(result.error ?? 'Zero calibration failed.');
+				calibrationError = errorText(result.code, result.error ?? 'Zero calibration failed.');
 			}
 			await fetchCalibrationStatus();
 		} catch (err) {
@@ -137,7 +138,7 @@
 			if (result.success === true) {
 				message = t('Weight calibration successful.');
 			} else {
-				calibrationError = t(result.error ?? 'Weight calibration failed.');
+				calibrationError = errorText(result.code, result.error ?? 'Weight calibration failed.');
 			}
 			await fetchCalibrationStatus();
 		} catch (err) {
@@ -243,7 +244,7 @@
 					<tr><td>{t('decimal position')}</td><td>{scaleStatus.decimal_position ?? '-'}</td></tr>
 					<tr><td>{t('updated at')}</td><td>{scaleStatus.updated_at ?? '-'}</td></tr>
 					{#if scaleStatus.error}
-						<tr><td>{t('error')}</td><td>{t(scaleStatus.error)}</td></tr>
+						<tr><td>{t('error')}</td><td>{errorText(scaleStatus.error_code ?? undefined, scaleStatus.error)}</td></tr>
 					{/if}
 				{:else}
 					<tr><td colspan="2">{t('waiting for scale status...')}</td></tr>

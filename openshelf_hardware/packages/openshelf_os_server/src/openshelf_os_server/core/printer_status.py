@@ -32,20 +32,27 @@ class PrinterStatus:
     unrecoverable_error: bool
     auto_recoverable_error: bool
 
+    def failure_code(self) -> str | None:
+        """The most pressing condition as the code of its served sentence."""
+        conditions = (
+            (self.paper_out, "printer_paper_out"),
+            (self.cover_open, "printer_cover_open"),
+            (self.cutter_error, "printer_cutter_stuck"),
+            (self.unrecoverable_error, "printer_unrecoverable_error"),
+            (self.recoverable_error, "printer_error"),
+            (self.auto_recoverable_error, "printer_recovering"),
+            (self.feed_button_active, "printer_feed_button_held"),
+            (self.waiting_for_online_recovery, "printer_waiting_online"),
+            (self.offline, "printer_offline"),
+        )
+        return next((code for active, code in conditions if active is True), None)
+
     def failure_reason(self) -> str | None:
         """The most pressing condition as one sentence; the flags carry the rest."""
-        reasons = (
-            (self.paper_out, "The printer is out of paper."),
-            (self.cover_open, "The printer cover is open."),
-            (self.cutter_error, "The printer cutter is stuck. Clear it, then print again."),
-            (self.unrecoverable_error, "The printer has an error it cannot recover from. Restart the printer."),
-            (self.recoverable_error, "The printer has an error. Restart the printer."),
-            (self.auto_recoverable_error, "The printer is recovering from an error. Wait a moment."),
-            (self.feed_button_active, "The printer feed button is held."),
-            (self.waiting_for_online_recovery, "The printer is waiting to come back online."),
-            (self.offline, "The printer is offline."),
-        )
-        return next((reason for active, reason in reasons if active is True), None)
+        from openshelf_os_server.errors import render_sentence  # noqa: PLC0415
+
+        code = self.failure_code()
+        return None if code is None else render_sentence(code, None)
 
 
 def decode_printer_status(response: bytes) -> PrinterStatus:

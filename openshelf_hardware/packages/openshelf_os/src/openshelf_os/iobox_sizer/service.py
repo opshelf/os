@@ -153,6 +153,7 @@ class IOBoxSizerService:
                     sensor_index=index,
                     sensor_channel=channel,
                     error="The distance sensor did not answer." if failed[index] else "The distance sensor returned no reading.",
+                    error_code="iobox_tof_unavailable" if failed[index] else "iobox_tof_no_reading",
                 )
             )
 

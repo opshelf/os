@@ -25,7 +25,7 @@ from openshelf_os_server.core.crash_video_recorder import (
     begin_motion_crash_artifacts,
     capture_motion_crash_artifacts,
 )
-from openshelf_os_server.core.printer_status import PRINTER_UNREADABLE_MESSAGE, PrinterStatusProbeError, probe_printer_status
+from openshelf_os_server.core.printer_status import PrinterStatusProbeError, probe_printer_status
 from openshelf_os_server.core.robot_events import RobotEventListener
 from openshelf_os_server.core.storage import StorageService
 from openshelf_os_server.core.bin_storage import BinStorageService, reserved_bin_locations
@@ -43,7 +43,6 @@ robot_initialization_error: Optional[str] = None
 robot_initialization_error_type: Optional[str] = None
 CRITICAL_MOTOR_COMPONENTS = {"x_axis", "y_axis", "z_axis", "stage", "rotate", "door"}
 BARCODE_CONNECT_TIMEOUT_S = 5.0
-STARTUP_FAILED_MESSAGE = "The robot did not start. Check the robot status."
 
 
 def _barcode_enabled() -> bool:
@@ -68,13 +67,13 @@ async def _report_scanner_status(worker: r_worker.RobotWorker) -> None:
     try:
         connected = await worker.wait_scanner_connected(BARCODE_CONNECT_TIMEOUT_S)
     except Exception as exc:
-        tracker.report("barcode", "failed", reason="The barcode scanner did not connect.")
+        tracker.report("barcode", "failed", code="barcode_scanner_connect_failed")
         logger.warning("barcode scanner connect failed", exc_info=exc)
         return
     if connected is True:
         tracker.report("barcode", "ready")
     else:
-        tracker.report("barcode", "failed", reason=worker.describe_scanner_failure())
+        tracker.report("barcode", "failed", code=worker.describe_scanner_failure())
 
 
 def _report_printer_status() -> None:
@@ -85,13 +84,13 @@ def _report_printer_status() -> None:
     try:
         status = probe_printer_status(device)
     except PrinterStatusProbeError as exc:
-        tracker.report("printer", "failed", reason=PRINTER_UNREADABLE_MESSAGE)
+        tracker.report("printer", "failed", code="printer_status_unreadable")
         logger.warning("printer status probe failed", exc_info=exc)
         return
 
-    reason = status.failure_reason()
-    if reason is not None:
-        tracker.report("printer", "failed", reason=reason)
+    code = status.failure_code()
+    if code is not None:
+        tracker.report("printer", "failed", code=code)
         return
 
     detail = f"{device} (paper near end)" if status.paper_near_end is True else device
@@ -207,9 +206,9 @@ async def init_robot_worker() -> None:
         validate_robot_config()
         tracker.report("config", "ready")
     except Exception as e:
-        tracker.report("config", "failed", reason=FAULT_MESSAGES["config_error"])
+        tracker.report("config", "failed", code="config_error")
         set_robot_initialization_error(e)
-        tracker.set_overall(OVERALL_FAILED, error=FAULT_MESSAGES["config_error"])
+        tracker.set_overall(OVERALL_FAILED, code="config_error")
         logger.warning("robot_config_validation_failed: %s", e, exc_info=True)
         _capture_init_exception(e)
         return
@@ -230,7 +229,7 @@ async def init_robot_worker() -> None:
     except Exception as e:
         robot_instance = None
         set_robot_initialization_error(e)
-        tracker.set_overall(OVERALL_FAILED, error=STARTUP_FAILED_MESSAGE)
+        tracker.set_overall(OVERALL_FAILED, code="startup_failed")
         logger.warning("robot_constructor_failed: %s", e, exc_info=True)
         _capture_init_exception(e)
         return
@@ -239,7 +238,7 @@ async def init_robot_worker() -> None:
         has_active_bin_workflow = await _has_active_bin_workflow()
     except Exception as e:
         set_robot_initialization_error(e)
-        tracker.set_overall(OVERALL_FAILED, error=STARTUP_FAILED_MESSAGE)
+        tracker.set_overall(OVERALL_FAILED, code="startup_failed")
         logger.warning("bin_workflow_state_query_failed: %s", e, exc_info=True)
         _capture_init_exception(e)
         return
@@ -252,7 +251,7 @@ async def init_robot_worker() -> None:
         logger.info("Built Robot")
     except Exception as e:
         set_robot_initialization_error(e)
-        tracker.set_overall(OVERALL_FAILED, error=STARTUP_FAILED_MESSAGE)
+        tracker.set_overall(OVERALL_FAILED, code="startup_failed")
         logger.warning("robot_configure_failed: %s", e, exc_info=True)
         _capture_init_exception(e)
         return
@@ -301,10 +300,10 @@ async def init_robot_worker() -> None:
         tracker.report("command_worker", "ready")
         _report_printer_status()
     except Exception as e:
-        tracker.report("command_worker", "failed", reason="The robot command worker did not start.")
+        tracker.report("command_worker", "failed", code="command_worker_start_failed")
         await _cleanup_failed_worker(worker, listener)
         set_robot_initialization_error(e)
-        tracker.set_overall(OVERALL_FAILED, error=STARTUP_FAILED_MESSAGE)
+        tracker.set_overall(OVERALL_FAILED, code="startup_failed")
         logger.warning("robot_worker_start_failed: %s", e, exc_info=True)
         _capture_init_exception(e)
         return

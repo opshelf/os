@@ -390,12 +390,20 @@ class Tool:
                 distance_scale_mm=laser_cfg.distance_scale_mm,
             )
 
-    def _emit_init(self, component: str, phase: str, detail: str = "", reason: Optional[str] = None) -> None:
+    def _emit_init(
+        self,
+        component: str,
+        phase: str,
+        detail: str = "",
+        reason: Optional[str] = None,
+        code: Optional[str] = None,
+        params: Optional[dict[str, object]] = None,
+    ) -> None:
         reporter = getattr(self, "_init_reporter", None)
         if reporter is None:
             return
         try:
-            reporter(component, phase, detail, reason)
+            reporter(component, phase, detail, reason, code, params)
         except Exception:
             pass
 
@@ -459,7 +467,7 @@ class Tool:
                     self._laser_ready = True
                     self._emit_init("laser", "ready")
                 except Exception as e:
-                    self._emit_init("laser", "failed", reason="The laser did not start. Check that it is connected.")
+                    self._emit_init("laser", "failed", code="laser_start_failed")
                     if isolate is False:
                         raise
                     self._logger.warning("init laser failed", exc_info=e)
@@ -1964,13 +1972,13 @@ class Tool:
             or any(failed_home_motor is motor for failed_home_motor in failed_home_motors)
             for motor in (self._mx, self._ms)
         ):
-            self._emit_init("rotate", "failed", "home", "The x axis and stage have to home first.")
+            self._emit_init("rotate", "failed", "home", code="x_stage_home_required")
             return False
         try:
             await self._home_rotate_sequence()
             return True
         except Exception as e:
-            self._emit_init("rotate", "failed", "home", "Homing failed. Check for an obstruction, then home it again.")
+            self._emit_init("rotate", "failed", "home", code="homing_obstructed")
             self._logger.warning("init rotate home failed: %s", e, exc_info=e)
             return False
 

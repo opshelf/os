@@ -431,7 +431,7 @@ async def start_import_tray(
                 runtime = get_mock_robot_runtime()
                 async with robot_command_enqueue_guard():
                     if await runtime.has_active_commands():
-                        raise BinWorkflowConflict("The robot is busy with another task.")
+                        raise BinWorkflowConflict("robot_busy")
                     workflow = await service.start_tray(job, current_user.id)
                     await bins.transition(workflow, "awaiting_operator", "mock bin delivered")
                 runtime.set_bin_io_box_occupied(True)
@@ -439,7 +439,7 @@ async def start_import_tray(
             else:
                 worker = robot_core.robot_worker
                 if worker is None:
-                    raise api_error(503, "service_unavailable", "The robot is not running.")
+                    raise api_error(503, "robot_not_running")
                 async with robot_command_enqueue_guard():
                     if await is_io_box_occupied(worker):
                         raise api_error(
@@ -462,7 +462,7 @@ async def start_import_tray(
             # The conflict text is a written instruction for the operator (place the
             # bin, remove the item from the IO box), so it is the message; the code
             # covers a client that cannot match the sentence.
-            raise api_error(409, "bin_workflow_conflict", str(exc)) from exc
+            raise api_error(409, exc.code, "", exc.params) from exc
         except ImportJobError as exc:
             raise _http(exc) from exc
         return await _result(service, job)
@@ -528,9 +528,9 @@ async def return_import_tray(
                 runtime = get_mock_robot_runtime()
                 async with robot_command_enqueue_guard():
                     if await runtime.has_active_commands():
-                        raise BinWorkflowConflict("The robot is busy with another task.")
+                        raise BinWorkflowConflict("robot_busy")
                     if not runtime.is_bin_io_box_occupied():
-                        raise BinWorkflowConflict("Place the bin in the IO box before returning it.")
+                        raise BinWorkflowConflict("bin_place_for_return")
                     returning = await service.begin_tray_return(job)
                     if returning is not None:
                         await bins.complete_return(returning)
@@ -540,12 +540,12 @@ async def return_import_tray(
             else:
                 worker = robot_core.robot_worker
                 if worker is None:
-                    raise api_error(503, "service_unavailable", "The robot is not running.")
+                    raise api_error(503, "robot_not_running")
                 async with robot_command_enqueue_guard():
                     ensure_worker_homed_for_bin_motion(worker)
                     await ensure_worker_queue_empty_for_bin_start(worker)
                     if not await is_io_box_occupied(worker):
-                        raise BinWorkflowConflict("Place the bin in the IO box before returning it.")
+                        raise BinWorkflowConflict("bin_place_for_return")
                     returning = await service.begin_tray_return(job)
                     if returning is not None:
                         try:
@@ -561,7 +561,7 @@ async def return_import_tray(
             # The conflict text is a written instruction for the operator (place the
             # bin, remove the item from the IO box), so it is the message; the code
             # covers a client that cannot match the sentence.
-            raise api_error(409, "bin_workflow_conflict", str(exc)) from exc
+            raise api_error(409, exc.code, "", exc.params) from exc
         except ImportJobError as exc:
             raise _http(exc) from exc
         return await _result(service, job)

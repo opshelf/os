@@ -298,7 +298,7 @@ async def refresh_token(
 	user = result.scalar_one_or_none()
 	
 	if user is None:
-		raise api_error(status.HTTP_401_UNAUTHORIZED, "unauthorized", "That operator account is not active.")
+		raise api_error(status.HTTP_401_UNAUTHORIZED, "account_inactive")
 	
 	access_token = auth_service.create_access_token(
 		user_id=user.id,

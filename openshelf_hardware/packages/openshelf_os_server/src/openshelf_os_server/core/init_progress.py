@@ -4,6 +4,8 @@ import logging
 import time
 from typing import Optional
 
+from openshelf_os_server.errors import render_sentence
+
 logger = logging.getLogger(__name__)
 
 PENDING = "pending"
@@ -32,6 +34,8 @@ class RobotInitTracker:
         self._degrading: set[str] = set()
         self._overall: str = OVERALL_INITIALIZING
         self._error: Optional[str] = None
+        self._error_code: Optional[str] = None
+        self._error_params: Optional[dict[str, object]] = None
         self._subscribers: list[asyncio.Queue[str]] = []
 
     def reset(self) -> None:
@@ -40,6 +44,8 @@ class RobotInitTracker:
         self._degrading = set()
         self._overall = OVERALL_INITIALIZING
         self._error = None
+        self._error_code = None
+        self._error_params = None
         self._broadcast()
 
     def register_components(self, names: list[str], *, degrade: bool = True) -> None:
@@ -50,6 +56,8 @@ class RobotInitTracker:
                     "phase": PENDING,
                     "detail": "",
                     "reason": None,
+                    "code": None,
+                    "params": None,
                     "updated_at": time.time(),
                 }
                 self._order.append(name)
@@ -63,6 +71,8 @@ class RobotInitTracker:
         phase: str,
         detail: str = "",
         reason: Optional[str] = None,
+        code: Optional[str] = None,
+        params: Optional[dict[str, object]] = None,
     ) -> None:
         entry = self._components.get(component)
         if entry is None:
@@ -71,9 +81,13 @@ class RobotInitTracker:
             self._order.append(component)
             self._degrading.add(component)
 
+        if code is not None:
+            reason = render_sentence(code, params)
         entry["phase"] = phase
         entry["detail"] = detail or ""
         entry["reason"] = reason
+        entry["code"] = code
+        entry["params"] = dict(params) if params else None
         entry["updated_at"] = time.time()
 
         logger.info(
@@ -83,14 +97,28 @@ class RobotInitTracker:
         if self._overall == OVERALL_READY and phase == FAILED and component in self._degrading:
             self._overall = OVERALL_DEGRADED
             self._error = reason
+            self._error_code = code
+            self._error_params = dict(params) if params else None
         elif self._overall == OVERALL_DEGRADED and self._all_components_ready():
             self._overall = OVERALL_READY
             self._error = None
+            self._error_code = None
+            self._error_params = None
         self._broadcast()
 
-    def set_overall(self, phase: str, error: Optional[str] = None) -> None:
+    def set_overall(
+        self,
+        phase: str,
+        error: Optional[str] = None,
+        code: Optional[str] = None,
+        params: Optional[dict[str, object]] = None,
+    ) -> None:
         self._overall = phase
+        if code is not None:
+            error = render_sentence(code, params)
         self._error = error
+        self._error_code = code
+        self._error_params = dict(params) if params else None
         self._broadcast()
 
     def failed_components(self, *, degrading_only: bool = False) -> list[str]:
@@ -120,6 +148,8 @@ class RobotInitTracker:
         return {
             "phase": self._overall,
             "error": self._error,
+            "error_code": self._error_code,
+            "error_params": self._error_params,
             "components": [self._components[name] for name in self._order],
         }
 

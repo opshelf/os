@@ -511,7 +511,7 @@ async def test_queued_home_safety_rejection_does_not_mark_hardware_fault(monkeyp
 @pytest.mark.asyncio
 async def test_isolated_fridge_configure_reports_guard_failure_without_door_motion(monkeypatch) -> None:
     door = AsyncMock()
-    reports: list[tuple[str, str, str, str | None]] = []
+    reports: list[tuple[str, str, str, str | None, str | None]] = []
     monkeypatch.setattr(fridge_module, "Motor", lambda *_args, **_kwargs: door)
     fridge = DemoFridge(
         AsyncMock(),
@@ -526,8 +526,7 @@ async def test_isolated_fridge_configure_reports_guard_failure_without_door_moti
     door.home.assert_not_awaited()
     door.move_to_position.assert_not_awaited()
     assert reports[-1][:2] == ("fridge_door", "failed")
-    assert reports[-1][3] is not None
-    assert "not retracted" in reports[-1][3]
+    assert reports[-1][4] == "fridge_home_tool_not_retracted"
 
 
 def robot_with_fridge_access(*, retracted: bool = True):

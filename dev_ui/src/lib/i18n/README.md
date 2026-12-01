@@ -15,9 +15,10 @@ import { t } from '$lib/i18n.svelte';
 {t('Cycle test {done} of {total} cells done', { done, total })}
 ```
 
-`errorText()` and robot API error sentences are wired centrally in `api.ts` (`zh/errors.ts`:
-ZH_BACKEND matches the exact backend sentence, ZH_ERRORS only covers code-keyed empty-message
-fallbacks); components keep showing `err.message` and need no wrapping for API errors.
+`errorText()` is the one entry point for backend errors: it renders the sentence of
+`detail.code` from `zh/errors.ts` ZH_ERRORS with `params` interpolated, and falls back to the
+backend's English `message`, then to ZH_BACKEND's keyed sentence. Robot API errors are wired
+centrally in `api.ts`, so components keep showing `err.message` and need no wrapping for them.
 
 ## What to wrap
 
@@ -31,7 +32,7 @@ fallbacks); components keep showing `err.message` and need no wrapping for API e
 
 - `console.log` / Sentry payloads, toast `key:` ids, CSS classes, API paths and query params.
 - Strings compared against backend state values (`status === 'busy'`) or used as map/data keys.
-- Backend-originated text: `err.message` from api.ts is localized centrally; other backend sentences (`status.error`, `formatFailure(...)`, event/result `error`) are not, so wrap them in `t()` at the render site, which looks them up in `ZH_BACKEND` and leaves unknown sentences English.
+- Backend-originated text: `err.message` from api.ts is localized centrally. Status payloads, command results and SSE events carry a sentence next to its code (`status.error` with `status.error_code`, `formatFailure(...)` with `formatFailureCode(...)`), so render them with `errorText(code, sentence)`, never with bare `t()` on the sentence.
 - Dynamic data: device ids, motor names, cell coordinates.
 
 ## Fragment contract

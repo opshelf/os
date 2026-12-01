@@ -3,7 +3,7 @@
 	import { orderForHoming } from '$lib/motor-order';
 	import { robotInit, robotStatus } from '$lib/stores';
 	import { createToastSource, postToast, type ToastAction } from '$lib/toasts';
-	import { t } from '$lib/i18n.svelte';
+	import { errorText, t } from '$lib/i18n.svelte';
 
 	// The global /robot/status stream is the single source of truth: a motor
 	// crash publishes a snapshot with needs_home + needs_home_axes immediately,
@@ -33,9 +33,10 @@
 	// so a red toast never outlives a successful retry.
 	const failureSource = createToastSource('error');
 
-	function reportFailure(motor: string, detail: string): void {
+	function reportFailure(motor: string, detail: string, code?: string): void {
 		const named = t('Homing {motor} failed.', { motor: motorLabel(motor) });
-		failureSource.report(detail === '' ? named : `${named} ${t(detail)}`, { key: `home-failed:${motor}` });
+		const reason = detail === '' ? '' : errorText(code, detail);
+		failureSource.report(reason === '' ? named : `${named} ${reason}`, { key: `home-failed:${motor}` });
 		hasFailed = true;
 		resolvingMotors = null;
 	}
@@ -219,7 +220,7 @@
 				isCommandHoming === true &&
 				isOwnHoming === false
 			) {
-				reportFailure(component.component, component.reason ?? '');
+				reportFailure(component.component, component.reason ?? '', component.code ?? undefined);
 			}
 		}
 		previousPhases = new Map(components.map((component) => [component.component, component.phase]));

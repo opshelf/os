@@ -376,12 +376,19 @@ class Motor():
     #  Lifecycle
     # ------------------------------------------------------------------ #
 
-    def _emit_init(self, phase: str, detail: str = "", reason: Optional[str] = None) -> None:
+    def _emit_init(
+        self,
+        phase: str,
+        detail: str = "",
+        reason: Optional[str] = None,
+        code: Optional[str] = None,
+        params: Optional[dict[str, object]] = None,
+    ) -> None:
         reporter = getattr(self, "_on_init_progress", None)
         if reporter is None:
             return
         try:
-            reporter(phase, detail, reason)
+            reporter(phase, detail, reason, code, params)
         except Exception:
             pass
 
@@ -424,7 +431,7 @@ class Motor():
             # Ip and the following-error limit were just written again.
             self._trial_restore_failed = False
         except Exception as e:
-            self._emit_init("failed", detail="configure", reason="The motor could not be configured. Check its drive and cable.")
+            self._emit_init("failed", detail="configure", code="motor_config_failed")
             self._logger.error(
                 "Failed to configure motor",
                 extra={"motor_id": self._motor_id, "error": str(e)},
@@ -2927,12 +2934,12 @@ class Motor():
         if isinstance(e, MotorTimeoutError):
             self._is_homed = False
         if safety_stopped is True:
-            reason = "Homing was stopped by a safety guard. Clear it, then home it again."
+            code = "homing_safety_stopped"
         elif isinstance(e, MotorTimeoutError):
-            reason = "Homing timed out. Check for an obstruction, then home it again."
+            code = "homing_timeout"
         else:
-            reason = "Homing failed. Check the motor before homing it again."
-        self._emit_init("failed", detail="home", reason=reason)
+            code = "homing_failed"
+        self._emit_init("failed", detail="home", code=code)
 
     async def _restore_after_home(
         self,
@@ -2960,7 +2967,7 @@ class Motor():
                 # Keep the homing failure as the reported cause.
                 self._logger.warning(message, extra={"motor_id": self._motor_id})
             else:
-                self._emit_init("failed", detail="home", reason="The motor settings were not restored after homing. Check the drive.")
+                self._emit_init("failed", detail="home", code="motor_settings_restore_failed")
                 raise MotorConfigError(message)
 
     # ------------------------------------------------------------------ #
@@ -3074,7 +3081,7 @@ class Motor():
             # A stop cancels the home mid-way. Without an end phase the motor would read as
             # homing until its next home, and the dev UI keeps homing prompts hidden while it does.
             home_failed = True
-            self._emit_init("failed", detail="home", reason="Homing was stopped before it finished. Home it again.")
+            self._emit_init("failed", detail="home", code="homing_stopped")
             raise
         except Exception as e:
             home_failed = True

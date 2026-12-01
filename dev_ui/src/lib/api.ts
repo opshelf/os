@@ -53,6 +53,7 @@ export function buildAuthenticatedWsUrl(path: string): string {
 export type ApiErrorDetail = {
 	message?: string;
 	code?: string;
+	params?: Record<string, string | number>;
 	needs_home?: boolean;
 	needs_home_axes?: string[];
 	active_sources?: string[];
@@ -134,6 +135,14 @@ export function formatFailure(data: Record<string, unknown>): string {
 	return typeof data.error === 'string' ? data.error : 'The robot command failed.';
 }
 
+/** The cause code of a failed robot event or command result, when the server sent one. */
+export function formatFailureCode(data: Record<string, unknown>): string | undefined {
+	// `code` classifies the failure for recovery; `fault_code` names the cause the
+	// sentence describes, so it wins when both are present.
+	const code = data.fault_code ?? data.code;
+	return typeof code === 'string' ? code : undefined;
+}
+
 /** The sentence of a failed laser auto calibration. */
 export function formatLaserFailure(snapshot: LaserAutoCalibrationSnapshot): string {
 	return snapshot.error ?? 'The laser auto calibration failed.';
@@ -184,7 +193,7 @@ async function readErrorDetail(
 				if (detail && typeof detail === 'object') {
 					const detailObject = detail as ApiErrorDetail;
 					const message = typeof detailObject.message === 'string' ? detailObject.message : fallback;
-					return { message: errorText(detailObject.code, message), detail: detailObject };
+					return { message: errorText(detailObject.code, message, detailObject.params), detail: detailObject };
 				}
 			}
 		}
@@ -906,6 +915,8 @@ export interface ScaleStatus {
 	overload: boolean;
 	valid: boolean;
 	raw: number;
+	error: string | null;
+	error_code: string | null;
 }
 
 export interface ScaleCalibrationStatus {
@@ -924,6 +935,7 @@ export interface ScaleCalibrationParams {
 export interface ScaleCalibrationResult {
 	success: boolean;
 	error?: string;
+	code?: string;
 	status?: ScaleCalibrationStatus;
 }
 
@@ -1043,6 +1055,7 @@ export interface SizerToFReading {
 	depth_mm: number | null;
 	depth_delta_mm: number | null;
 	error: string | null;
+	error_code: string | null;
 }
 
 export interface SizerDimensions {
@@ -1155,6 +1168,7 @@ export interface PrinterStatus {
 	healthy: boolean;
 	simulated: boolean;
 	error: string | null;
+	error_code: string | null;
 	paper_out: boolean;
 	paper_near_end: boolean;
 	cover_open: boolean;

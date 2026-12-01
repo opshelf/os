@@ -58,7 +58,7 @@ from openshelf_os.storage import (
 	StorageModuleSide,
 )
 from openshelf_os_server.core.storage_module import StorageModuleSideDto, side_to_s
-from openshelf_os_server.errors import api_error, failure_detail
+from openshelf_os_server.errors import api_error, failure_detail, render_sentence
 from openshelf_os_server.settings import get_config_path, get_operating_mode, get_root_config, save_root_config
 
 logger = logging.getLogger(__name__)
@@ -323,6 +323,7 @@ class BinWorkflowsResponse(BaseModel):
 class UnresolvedTrayRecovery(BaseModel):
     workflow: BinWorkflowResponse
     error: str = Field(description="Why the tray stays outside; return it by scanning its barcode")
+    error_code: Optional[str] = Field(None, description="Stable code of the error sentence")
 
 
 class TrayCrashRecoveryResponse(BaseModel):
@@ -617,7 +618,7 @@ async def update_tray_layout(
                 .limit(1)
             )
             if row.status != "at_home" or await service._member_count(row.id) or unfinished is not None:
-                raise api_error(409, "bin_not_empty", "Empty the bin and return it before changing its compartment layout.")
+                raise api_error(409, "bin_layout_change_not_empty")
 
     next_config = config.model_copy(deep=True)
     for bin_setting in next_config.storage.bins:
@@ -699,7 +700,7 @@ async def assign_tray(
         await session.execute(select(Item).where(Item.barcode == payload.barcode))
     ).scalar_one_or_none()
     if existing_item is not None:
-        raise api_error(409, "barcode_taken", "That barcode belongs to an item.")
+        raise api_error(409, "barcode_item_taken")
 
     stale_row = (
         (
@@ -723,7 +724,7 @@ async def assign_tray(
             )
         ).scalars().all()
         if any(row_id != stale_row.id for row_id in other_holder_ids):
-            raise api_error(409, "barcode_taken", "That barcode is already used by another bin.")
+            raise api_error(409, "barcode_bin_taken")
         # A prior, removed tray left a deactivated row occupying this home cell. Re-point it
         # at the new barcode so the re-sync updates it in place instead of colliding with
         # the unique home-cell constraint.
@@ -807,7 +808,7 @@ async def unassign_tray(
             .limit(1)
         )
         if row.status != "at_home" or await service._member_count(row.id) or unfinished is not None:
-            raise api_error(409, "bin_not_empty", "Empty the bin and return it before removing it.")
+            raise api_error(409, "bin_removal_not_empty")
 
     next_config = config.model_copy(deep=True)
     next_config.storage.bins = [
@@ -892,9 +893,9 @@ async def create_bin_workflow(
         # Without an explicit bin request the item may still go to its own cell.
         if request.storage_mode != "bin":
             return {"storage_mode": "direct", "workflow": None}
-        raise api_error(409, "no_compatible_bin", str(exc)) from exc
+        raise api_error(409, exc.code, "", exc.params) from exc
     except BinWorkflowConflict as exc:
-        raise api_error(409, "bin_workflow_conflict", str(exc)) from exc
+        raise api_error(409, exc.code, "", exc.params) from exc
     if workflow is None:
         return {"storage_mode": "direct", "workflow": None}
     workflow.error = "The robot is not running."
@@ -920,12 +921,7 @@ async def _ensure_bin_retrievable(session: AsyncSession, bin_row: StorageBin, cu
         if can_user_retrieve_item(current_user, candidate) is False
     ]
     if denied:
-        raise api_error(
-            403,
-            "bin_access_denied",
-            f"This bin also holds items you cannot access: "
-            f"{_denied_item_names(denied)}. Ask a supervisor to retrieve it.",
-        )
+        raise api_error(403, "bin_items_access_denied", "", {"items": _denied_item_names(denied)})
 
 
 async def _start_mock_bin_workflow(
@@ -935,7 +931,7 @@ async def _start_mock_bin_workflow(
     try:
         async with robot_command_enqueue_guard():
             if await get_mock_robot_runtime().has_active_commands():
-                raise BinWorkflowConflict("The robot has other tasks waiting.")
+                raise BinWorkflowConflict("robot_queue_busy")
             workflow = await service.begin(request.operation, item, current_user.id)
             if workflow is not None:
                 await service.transition(workflow, "awaiting_operator", "mock bin delivered")
@@ -943,9 +939,9 @@ async def _start_mock_bin_workflow(
         # Without an explicit bin request the item may still go to its own cell.
         if request.storage_mode != "bin":
             return {"storage_mode": "direct", "workflow": None}
-        raise api_error(409, "no_compatible_bin", str(exc)) from exc
+        raise api_error(409, exc.code, "", exc.params) from exc
     except BinWorkflowConflict as exc:
-        raise api_error(409, "bin_workflow_conflict", str(exc)) from exc
+        raise api_error(409, exc.code, "", exc.params) from exc
     if workflow is None:
         return {"storage_mode": "direct", "workflow": None}
     mock_runtime = get_mock_robot_runtime()
@@ -983,9 +979,9 @@ async def _start_worker_bin_workflow(
         # Without an explicit bin request the item may still go to its own cell.
         if request.storage_mode != "bin":
             return {"storage_mode": "direct", "workflow": None}
-        raise api_error(409, "no_compatible_bin", str(exc)) from exc
+        raise api_error(409, exc.code, "", exc.params) from exc
     except BinWorkflowConflict as exc:
-        raise api_error(409, "bin_workflow_conflict", str(exc)) from exc
+        raise api_error(409, exc.code, "", exc.params) from exc
     except HTTPException:
         raise
     except Exception as exc:
@@ -1016,7 +1012,9 @@ async def recover_crash_interrupted_bin_workflows(session: AsyncSession = Depend
         if error is None:
             recovered.append(payload)
         else:
-            unresolved.append({"workflow": payload, "error": error})
+            unresolved.append(
+                {"workflow": payload, "error": render_sentence(error), "error_code": error}
+            )
         if robot_core.robot_worker is not None:
             await service.publish_workflow(robot_core.robot_worker, workflow)
     if recovered:
@@ -1042,11 +1040,11 @@ async def begin_tray_return(request: TrayBarcode, session: AsyncSession = Depend
     """Resolve a tray barcode and open contents selection without moving hardware. Known contents are selected by default; an item just taken out is listed but unselected. An already stored tray returns 409, and so does a tray a running import still has to return from its own screen."""
     service = BinStorageService(session)
     if await import_holds_bin(session, request.barcode):
-        raise api_error(409, "bin_workflow_conflict", "This bin is in use by an import. Finish it on the import screen.")
+        raise api_error(409, "bin_import_in_progress")
     try:
         workflow = await service.begin_return(request.barcode, current_user.id)
     except BinWorkflowConflict as exc:
-        raise api_error(409, "bin_workflow_conflict", str(exc)) from exc
+        raise api_error(409, exc.code, "", exc.params) from exc
     if workflow is None:
         raise api_error(404, "bin_not_found", "")
     if get_operating_mode() == common.OperatingMode.mock:
@@ -1068,7 +1066,7 @@ async def close_tray_workflow(workflow_id: str, request: BinWorkflowClose | None
     try:
         await service.close(workflow, request.scanned_barcode, request.mismatched_barcodes)
     except BinWorkflowConflict as exc:
-        raise api_error(409, "bin_workflow_conflict", str(exc)) from exc
+        raise api_error(409, exc.code, "", exc.params) from exc
     if get_operating_mode() == common.OperatingMode.mock:
         runtime = get_mock_robot_runtime()
         runtime.set_bin_io_box_occupied(False)
@@ -1091,16 +1089,16 @@ async def store_returned_tray(workflow_id: str, request: BinWorkflowReturn,
             if workflow.state == "awaiting_operator":
                 if mocking:
                     if await get_mock_robot_runtime().has_active_commands():
-                        raise BinWorkflowConflict("The robot has other tasks waiting.")
+                        raise BinWorkflowConflict("robot_queue_busy")
                     if not get_mock_robot_runtime().is_bin_io_box_occupied():
-                        raise BinWorkflowConflict("Place the bin in the IO box before returning it.")
+                        raise BinWorkflowConflict("bin_place_for_return")
                 else:
                     if worker is None:
-                        raise BinWorkflowConflict("The robot is not running.")
+                        raise BinWorkflowConflict("robot_not_running")
                     ensure_worker_homed_for_bin_motion(worker)
                     await ensure_worker_queue_empty_for_bin_start(worker)
                     if not await is_io_box_occupied(worker):
-                        raise BinWorkflowConflict("Place the bin in the IO box before returning it.")
+                        raise BinWorkflowConflict("bin_place_for_return")
             if await service.prepare_return(workflow, request.confirmed_item_ids):
                 if mocking:
                     await service.complete_return(workflow)
@@ -1115,7 +1113,7 @@ async def store_returned_tray(workflow_id: str, request: BinWorkflowReturn,
                         await service.fail(workflow, failure_detail(exc, "tray_return_failed")[1])
                         raise
     except BinWorkflowConflict as exc:
-        raise api_error(409, "bin_workflow_conflict", str(exc)) from exc
+        raise api_error(409, exc.code, "", exc.params) from exc
     if worker is not None:
         await service.publish_workflow(worker, workflow)
     return {"workflow": await service.serialize_workflow(workflow)}
@@ -1271,7 +1269,7 @@ async def create_item(
                 "",
             )
         if (dimensions_changed or access_changed) and await bin_service.bin_in_motion(member_bin.id):
-            raise api_error(409, "bin_workflow_conflict", "Wait for the bin to finish moving.")
+            raise api_error(409, "bin_wait_for_move")
     try:
         db_item = await storage_service.create_item(
             barcode=item.barcode,
@@ -1284,7 +1282,7 @@ async def create_item(
             mass_values={k: v for k, v in item.model_dump(exclude_unset=True).items() if k in (*MASS_FIELDS, "weight")},
         )
     except ValidationError as exc:
-        raise api_error(422, "validation_failed", str(exc)) from exc
+        raise api_error(422, exc.code, "", exc.params) from exc
 
     locations = await storage_service.get_item_locations(item.barcode)
 
@@ -1335,12 +1333,12 @@ async def update_item(
                 "",
             )
         if (dimensions_changed or access_changed) and await bin_service.bin_in_motion(member_bin.id):
-            raise api_error(409, "bin_workflow_conflict", "Wait for the bin to finish moving.")
+            raise api_error(409, "bin_wait_for_move")
 
     try:
         validate_mass(item.model_dump(exclude_unset=True), existing.tare_weight if existing else None)
     except ValidationError as exc:
-        raise api_error(422, "validation_failed", str(exc)) from exc
+        raise api_error(422, exc.code, "", exc.params) from exc
 
     updated_item = await storage_service.update_item(
         barcode=barcode,
@@ -1393,11 +1391,7 @@ async def delete_item(
     bin_service = BinStorageService(session)
     in_bin = existing is not None and await bin_service.item_bin(existing.id) is not None
     if existing is not None and await bin_service.item_has_active_workflow(existing.id):
-        raise api_error(
-            409,
-            "bin_workflow_conflict",
-            "Finish the bin task for this item before deleting it.",
-        )
+        raise api_error(409, "bin_task_conflict_delete")
     if in_bin and _is_admin(current_user) is False:
         raise api_error(
             403,

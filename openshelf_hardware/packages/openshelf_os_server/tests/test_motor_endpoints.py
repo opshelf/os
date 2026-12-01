@@ -333,7 +333,7 @@ async def test_x_motion_guard_refusal_is_a_409_not_a_retry_503(client: AsyncClie
 
 	for response in (move, home):
 		assert response.status_code == 409
-		assert response.json()["detail"]["code"] == "rotation_blocked"
+		assert response.json()["detail"]["code"] == "rotation_tool_not_clear"
 
 
 @pytest.mark.anyio
@@ -373,7 +373,7 @@ async def test_rotate_move_with_unhomed_x_outside_the_window_says_where_to_jog_x
 
 	assert response.status_code == 409
 	detail = response.json()["detail"]
-	assert detail["code"] == "rotation_blocked"
+	assert detail["code"] == "rotation_x_window"
 	assert "between 200 and 750 mm" in detail["message"]
 	mock_worker._robot._get_motor_by_name("rotate").move_to_position.assert_not_awaited()
 

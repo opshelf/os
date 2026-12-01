@@ -17,12 +17,16 @@ export type RobotInitComponent = {
 	phase: string;
 	detail: string;
 	reason: string | null;
+	code: string | null;
+	params: Record<string, string | number> | null;
 	updated_at: number | null;
 };
 
 export type RobotInitState = {
 	phase: string;
 	error: string | null;
+	error_code: string | null;
+	error_params: Record<string, string | number> | null;
 	components: RobotInitComponent[];
 };
 

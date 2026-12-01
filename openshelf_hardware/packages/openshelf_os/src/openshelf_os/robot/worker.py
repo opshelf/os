@@ -43,6 +43,7 @@ from openshelf_os.robot.models import (
 from openshelf_os.barcode_service import (
     DEFAULT_BARCODE_PORT,
     BarcodeService,
+    SCANNER_HID_MODE_REASON,
     describe_missing_scanner,
 )
 from hardware.exceptions import MotorSafetyStopError
@@ -700,6 +701,7 @@ class RobotWorker:
             threshold_grams=SCALE_OCCUPIED_THRESHOLD_GRAMS,
             updated_at=datetime.now(timezone.utc).isoformat(),
             error="Could not read the scale. Check its cable.",
+            error_code="scale_unreadable",
         )
 
     def _scale_publish_key(self, scale_status: ScaleStatus) -> str:
@@ -767,7 +769,10 @@ class RobotWorker:
         return await self._barcode.wait_connected(timeout)
 
     def describe_scanner_failure(self) -> str:
-        return describe_missing_scanner()
+        """The code of the served sentence naming why no scanner is usable."""
+        if describe_missing_scanner() == SCANNER_HID_MODE_REASON:
+            return "barcode_scanner_hid_mode"
+        return "barcode_scanner_not_detected"
 
     def get_motor_names(self) -> Dict[str, List[str]]:
         return self._robot.get_motor_names()

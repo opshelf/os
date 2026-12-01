@@ -61,7 +61,9 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 # (component, phase, detail, reason)
-InitProgressReporter = Callable[[str, str, str, Optional[str]], None]
+InitProgressReporter = Callable[
+	[str, str, str, Optional[str], Optional[str], Optional[dict[str, object]]], None
+]
 
 _INIT_MOTOR_COMPONENTS = [
     "x_axis",
@@ -231,7 +233,15 @@ class Robot:
                 extra={"unrecognized_pins": unrecognized},
             )
 
-    def _emit_init(self, component: str, phase: str, detail: str = "", reason: Optional[str] = None) -> None:
+    def _emit_init(
+        self,
+        component: str,
+        phase: str,
+        detail: str = "",
+        reason: Optional[str] = None,
+        code: Optional[str] = None,
+        params: Optional[dict[str, object]] = None,
+    ) -> None:
         # Remembered so a startup safety trip does not relabel a failed component as ready.
         if phase == "failed":
             self._failed_init_components.add(component)
@@ -241,7 +251,7 @@ class Robot:
         if reporter is None:
             return
         try:
-            reporter(component, phase, detail, reason)
+            reporter(component, phase, detail, reason, code, params)
         except Exception:
             pass
 
@@ -253,9 +263,15 @@ class Robot:
         if fridge is not None:
             fridge._init_reporter = reporter
 
-        def _bind(component: str) -> Callable[[str, str, Optional[str]], None]:
-            def _emit(phase: str, detail: str = "", reason: Optional[str] = None) -> None:
-                self._emit_init(component, phase, detail, reason)
+        def _bind(component: str) -> Callable[[str, str, Optional[str], Optional[str]], None]:
+            def _emit(
+                phase: str,
+                detail: str = "",
+                reason: Optional[str] = None,
+                code: Optional[str] = None,
+                params: Optional[dict[str, object]] = None,
+            ) -> None:
+                self._emit_init(component, phase, detail, reason, code, params)
             return _emit
 
         for name in _INIT_MOTOR_COMPONENTS:
@@ -378,10 +394,10 @@ class Robot:
         try:
             await self._connect_controller("motor", self._motorbus, self._bus_settings["motor"])
         except Exception:
-            self._emit_init("motor_bus", "failed", reason="The motor bus did not connect. Check its cable and power.")
+            self._emit_init("motor_bus", "failed", code="motor_bus_connect_failed")
             for name in _INIT_MOTOR_COMPONENTS:
                 if self._get_motor_by_name(name) is not None:
-                    self._emit_init(name, "failed", reason="The motor bus is not connected.")
+                    self._emit_init(name, "failed", code="motor_bus_offline")
             raise
         self._emit_init("motor_bus", "ready")
 
@@ -394,7 +410,7 @@ class Robot:
             await cabinet.configure()
             self._emit_init("cabinet", "ready")
         except Exception as exc:
-            self._emit_init("cabinet", "failed", reason="The cabinet did not start. Check its connection.")
+            self._emit_init("cabinet", "failed", code="cabinet_start_failed")
             if isolate is False:
                 raise
             self._logger.warning("Cabinet configure failed", exc_info=exc)
@@ -520,7 +536,7 @@ class Robot:
             self._emit_init(f"{label}_bus", "ready")
             return True
         except Exception as exc:
-            self._emit_init(f"{label}_bus", "failed", reason=f"The {label} bus did not connect. Check its cable and power.")
+            self._emit_init(f"{label}_bus", "failed", code="bus_connect_failed", params={"name": label})
             if isolate is False:
                 raise
             self._logger.warning("%s bus connect failed", label, exc_info=exc)

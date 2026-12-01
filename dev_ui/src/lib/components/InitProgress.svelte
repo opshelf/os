@@ -1,6 +1,6 @@
 <script lang="ts">
 	import type { RobotInitComponent, RobotInitState } from '$lib';
-	import { t } from '$lib/i18n.svelte';
+	import { errorText, t } from '$lib/i18n.svelte';
 
 	type Props = {
 		init: RobotInitState | null;
@@ -95,7 +95,7 @@
 						<td class="step-status">
 							{t(statusText(component))}
 							{#if state === 'failed' && component.reason}
-								<span class="step-reason">{t(component.reason)}</span>
+								<span class="step-reason">{errorText(component.code ?? undefined, component.reason, component.params ?? undefined)}</span>
 							{/if}
 						</td>
 					</tr>

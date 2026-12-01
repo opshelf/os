@@ -254,6 +254,6 @@ async def move_demo_fridge_door(
 		logger.warning("Fridge door move refused", exc_info=exc)
 		raise api_error(status.HTTP_409_CONFLICT, "tool_not_retracted", "") from exc
 	except (MotorError, HardwareMotorError) as exc:
-		await _raise_motor_error(worker, "The fridge door could not move.", exc, axes=["fridge_door"])
+		await _raise_motor_error(worker, "fridge_door_move_failed", exc, axes=["fridge_door"])
 
 	return SuccessResponse(message=f"fridge door moved to {position}")

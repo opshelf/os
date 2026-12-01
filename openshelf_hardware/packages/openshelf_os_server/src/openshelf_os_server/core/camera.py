@@ -1387,7 +1387,7 @@ async def _probe_camera_for_init(camera_id: str) -> None:
 	manager = camera_registry.get(camera_id)
 
 	if manager is None:
-		tracker.report(component, "failed", reason="The camera is not set up.")
+		tracker.report(component, "failed", code="camera_not_set_up")
 		logger.warning("camera_init_unregistered", camera_id=camera_id)
 		return
 
@@ -1396,7 +1396,7 @@ async def _probe_camera_for_init(camera_id: str) -> None:
 	try:
 		is_delivering_frames = await probe_camera_frames(camera_id)
 	except Exception as e:
-		tracker.report(component, "failed", reason="The camera did not start. Check its cable.")
+		tracker.report(component, "failed", code="camera_start_failed")
 		logger.warning("camera_init_probe_failed", camera_id=camera_id, error=str(e), exc_info=True)
 		return
 
@@ -1406,7 +1406,7 @@ async def _probe_camera_for_init(camera_id: str) -> None:
 		return
 
 	timeout_s = manager.first_frame_timeout
-	tracker.report(component, "failed", reason=f"The camera sent no picture within {timeout_s:.0f} seconds.")
+	tracker.report(component, "failed", code="camera_frame_timeout", params={"seconds": f"{timeout_s:.0f}"})
 	logger.warning("camera_init_no_frames", camera_id=camera_id, timeout_s=timeout_s)
 
 
