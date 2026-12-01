@@ -45,7 +45,7 @@ export const zhCommon: Record<string, string> = {
 	rotate: '旋转',
 	laser: '激光',
 	door: '门',
-	'fridge door': '冷柜门',
+	'fridge door': '冷藏门',
 	'light curtain': '安全光栅',
 	cabinet: '柜门',
 	'command worker': '命令线程',

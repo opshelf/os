@@ -701,9 +701,8 @@
 
 	{#if selectedCamera !== null && isCameraOnline === false}
 		<ErrorMessage
-			message={t('The {name} camera is offline. Check that it is powered and reachable, then refresh.', {
-				name: selectedCamera.id.replace(/_/g, ' ')
-			})}
+			message="The {name} camera is offline. Check that it is powered and reachable, then refresh."
+			params={{ name: selectedCamera.id.replace(/_/g, ' ') }}
 		/>
 	{:else if streamUrl !== '' && streamError === false && isPageVisible === true}
 		<div class="stream-container" class:webcodecs={h264Ready}>
@@ -736,7 +735,7 @@
 		</div>
 	{:else if streamError === true}
 		<ErrorMessage
-			message={t('Unable to display the camera stream. Verify the camera is running.')}
+			message="Unable to display the camera stream. Verify the camera is running."
 		/>
 	{/if}
 {/if}
