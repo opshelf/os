@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { page } from '$app/state';
 	import SizerStatusTab from '$lib/components/sizer/SizerStatusTab.svelte';
+	import { t } from '$lib/i18n.svelte';
 	import { devicePath } from '$lib/nav';
 
 	function tabHref(path: string): string {
@@ -9,13 +10,13 @@
 </script>
 
 <svelte:head>
-	<title>Sizer • Openshelf</title>
+	<title>{t('Sizer • Openshelf')}</title>
 </svelte:head>
 
 <div class="toggle-group">
-	<a class:selected={true} href={tabHref('/sizer/status')}>status</a>
-	<a href={tabHref('/sizer/measurement')}>measurement</a>
-	<a href={tabHref('/sizer/calibration')}>calibration</a>
+	<a class:selected={true} href={tabHref('/sizer/status')}>{t('status')}</a>
+	<a href={tabHref('/sizer/measurement')}>{t('measurement')}</a>
+	<a href={tabHref('/sizer/calibration')}>{t('calibration')}</a>
 </div>
 
 <SizerStatusTab />

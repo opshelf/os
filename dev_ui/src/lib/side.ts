@@ -5,6 +5,8 @@
 // the device's own data (the storage grid's keys), so one build works against
 // devices that speak either vocabulary.
 
+import { t } from '$lib/i18n.svelte';
+
 export type SideIndex = 0 | 1;
 export type SideVocabulary = 'left_right' | 'front_back';
 
@@ -81,15 +83,21 @@ export function sideToken(index: SideIndex, vocabulary: SideVocabulary): string 
 	return index === 0 ? 'left_module' : 'right_module';
 }
 
-export function sideLabel(index: SideIndex, vocabulary: SideVocabulary): string {
+function englishSideLabel(index: SideIndex, vocabulary: SideVocabulary): string {
 	if (vocabulary === 'front_back') {
 		return index === 0 ? 'Front' : 'Back';
 	}
 	return index === 0 ? 'Left' : 'Right';
 }
 
+export function sideLabel(index: SideIndex, vocabulary: SideVocabulary): string {
+	return t(englishSideLabel(index, vocabulary));
+}
+
+// Storage coordinates read as a single module:shelf:cell label (F:0:0), so the initial stays the
+// ASCII letter in Chinese too; it comes from the English word, not the translated label.
 export function sideInitial(index: SideIndex, vocabulary: SideVocabulary): string {
-	return sideLabel(index, vocabulary)[0];
+	return englishSideLabel(index, vocabulary)[0];
 }
 
 // The active vocabulary, inferred from device data. Defaults to the current

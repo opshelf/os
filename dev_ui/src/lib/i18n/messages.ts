@@ -1,0 +1,72 @@
+// Translation lookup for the developer UI, the same shape as the fleet create page: plain string
+// tables, no library. English source strings are the keys, so every string the app already shows
+// in English renders unchanged until a Chinese entry exists for it; the zh/ fragments only ever
+// add Chinese. Robot API errors are keyed by their stable detail.code in errors-zh.ts and fall
+// back to the backend's own English message.
+
+import { zhCommon } from './zh/common.ts';
+import { zhNav } from './zh/nav.ts';
+import { zhStatus } from './zh/status.ts';
+import { zhMotors } from './zh/motors.ts';
+import { zhCamera } from './zh/camera.ts';
+import { zhConfig } from './zh/config.ts';
+import { zhStorage } from './zh/storage.ts';
+import { zhCalibrationA } from './zh/calibration-a.ts';
+import { zhCalibrationB } from './zh/calibration-b.ts';
+import { zhScaleSizer } from './zh/scale-sizer.ts';
+import { zhTools } from './zh/tools.ts';
+import { ZH_BACKEND, ZH_ERRORS } from './zh/errors.ts';
+
+export type Lang = 'en' | 'zh';
+
+export const LANG_COOKIE = 'opshelf_lang';
+
+// Fragment order fixes nothing (English keys never collide across areas with different copy),
+// it only keeps the merged table stable for tests.
+const ZH_TEXT: Record<string, string> = {
+	...zhCommon,
+	...zhNav,
+	...zhStatus,
+	...zhMotors,
+	...zhCamera,
+	...zhConfig,
+	...zhStorage,
+	...zhCalibrationA,
+	...zhCalibrationB,
+	...zhScaleSizer,
+	...zhTools,
+	...ZH_BACKEND
+};
+
+export type Params = Record<string, string | number>;
+
+export function parseLang(value: string | null | undefined): Lang | null {
+	return value === 'en' || value === 'zh' ? value : null;
+}
+
+// Same priority as the fleet dashboard: a ?lang= override first, then the pinned cookie, and
+// English otherwise. Accept-Language is deliberately never consulted: the Chinese Windows
+// installs on the line report en-US.
+export function resolveLang(param: string | null, cookie: string | null): Lang {
+	return parseLang(param) ?? parseLang(cookie) ?? 'en';
+}
+
+export function interpolate(template: string, params?: Params): string {
+	if (params === undefined) {
+		return template;
+	}
+
+	return template.replace(/\{(\w+)\}/g, (match, key: string) =>
+		key in params ? String(params[key]) : match
+	);
+}
+
+export function translate(text: string, lang: Lang, params?: Params): string {
+	const localized = lang === 'zh' ? ZH_TEXT[text] : undefined;
+	return interpolate(localized ?? text, params);
+}
+
+export function translateError(code: string | undefined, fallback: string, lang: Lang): string {
+	const localized = code !== undefined && lang === 'zh' ? ZH_ERRORS[code] : undefined;
+	return localized ?? fallback;
+}

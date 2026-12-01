@@ -19,6 +19,7 @@
 	import { activeVocabulary, activeVocabularyStore, isSideToken, sideIndex, sideLabel } from '$lib/side';
 	import ErrorMessage from '$lib/components/ErrorMessage.svelte';
 	import StatusMessage from '$lib/components/StatusMessage.svelte';
+	import { t } from '$lib/i18n.svelte';
 
 	interface Props {
 		// Accepts any side token the device vocabulary may use; normalized below.
@@ -87,7 +88,10 @@
 	);
 	const blockedCellMessage = $derived(
 		selectedCellData !== null && isSelectedCellTestable === false
-			? `cell ${selectedCellData.cell_idx} is ${selectedCellData.status}; select another cell to run tests`
+			? t('cell {cell} is {status}; select another cell to run tests', {
+					cell: selectedCellData.cell_idx,
+					status: selectedCellData.status
+				})
 			: ''
 	);
 	const actionsDisabled = $derived(
@@ -117,7 +121,7 @@
 			persistSelection();
 		} catch (err) {
 			handleNeedsHomeError(err);
-			loadError = err instanceof Error ? err.message : 'Failed to load storage grid.';
+			loadError = err instanceof Error ? err.message : t('Failed to load storage grid.');
 		} finally {
 			loading = false;
 		}
@@ -343,10 +347,10 @@
 		try {
 			await runCalibrationQuickTest(selectedSide, selectedShelf, selectedCell);
 			await didLoadCalibrationStatus();
-			message = 'Quick test completed.';
+			message = t('Quick test completed.');
 		} catch (err) {
 			handleNeedsHomeError(err);
-			error = err instanceof Error ? err.message : 'Failed to run quick test.';
+			error = err instanceof Error ? err.message : t('Failed to run quick test.');
 		} finally {
 			isRunningQuick = false;
 		}
@@ -361,10 +365,10 @@
 			await runCalibrationCycleTest(selectedSide, selectedShelf, selectedCell);
 			await didLoadStorage();
 			await didLoadCalibrationStatus();
-			message = 'Cycle test completed.';
+			message = t('Cycle test completed.');
 		} catch (err) {
 			handleNeedsHomeError(err);
-			error = err instanceof Error ? err.message : 'Failed to run cycle test.';
+			error = err instanceof Error ? err.message : t('Failed to run cycle test.');
 		} finally {
 			isRunningCycle = false;
 		}
@@ -372,7 +376,7 @@
 
 	async function didClickStore(): Promise<void> {
 		if (selectedCellData === null) {
-			error = 'Selected cell not found.';
+			error = t('Selected cell not found.');
 			return;
 		}
 
@@ -384,10 +388,10 @@
 			await storeItem(selectedSide, selectedShelf, selectedCell, buildMockStoreItem(selectedCellData));
 			await didLoadStorage();
 			await didLoadCalibrationStatus();
-			message = 'Store command requested.';
+			message = t('Store command requested.');
 		} catch (err) {
 			handleNeedsHomeError(err);
-			error = err instanceof Error ? err.message : 'Failed to request store command.';
+			error = err instanceof Error ? err.message : t('Failed to request store command.');
 		} finally {
 			isStoring = false;
 		}
@@ -402,10 +406,10 @@
 			await retrieveItem(selectedSide, selectedShelf, selectedCell);
 			await didLoadStorage();
 			await didLoadCalibrationStatus();
-			message = 'Retrieve command requested.';
+			message = t('Retrieve command requested.');
 		} catch (err) {
 			handleNeedsHomeError(err);
-			error = err instanceof Error ? err.message : 'Failed to request retrieve command.';
+			error = err instanceof Error ? err.message : t('Failed to request retrieve command.');
 		} finally {
 			isRetrieving = false;
 		}
@@ -419,10 +423,10 @@
 		try {
 			const status = await homeToolMotors();
 			applyNeedsHomeStatus(status);
-			message = 'Tool motors homed.';
+			message = t('Tool motors homed.');
 		} catch (err) {
 			handleNeedsHomeError(err);
-			error = err instanceof Error ? err.message : 'Failed to home tool motors.';
+			error = err instanceof Error ? err.message : t('Failed to home tool motors.');
 		} finally {
 			isHoming = false;
 		}
@@ -430,7 +434,7 @@
 </script>
 
 {#if loading === true}
-	<p>loading storage grid...</p>
+	<p>{t('loading storage grid...')}</p>
 {:else if loadError !== ''}
 	<ErrorMessage message={loadError} />
 {:else if storageGrid !== null}
@@ -438,20 +442,20 @@
 		<table>
 			<thead>
 				<tr>
-					<th colspan="3">cell selection</th>
+					<th colspan="3">{t('cell selection')}</th>
 				</tr>
 			</thead>
 			<tbody>
 				<tr>
 					<td>
-						<span class="field-label">side</span>
+						<span class="field-label">{t('side')}</span>
 						<select value={selectedSide} onchange={didChangeSide}>
-							<option value="front_module">{sideLabel(0, vocabulary).toLowerCase()} module</option>
-							<option value="back_module">{sideLabel(1, vocabulary).toLowerCase()} module</option>
+							<option value="front_module">{t('{side} module', { side: sideLabel(0, vocabulary).toLowerCase() })}</option>
+							<option value="back_module">{t('{side} module', { side: sideLabel(1, vocabulary).toLowerCase() })}</option>
 						</select>
 					</td>
 					<td>
-						<span class="field-label">shelf</span>
+						<span class="field-label">{t('shelf')}</span>
 						<select value={selectedShelf} onchange={didChangeShelf}>
 							{#each getShelves() as shelf}
 								<option value={shelf.shelf_idx}>{shelf.shelf_idx}</option>
@@ -459,7 +463,7 @@
 						</select>
 					</td>
 					<td>
-						<span class="field-label">cell</span>
+						<span class="field-label">{t('cell')}</span>
 						<select value={selectedCell} onchange={didChangeCell}>
 							{#each getCells() as cell}
 								<option value={cell.cell_idx} disabled={isCellTestable(cell) === false}>
@@ -472,11 +476,11 @@
 				<tr>
 					<td colspan="3">
 						<div class="action-row">
-							<button type="button" onclick={didClickQuick} disabled={actionsDisabled}>quick</button>
-							<button type="button" onclick={didClickCycle} disabled={actionsDisabled}>cycle</button>
-							<button type="button" onclick={didClickStore} disabled={actionsDisabled}>STORE</button>
+							<button type="button" onclick={didClickQuick} disabled={actionsDisabled}>{t('quick')}</button>
+							<button type="button" onclick={didClickCycle} disabled={actionsDisabled}>{t('cycle')}</button>
+							<button type="button" onclick={didClickStore} disabled={actionsDisabled}>{t('STORE')}</button>
 							<button type="button" onclick={didClickRetrieve} disabled={actionsDisabled}>
-								RETRIEVE
+								{t('RETRIEVE')}
 							</button>
 						</div>
 					</td>
@@ -499,11 +503,11 @@
 {/if}
 
 {#if needsHome === true && needsToolHome === true}
-	<button type="button" onclick={didClickHomeToolMotors} disabled={homingDisabled}>home tool motors</button>
-	<ErrorMessage message={HOME_REQUIRED_MESSAGE} />
+	<button type="button" onclick={didClickHomeToolMotors} disabled={homingDisabled}>{t('home tool motors')}</button>
+	<ErrorMessage message={t(HOME_REQUIRED_MESSAGE)} />
 {:else if needsHome === true}
-	<ErrorMessage message={HOME_REQUIRED_MESSAGE} />
-	<StatusMessage message="Other motors require homing. Use the motors page." />
+	<ErrorMessage message={t(HOME_REQUIRED_MESSAGE)} />
+	<StatusMessage message={t('Other motors require homing. Use the motors page.')} />
 {/if}
 
 <style>

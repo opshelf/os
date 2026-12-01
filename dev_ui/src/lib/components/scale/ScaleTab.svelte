@@ -13,6 +13,7 @@
 	import ErrorMessage from '$lib/components/ErrorMessage.svelte';
 	import StatusMessage from '$lib/components/StatusMessage.svelte';
 	import { robotStatus } from '$lib';
+	import { t } from '$lib/i18n.svelte';
 
 	type ScaleView = 'status' | 'calibration';
 	type ScaleStatus = {
@@ -61,7 +62,7 @@
 			calibrationStatus = await getScaleCalibrationStatus();
 			calibrationError = '';
 		} catch (err) {
-			calibrationError = err instanceof Error ? err.message : 'Failed to read calibration status.';
+			calibrationError = err instanceof Error ? err.message : t('Failed to read calibration status.');
 		}
 	}
 
@@ -76,7 +77,7 @@
 				division = calibrationParams.division < 1 ? 1 : calibrationParams.division;
 			}
 		} catch (err) {
-			calibrationError = err instanceof Error ? err.message : 'Failed to read calibration params.';
+			calibrationError = err instanceof Error ? err.message : t('Failed to read calibration params.');
 		}
 	}
 
@@ -93,14 +94,14 @@
 				division
 			);
 			if (result.success === true) {
-				message = 'Calibration parameters saved.';
+				message = t('Calibration parameters saved.');
 				await fetchCalibrationParams();
 			} else {
-				calibrationError = 'Failed to save calibration parameters.';
+				calibrationError = t('Failed to save calibration parameters.');
 			}
 		} catch (err) {
 			calibrationError =
-				err instanceof Error ? err.message : 'Failed to save calibration parameters.';
+				err instanceof Error ? err.message : t('Failed to save calibration parameters.');
 		} finally {
 			isSavingParams = false;
 		}
@@ -114,13 +115,13 @@
 		try {
 			const result = await calibrateScaleZero();
 			if (result.success === true) {
-				message = 'Zero calibration successful.';
+				message = t('Zero calibration successful.');
 			} else {
-				calibrationError = result.error ?? 'Zero calibration failed.';
+				calibrationError = result.error ?? t('Zero calibration failed.');
 			}
 			await fetchCalibrationStatus();
 		} catch (err) {
-			calibrationError = err instanceof Error ? err.message : 'Failed to calibrate zero.';
+			calibrationError = err instanceof Error ? err.message : t('Failed to calibrate zero.');
 		} finally {
 			isCalibrating = false;
 		}
@@ -134,13 +135,13 @@
 		try {
 			const result = await calibrateScaleWeight();
 			if (result.success === true) {
-				message = 'Weight calibration successful.';
+				message = t('Weight calibration successful.');
 			} else {
-				calibrationError = result.error ?? 'Weight calibration failed.';
+				calibrationError = result.error ?? t('Weight calibration failed.');
 			}
 			await fetchCalibrationStatus();
 		} catch (err) {
-			calibrationError = err instanceof Error ? err.message : 'Failed to calibrate weight.';
+			calibrationError = err instanceof Error ? err.message : t('Failed to calibrate weight.');
 		} finally {
 			isCalibrating = false;
 		}
@@ -154,12 +155,12 @@
 		try {
 			const result = await tareScale();
 			if (result.success === true) {
-				message = 'Tare successful.';
+				message = t('Tare successful.');
 			} else {
-				calibrationError = 'Tare failed.';
+				calibrationError = t('Tare failed.');
 			}
 		} catch (err) {
-			calibrationError = err instanceof Error ? err.message : 'Failed to tare.';
+			calibrationError = err instanceof Error ? err.message : t('Failed to tare.');
 		} finally {
 			isTaring = false;
 		}
@@ -183,14 +184,14 @@
 
 	function formatBoolean(value: boolean | undefined): string {
 		if (value === true) {
-			return 'yes';
+			return t('yes');
 		}
 
 		if (value === false) {
-			return 'no';
+			return t('no');
 		}
 
-		return 'unknown';
+		return t('unknown');
 	}
 
 	function formatHex(value: number): string {
@@ -221,38 +222,38 @@
 </script>
 
 {#if isLoading === true}
-	<p>loading scale data...</p>
+	<p>{t('loading scale data...')}</p>
 {:else if selectedView === 'status'}
 	<div class="scroll-x" style="margin-bottom: 1.5em">
 		<table>
 			<thead>
 				<tr>
-					<th colspan="2">scale reading</th>
+					<th colspan="2">{t('scale reading')}</th>
 				</tr>
 			</thead>
 			<tbody>
 				{#if scaleStatus !== null}
-					<tr><td>weight</td><td>{typeof scaleStatus.weight_grams === 'number' ? `${formatWeight(scaleStatus.weight_grams)} g` : '-'}</td></tr>
-					<tr><td>io box occupied</td><td class:status-error={scaleStatus.occupied === true} class:status-ok={scaleStatus.occupied === false}>{formatBoolean(scaleStatus.occupied)}</td></tr>
-					<tr><td>available</td><td class:status-ok={scaleStatus.available === true} class:status-error={scaleStatus.available === false}>{formatBoolean(scaleStatus.available)}</td></tr>
-					<tr><td>stable</td><td class:status-ok={scaleStatus.stable === true} class:status-error={scaleStatus.stable === false}>{formatBoolean(scaleStatus.stable)}</td></tr>
-					<tr><td>valid</td><td class:status-ok={scaleStatus.valid === true} class:status-error={scaleStatus.valid === false}>{formatBoolean(scaleStatus.valid)}</td></tr>
-					<tr><td>zero</td><td>{formatBoolean(scaleStatus.zero)}</td></tr>
-					<tr><td>overload</td><td class:status-error={scaleStatus.overload === true}>{formatBoolean(scaleStatus.overload)}</td></tr>
-					<tr><td>decimal position</td><td>{scaleStatus.decimal_position ?? '-'}</td></tr>
-					<tr><td>updated at</td><td>{scaleStatus.updated_at ?? '-'}</td></tr>
+					<tr><td>{t('weight')}</td><td>{typeof scaleStatus.weight_grams === 'number' ? `${formatWeight(scaleStatus.weight_grams)} g` : '-'}</td></tr>
+					<tr><td>{t('io box occupied')}</td><td class:status-error={scaleStatus.occupied === true} class:status-ok={scaleStatus.occupied === false}>{formatBoolean(scaleStatus.occupied)}</td></tr>
+					<tr><td>{t('available')}</td><td class:status-ok={scaleStatus.available === true} class:status-error={scaleStatus.available === false}>{formatBoolean(scaleStatus.available)}</td></tr>
+					<tr><td>{t('stable')}</td><td class:status-ok={scaleStatus.stable === true} class:status-error={scaleStatus.stable === false}>{formatBoolean(scaleStatus.stable)}</td></tr>
+					<tr><td>{t('valid')}</td><td class:status-ok={scaleStatus.valid === true} class:status-error={scaleStatus.valid === false}>{formatBoolean(scaleStatus.valid)}</td></tr>
+					<tr><td>{t('zero')}</td><td>{formatBoolean(scaleStatus.zero)}</td></tr>
+					<tr><td>{t('overload')}</td><td class:status-error={scaleStatus.overload === true}>{formatBoolean(scaleStatus.overload)}</td></tr>
+					<tr><td>{t('decimal position')}</td><td>{scaleStatus.decimal_position ?? '-'}</td></tr>
+					<tr><td>{t('updated at')}</td><td>{scaleStatus.updated_at ?? '-'}</td></tr>
 					{#if scaleStatus.error}
-						<tr><td>error</td><td>{scaleStatus.error}</td></tr>
+						<tr><td>{t('error')}</td><td>{scaleStatus.error}</td></tr>
 					{/if}
 				{:else}
-					<tr><td colspan="2">waiting for scale status...</td></tr>
+					<tr><td colspan="2">{t('waiting for scale status...')}</td></tr>
 				{/if}
 			</tbody>
 		</table>
 	</div>
 
 	<div class="action-buttons">
-		<button type="button" onclick={didClickTare} disabled={isTaring === true}>tare</button>
+		<button type="button" onclick={didClickTare} disabled={isTaring === true}>{t('tare')}</button>
 	</div>
 
 	{#if message !== ''}
@@ -265,34 +266,34 @@
 {:else}
 	<div class="scroll-x" style="margin-bottom: 1.5em">
 		<table>
-			<thead><tr><th colspan="2">calibration status</th></tr></thead>
+			<thead><tr><th colspan="2">{t('calibration status')}</th></tr></thead>
 			<tbody>
 				{#if calibrationStatus !== null}
-					<tr><td>zero calibrated</td><td class:status-ok={calibrationStatus.zero_ok === true} class:status-error={calibrationStatus.zero_ok === false}>{calibrationStatus.zero_ok ? 'yes' : 'no'}</td></tr>
-					<tr><td>weight calibrated</td><td class:status-ok={calibrationStatus.weight_ok === true} class:status-error={calibrationStatus.weight_ok === false}>{calibrationStatus.weight_ok ? 'yes' : 'no'}</td></tr>
-					<tr><td>raw status</td><td>{formatHex(calibrationStatus.raw)}</td></tr>
+					<tr><td>{t('zero calibrated')}</td><td class:status-ok={calibrationStatus.zero_ok === true} class:status-error={calibrationStatus.zero_ok === false}>{calibrationStatus.zero_ok ? t('yes') : t('no')}</td></tr>
+					<tr><td>{t('weight calibrated')}</td><td class:status-ok={calibrationStatus.weight_ok === true} class:status-error={calibrationStatus.weight_ok === false}>{calibrationStatus.weight_ok ? t('yes') : t('no')}</td></tr>
+					<tr><td>{t('raw status')}</td><td>{formatHex(calibrationStatus.raw)}</td></tr>
 				{:else if calibrationError === ''}
-					<tr><td colspan="2">loading...</td></tr>
+					<tr><td colspan="2">{t('loading...')}</td></tr>
 				{/if}
 			</tbody>
-			<thead><tr><th colspan="2">calibration parameters</th></tr></thead>
+			<thead><tr><th colspan="2">{t('calibration parameters')}</th></tr></thead>
 			<tbody>
-				<tr><td>full scale (g)</td><td><input type="number" bind:value={fullScale} min="1" max="100000" /></td></tr>
-				<tr><td>calibration weight (g)</td><td><input type="number" bind:value={calibrationWeight} min="1" max="100000" /></td></tr>
-				<tr><td>precision (0-3)</td><td><input type="number" bind:value={precision} min="0" max="3" /></td></tr>
-				<tr><td>division</td><td><input type="number" bind:value={division} min="1" max="100" /></td></tr>
+				<tr><td>{t('full scale (g)')}</td><td><input type="number" bind:value={fullScale} min="1" max="100000" /></td></tr>
+				<tr><td>{t('calibration weight (g)')}</td><td><input type="number" bind:value={calibrationWeight} min="1" max="100000" /></td></tr>
+				<tr><td>{t('precision (0-3)')}</td><td><input type="number" bind:value={precision} min="0" max="3" /></td></tr>
+				<tr><td>{t('division')}</td><td><input type="number" bind:value={division} min="1" max="100" /></td></tr>
 			</tbody>
 		</table>
 	</div>
 
 	<div class="action-buttons">
-		<button type="button" onclick={didClickRefresh} disabled={isRefreshing === true || isCalibrating === true || isSavingParams === true}>refresh</button>
-		<button type="button" onclick={didClickSaveParams} disabled={isSavingParams === true || isCalibrating === true}>save params</button>
+		<button type="button" onclick={didClickRefresh} disabled={isRefreshing === true || isCalibrating === true || isSavingParams === true}>{t('refresh')}</button>
+		<button type="button" onclick={didClickSaveParams} disabled={isSavingParams === true || isCalibrating === true}>{t('save params')}</button>
 	</div>
 
 	<div class="calibration-buttons">
-		<button type="button" class="calibrate-button" onclick={didClickCalibrateZero} disabled={isCalibrating === true || isSavingParams === true}>1. calibrate zero (empty scale)</button>
-		<button type="button" class="calibrate-button" onclick={didClickCalibrateWeight} disabled={isCalibrating === true || isSavingParams === true}>2. calibrate weight (place {calibrationWeight}g)</button>
+		<button type="button" class="calibrate-button" onclick={didClickCalibrateZero} disabled={isCalibrating === true || isSavingParams === true}>{t('1. calibrate zero (empty scale)')}</button>
+		<button type="button" class="calibrate-button" onclick={didClickCalibrateWeight} disabled={isCalibrating === true || isSavingParams === true}>{t('2. calibrate weight (place {weight}g)', { weight: calibrationWeight })}</button>
 	</div>
 
 	{#if message !== ''}

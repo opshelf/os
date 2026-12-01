@@ -2,6 +2,7 @@
 	import { error } from '@sveltejs/kit';
 	import { page } from '$app/state';
 	import CalibrationPage from '$lib/components/calibration/CalibrationPage.svelte';
+	import { t } from '$lib/i18n.svelte';
 
 	type CalibrationView =
 		| 'layout'
@@ -29,7 +30,7 @@
 		const view = viewParam ? views[viewParam] : undefined;
 
 		if (view === undefined) {
-			error(404, 'Calibration tab not found.');
+			error(404, t('Calibration tab not found.'));
 		}
 
 		return view;
@@ -37,7 +38,7 @@
 </script>
 
 <svelte:head>
-	<title>Storage • Openshelf</title>
+	<title>{t('Storage • Openshelf')}</title>
 </svelte:head>
 
 <CalibrationPage {selectedView} />

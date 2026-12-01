@@ -1,4 +1,6 @@
 // Schema-driven tree model for the config editor page. Pure functions; the page owns state.
+// Node tests import this file directly, so it stays free of `$lib/i18n.svelte` (runes + $app
+// imports): operator copy leaves these helpers as {text, params} and the page renders it with t().
 
 export type JsonValue = null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue };
 export type PathKey = string | number;
@@ -396,25 +398,33 @@ export function boundsHint(field: Field): string {
 	return parts.join(' ');
 }
 
-/** Immediate check of a typed value against the schema bounds; the server has the final word. */
-export function localIssue(field: Field, value: JsonValue | undefined): string | null {
+/** Operator copy not yet run through t(): the template key and its {placeholder} params. */
+export type IssueCopy = { text: string; params?: Record<string, string | number> };
+
+/** Immediate check of a typed value against the schema bounds; the server has the final word.
+ *  Returns untranslated copy for the page to render with t(). */
+export function localIssue(field: Field, value: JsonValue | undefined): IssueCopy | null {
 	if (value === undefined) {
 		return null;
 	}
 	if (value === null) {
-		return field.nullable ? null : 'A value is required.';
+		return field.nullable ? null : { text: 'A value is required.' };
 	}
 	if (field.kind === 'integer' || field.kind === 'number') {
 		if (typeof value !== 'number' || Number.isFinite(value) === false) {
-			return 'Enter a number.';
+			return { text: 'Enter a number.' };
 		}
 		if (field.kind === 'integer' && Number.isInteger(value) === false) {
-			return 'Enter a whole number.';
+			return { text: 'Enter a whole number.' };
 		}
-		if (field.min !== undefined && value < field.min) return `Must be ≥ ${field.min}.`;
-		if (field.minExclusive !== undefined && value <= field.minExclusive) return `Must be > ${field.minExclusive}.`;
-		if (field.max !== undefined && value > field.max) return `Must be ≤ ${field.max}.`;
-		if (field.maxExclusive !== undefined && value >= field.maxExclusive) return `Must be < ${field.maxExclusive}.`;
+		if (field.min !== undefined && value < field.min) return { text: 'Must be ≥ {min}.', params: { min: field.min } };
+		if (field.minExclusive !== undefined && value <= field.minExclusive) {
+			return { text: 'Must be > {min}.', params: { min: field.minExclusive } };
+		}
+		if (field.max !== undefined && value > field.max) return { text: 'Must be ≤ {max}.', params: { max: field.max } };
+		if (field.maxExclusive !== undefined && value >= field.maxExclusive) {
+			return { text: 'Must be < {max}.', params: { max: field.maxExclusive } };
+		}
 	}
 	return null;
 }

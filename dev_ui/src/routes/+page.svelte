@@ -11,6 +11,7 @@
 		type SafetyComponent
 	} from '$lib';
 	import ErrorMessage from '$lib/components/ErrorMessage.svelte';
+	import { t } from '$lib/i18n.svelte';
 	import InitProgress from '$lib/components/InitProgress.svelte';
 	import { activeVocabulary, sideIndex, sideInitial, vocabularyOfToken } from '$lib/side';
 	import { postToast } from '$lib/toasts';
@@ -144,7 +145,7 @@
 		try {
 			await acknowledgeSafety();
 		} catch (err) {
-			postToast('error', err instanceof Error ? err.message : 'The acknowledgement failed.');
+			postToast('error', err instanceof Error ? err.message : t('The acknowledgement failed.'));
 		} finally {
 			isAcknowledgingSafety = false;
 		}
@@ -156,7 +157,7 @@
 		try {
 			await controlCabinetRelease('release');
 		} catch (err) {
-			postToast('error', err instanceof Error ? err.message : 'The cabinet did not unlock.');
+			postToast('error', err instanceof Error ? err.message : t('The cabinet did not unlock.'));
 		} finally {
 			isUnlockingCabinet = false;
 		}
@@ -170,7 +171,8 @@
 		try {
 			await setBypassSafetyGuard(shouldBypassSafetyGuard);
 		} catch (err) {
-			safetyOverrideError = err instanceof Error ? err.message : 'Failed to update safety override.';
+			safetyOverrideError =
+				err instanceof Error ? err.message : t('Failed to update safety override.');
 		} finally {
 			isUpdatingSafetyOverride = false;
 		}
@@ -184,7 +186,7 @@
 		try {
 			await setBypassSafetyComponent(component, shouldBypass);
 		} catch (err) {
-			const message = err instanceof Error ? err.message : 'Failed to update safety override.';
+			const message = err instanceof Error ? err.message : t('Failed to update safety override.');
 			componentErrors = { ...componentErrors, [component]: message };
 		} finally {
 			componentUpdating = { ...componentUpdating, [component]: false };
@@ -201,7 +203,7 @@
 				body: JSON.stringify({ command: 'home' })
 			});
 		} catch (err) {
-			postToast('error', err instanceof Error ? err.message : 'The home command failed.');
+			postToast('error', err instanceof Error ? err.message : t('The home command failed.'));
 		} finally {
 			isHomingRobot = false;
 		}
@@ -215,7 +217,7 @@
 			const data = await apiFetch<{ home_on_init: boolean }>('/system/home-on-init');
 			homeOnInit = data.home_on_init;
 		} catch (err) {
-			homeOnInitError = err instanceof Error ? err.message : 'Failed to load homing setting.';
+			homeOnInitError = err instanceof Error ? err.message : t('Failed to load homing setting.');
 		} finally {
 			isLoadingHomeOnInit = false;
 		}
@@ -234,7 +236,7 @@
 			});
 			homeOnInit = data.home_on_init;
 		} catch (err) {
-			homeOnInitError = err instanceof Error ? err.message : 'Failed to update homing setting.';
+			homeOnInitError = err instanceof Error ? err.message : t('Failed to update homing setting.');
 		} finally {
 			isUpdatingHomeOnInit = false;
 		}
@@ -246,7 +248,8 @@
 		try {
 			sentryReporting = await apiFetch<SentryReporting>('/system/sentry-reporting');
 		} catch (err) {
-			sentryReportingError = err instanceof Error ? err.message : 'Failed to load Sentry setting.';
+			sentryReportingError =
+				err instanceof Error ? err.message : t('Failed to load Sentry setting.');
 		}
 	}
 
@@ -262,7 +265,8 @@
 				body: JSON.stringify({ enabled: !sentryReporting.enabled })
 			});
 		} catch (err) {
-			sentryReportingError = err instanceof Error ? err.message : 'Failed to update Sentry setting.';
+			sentryReportingError =
+				err instanceof Error ? err.message : t('Failed to update Sentry setting.');
 		} finally {
 			isUpdatingSentryReporting = false;
 		}
@@ -280,7 +284,7 @@
 				isRestartingApi = false;
 			}, RESTART_BUTTON_RESET_MS);
 		} catch (err) {
-			restartApiError = err instanceof Error ? err.message : 'Failed to restart API.';
+			restartApiError = err instanceof Error ? err.message : t('Failed to restart API.');
 			isRestartingApi = false;
 		}
 	}
@@ -379,7 +383,7 @@
 </script>
 
 <svelte:head>
-	<title>Status • Openshelf</title>
+	<title>{t('Status • Openshelf')}</title>
 </svelte:head>
 
 {#if $robotInit !== null && $robotInit.phase !== 'ready' && $robotInit.phase !== 'disabled'}
@@ -392,25 +396,25 @@
 			<table>
 				<thead>
 					<tr>
-						<th colspan="2">system information</th>
+						<th colspan="2">{t('system information')}</th>
 					</tr>
 				</thead>
 				<tbody>
 					<tr>
-						<td class="label-cell">device id</td>
-						<td class="value-cell">{deviceId || 'loading...'}</td>
+						<td class="label-cell">{t('device id')}</td>
+						<td class="value-cell">{deviceId || t('loading...')}</td>
 					</tr>
 					<tr>
-						<td class="label-cell">device alias</td>
+						<td class="label-cell">{t('device alias')}</td>
 						<td class="value-cell">{deviceAlias || '—'}</td>
 					</tr>
 					<tr>
-						<td class="label-cell">operating mode</td>
+						<td class="label-cell">{t('operating mode')}</td>
 						<td class="value-cell">{operatingMode || '—'}</td>
 					</tr>
 					<tr>
-						<td class="label-cell">lan ip</td>
-						<td class="value-cell">{lanIp || 'loading...'}</td>
+						<td class="label-cell">{t('lan ip')}</td>
+						<td class="value-cell">{lanIp || t('loading...')}</td>
 					</tr>
 				</tbody>
 			</table>
@@ -420,26 +424,26 @@
 			<table>
 				<thead>
 					<tr>
-						<th colspan="2">control loop override</th>
+						<th colspan="2">{t('control loop override')}</th>
 					</tr>
 				</thead>
 				<tbody>
 					<tr>
-						<td class="label-cell">homing on startup</td>
+						<td class="label-cell">{t('homing on startup')}</td>
 						<td class="value-cell">
 							<div class="status-action-cell">
 								<span
 									>{isLoadingHomeOnInit === true
-										? 'loading...'
+										? t('loading...')
 										: homeOnInit
-											? 'enabled'
-											: 'disabled'}</span
+											? t('enabled')
+											: t('disabled')}</span
 								>
 								<button
 									disabled={isLoadingHomeOnInit === true || isUpdatingHomeOnInit === true}
 									onclick={didClickHomeOnInit}
 								>
-									{homeOnInit ? 'DISABLE' : 'ENABLE'}
+									{homeOnInit ? t('DISABLE') : t('ENABLE')}
 								</button>
 							</div>
 							{#if homeOnInitError !== ''}
@@ -448,19 +452,24 @@
 						</td>
 					</tr>
 					<tr>
-						<td class="label-cell">sentry error reporting</td>
+						<td class="label-cell">{t('sentry error reporting')}</td>
 						<td class="value-cell">
 							<div class="status-action-cell">
 								<span
 									>{sentryReporting === null
-										? 'loading...'
-										: `${sentryReporting.enabled ? 'enabled' : 'disabled'}${sentryReporting.initialized ? '' : ' (sdk not initialized)'}`}</span
+										? t('loading...')
+										: t(
+												sentryReporting.initialized
+													? '{state}'
+													: '{state} (sdk not initialized)',
+												{ state: t(sentryReporting.enabled ? 'enabled' : 'disabled') }
+											)}</span
 								>
 								<button
 									disabled={sentryReporting === null || isUpdatingSentryReporting === true}
 									onclick={didClickSentryReporting}
 								>
-									{sentryReporting?.enabled ? 'DISABLE' : 'ENABLE'}
+									{sentryReporting?.enabled ? t('DISABLE') : t('ENABLE')}
 								</button>
 							</div>
 							{#if sentryReportingError !== ''}
@@ -470,17 +479,17 @@
 					</tr>
 					{#if $robotStatus}
 						<tr>
-							<td class="label-cell">bypass safety guard</td>
+							<td class="label-cell">{t('bypass safety guard')}</td>
 							<td class="value-cell">
 								<div class="status-action-cell">
 									<span class:enabled-danger={getBypassSafetyGuard() === true}>
-										{getBypassSafetyGuard() ? 'enabled' : 'disabled'}
+										{getBypassSafetyGuard() ? t('enabled') : t('disabled')}
 									</span>
 									<button
 										disabled={isUpdatingSafetyOverride === true}
 										onclick={didClickBypassSafetyGuard}
 									>
-										{getBypassSafetyGuard() ? 'DISABLE' : 'ENABLE'}
+										{getBypassSafetyGuard() ? t('DISABLE') : t('ENABLE')}
 									</button>
 								</div>
 								{#if safetyOverrideError !== ''}
@@ -490,17 +499,17 @@
 						</tr>
 						{#each safetyComponents as component (component.key)}
 							<tr>
-								<td class="label-cell">{component.label}</td>
+								<td class="label-cell">{t(component.label)}</td>
 								<td class="value-cell">
 									<div class="status-action-cell">
 										<span class:enabled-danger={getComponentBypass(component.key) === true}>
-											{getComponentBypass(component.key) ? 'enabled' : 'disabled'}
+											{getComponentBypass(component.key) ? t('enabled') : t('disabled')}
 										</span>
 										<button
 											disabled={componentUpdating[component.key] === true}
 											onclick={() => didClickBypassComponent(component.key)}
 										>
-											{getComponentBypass(component.key) ? 'DISABLE' : 'ENABLE'}
+											{getComponentBypass(component.key) ? t('DISABLE') : t('ENABLE')}
 										</button>
 									</div>
 									{#if componentErrors[component.key] !== ''}
@@ -521,18 +530,18 @@
 				<table>
 					<thead>
 						<tr>
-							<th colspan="2">robot state</th>
+							<th colspan="2">{t('robot state')}</th>
 						</tr>
 					</thead>
 					<tbody>
 						<tr>
-							<td class="label-cell">worker running</td>
+							<td class="label-cell">{t('worker running')}</td>
 							<td class="value-cell">
 								<div class="status-action-cell">
-									<span>{$robotStatus.running ? 'yes' : 'no'}</span>
+									<span>{$robotStatus.running ? t('yes') : t('no')}</span>
 									<button
 										disabled={isRestartingApi === true}
-										onclick={didClickRestartApi}>RESTART</button
+										onclick={didClickRestartApi}>{t('RESTART')}</button
 									>
 								</div>
 								{#if restartApiError !== ''}
@@ -541,67 +550,75 @@
 							</td>
 						</tr>
 						<tr>
-							<td class="label-cell">io box</td>
-							<td class="value-cell">{getIoBoxOccupied() ? 'occupied' : 'empty'}</td>
+							<td class="label-cell">{t('io box')}</td>
+							<td class="value-cell">
+								{getIoBoxOccupied() ? t('occupied') : t('empty')}
+							</td>
 						</tr>
 						<tr>
-							<td class="label-cell">light curtain</td>
+							<td class="label-cell">{t('light curtain')}</td>
 							<td class="value-cell">
 								{#if getLightCurtainBlocked() === null}
-									disabled
+									{t('disabled')}
 								{:else if getLightCurtainBlocked() === true}
-									blocked
+									{t('blocked')}
 								{:else if getLightCurtainBlocked() === false}
-									clear
+									{t('clear')}
 								{:else}
-									unknown
+									{t('unknown')}
 								{/if}
 							</td>
 						</tr>
 						<tr>
-							<td class="label-cell">cabinet</td>
+							<td class="label-cell">{t('cabinet')}</td>
 							<td class="value-cell">
 								<div class="status-action-cell">
-									<span>{getCabinetStatus()}</span>
+									<span>{t(getCabinetStatus())}</span>
 									<button
 										disabled={isUnlockingCabinet === true || getCabinetStatus() !== 'closed'}
-										onclick={didClickCabinetUnlock}>UNLOCK</button
+										onclick={didClickCabinetUnlock}>{t('UNLOCK')}</button
 									>
 								</div>
 							</td>
 						</tr>
 						<tr>
-							<td class="label-cell">home required</td>
+							<td class="label-cell">{t('home required')}</td>
 							<td class="value-cell">
 								<div class="status-action-cell">
 									<span>
 										{#if $robotStatus.needs_home}
-											yes
+											{t('yes')}
 										{:else}
-											no
+											{t('no')}
 										{/if}
 									</span>
 									<button
 										disabled={$robotStatus.needs_home !== true || isHomingRobot === true}
-										onclick={didClickHome}>HOME</button
+										onclick={didClickHome}>{t('HOME')}</button
 									>
 								</div>
 							</td>
 						</tr>
 						<tr>
-							<td class="label-cell">ack required</td>
+							<td class="label-cell">{t('ack required')}</td>
 							<td class="value-cell">
 								<div class="status-action-cell">
 									<span>
 										{#if getSafetyAwaitingAck()}
-											yes{getSafetyCanAcknowledge() !== true ? ` (${getSafetyActiveSources().map((source) => source.replace(/_/g, ' ')).join(', ')})` : ''}
+											{getSafetyCanAcknowledge() !== true
+												? t('yes ({sources})', {
+														sources: getSafetyActiveSources()
+															.map((source) => source.replace(/_/g, ' '))
+															.join(', ')
+													})
+												: t('yes')}
 										{:else}
-											no
+											{t('no')}
 										{/if}
 									</span>
 									<button
 										disabled={getSafetyCanAcknowledge() !== true || isAcknowledgingSafety === true}
-										onclick={didClickAcknowledgeSafety}>ACK</button
+										onclick={didClickAcknowledgeSafety}>{t('ACK')}</button
 									>
 								</div>
 							</td>
@@ -615,7 +632,7 @@
 					<table>
 						<thead>
 							<tr>
-								<th colspan="2">current command</th>
+								<th colspan="2">{t('current command')}</th>
 							</tr>
 						</thead>
 						<tbody>

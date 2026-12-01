@@ -7,6 +7,8 @@
  * units. Decoded frames are drawn onto a caller-provided canvas.
  */
 
+import { t } from '$lib/i18n.svelte';
+
 export function isWebCodecsAvailable(): boolean {
 	if (typeof globalThis === 'undefined') {
 		return false;
@@ -219,7 +221,7 @@ export class H264StreamPlayer {
 			}
 
 			if (support.supported !== true) {
-				this.fail(`codec ${header.codec} is not supported`);
+				this.fail(t('codec {codec} is not supported', { codec: header.codec }));
 				return;
 			}
 
@@ -259,7 +261,7 @@ export class H264StreamPlayer {
 				this.pushAccessUnit(unit);
 			}
 		} catch (error) {
-			this.fail(error instanceof Error ? error.message : 'H264 decoder failed to start.');
+			this.fail(error instanceof Error ? error.message : t('H264 decoder failed to start.'));
 		}
 	}
 
@@ -328,7 +330,7 @@ export class H264StreamPlayer {
 
 			decoder.decode(chunk);
 		} catch (error) {
-			this.fail(error instanceof Error ? error.message : 'H264 decode failed.');
+			this.fail(error instanceof Error ? error.message : t('H264 decode failed.'));
 		}
 	}
 

@@ -12,6 +12,7 @@
 	} from '$lib/api';
 	import { createReconnectingEventSource, type ReconnectingEventSource } from '$lib/sse';
 	import { postToast } from '$lib/toasts';
+	import { t } from '$lib/i18n.svelte';
 
 	const CONFIG_STORAGE_KEY = 'opshelf.calibration.cycle-test.config';
 	const MODES: { value: CycleTestMode; label: string }[] = [
@@ -67,7 +68,7 @@
 		try {
 			applySnapshot(await getCycleTest());
 		} catch (err) {
-			postToast('error', err instanceof Error ? err.message : 'Failed to load cycle test state.');
+			postToast('error', err instanceof Error ? err.message : t('Failed to load cycle test state.'));
 		}
 	}
 
@@ -128,10 +129,10 @@
 		const result = run.results.find((item) => item.passed === false);
 
 		if (result === undefined || result.error === null) {
-			return 'The cycle test failed.';
+			return t('The cycle test failed.');
 		}
 
-		return `Failed at ${result.cell}: ${result.error.replace(/\.+$/, '')}.`;
+		return t('Failed at {cell}: {error}.', { cell: result.cell, error: result.error.replace(/\.+$/, '') });
 	}
 
 	// Indexes on these devices are single digits, so "b32" becomes "B:3:2" as it is typed.
@@ -250,20 +251,23 @@
 		const field = invalidField();
 
 		if (field !== null) {
-			postToast('error', `Enter the ${field} in the format the placeholder shows.`);
+			postToast(
+				'error',
+				t('Enter the {field} in the format the placeholder shows.', { field })
+			);
 			return;
 		}
 
 		persistConfig();
-		await request(() => startCycleTest(buildConfig()), 'Failed to start the cycle test.');
+		await request(() => startCycleTest(buildConfig()), t('Failed to start the cycle test.'));
 	}
 
 	function didClickContinue(): Promise<void> {
-		return request(continueCycleTest, 'Failed to continue the cycle test.');
+		return request(continueCycleTest, t('Failed to continue the cycle test.'));
 	}
 
 	function didClickAbort(): Promise<void> {
-		return request(abortCycleTest, 'Failed to abort the cycle test.');
+		return request(abortCycleTest, t('Failed to abort the cycle test.'));
 	}
 
 </script>
@@ -272,26 +276,26 @@
 	<table>
 		<thead>
 			<tr>
-				<th colspan="3">cycle test</th>
+				<th colspan="3">{t('cycle test')}</th>
 			</tr>
 		</thead>
 		<tbody>
 			<tr>
 				<td>
-					<span class="field-label">mode</span>
+					<span class="field-label">{t('mode')}</span>
 					<select bind:value={mode} disabled={isActive}>
 						{#each MODES as item}
-							<option value={item.value}>{item.label}</option>
+							<option value={item.value}>{t(item.label)}</option>
 						{/each}
 					</select>
 				</td>
 				<td colspan="2">
-					<span class="field-label">loop</span>
+					<span class="field-label">{t('loop')}</span>
 					<div class="inline">
 						<select bind:value={loop} disabled={isActive}>
-							<option value="once">once</option>
-							<option value="count">times</option>
-							<option value="forever">until abort</option>
+							<option value="once">{t('once')}</option>
+							<option value="count">{t('times')}</option>
+							<option value="forever">{t('until abort')}</option>
 						</select>
 						{#if loop === 'count'}
 							<input type="number" min="1" class="short" bind:value={loopCount} disabled={isActive} />
@@ -335,27 +339,27 @@
 			</tr>
 			<tr>
 				<td colspan="3">
-					<label class="toggle"><input type="checkbox" bind:checked={shuffle} disabled={isActive} /><span>shuffle</span></label>
+					<label class="toggle"><input type="checkbox" bind:checked={shuffle} disabled={isActive} /><span>{t('shuffle')}</span></label>
 				</td>
 			</tr>
 			<tr>
 				<td colspan="3">
-					<label class="toggle"><input type="checkbox" bind:checked={step} disabled={isActive} /><span>pause after each cell</span></label>
+					<label class="toggle"><input type="checkbox" bind:checked={step} disabled={isActive} /><span>{t('pause after each cell')}</span></label>
 				</td>
 			</tr>
 			<tr>
 				<td colspan="3">
 					<div class="inline">
-						<button type="button" onclick={didClickStart} disabled={isActive || isRequesting}>start</button>
+						<button type="button" onclick={didClickStart} disabled={isActive || isRequesting}>{t('start')}</button>
 						<button
 							type="button"
 							onclick={didClickContinue}
 							disabled={snapshot?.state !== 'paused' || isRequesting}
 						>
-							continue
+							{t('continue')}
 						</button>
 						<button type="button" onclick={didClickAbort} disabled={isActive === false || snapshot?.aborting === true || isRequesting}>
-							abort
+							{t('abort')}
 						</button>
 					</div>
 				</td>
@@ -369,66 +373,66 @@
 		<table>
 			<thead>
 				<tr>
-					<th colspan="2">test progress</th>
+					<th colspan="2">{t('test progress')}</th>
 				</tr>
 			</thead>
 			<tbody>
 				<tr>
-					<td>state</td>
+					<td>{t('state')}</td>
 					<td>{snapshot.state}{snapshot.current !== null ? ` ${snapshot.current}` : ''}</td>
 				</tr>
 				{#if snapshot.config?.loop !== null && snapshot.config?.loop !== undefined}
 					<tr>
-						<td>loop</td>
-						<td>{snapshot.loop}{snapshot.config.loop > 0 ? ` of ${snapshot.config.loop}` : ''}</td>
+						<td>{t('loop')}</td>
+						<td>{snapshot.config.loop > 0 ? t('{loop} of {total}', { loop: snapshot.loop, total: snapshot.config.loop }) : snapshot.loop}</td>
 					</tr>
 				{/if}
 				<tr>
-					<td>passed</td>
+					<td>{t('passed')}</td>
 					<td>{passedCount}</td>
 				</tr>
 				{#if snapshot.total > 0}
 					<tr>
-						<td>remaining</td>
+						<td>{t('remaining')}</td>
 						<td>{snapshot.total - doneCount}</td>
 					</tr>
 				{/if}
 				<tr>
-					<td>loops completed</td>
+					<td>{t('loops completed')}</td>
 					<td>{snapshot.loops_passed}</td>
 				</tr>
 				<tr>
-					<td>cycles completed</td>
+					<td>{t('cycles completed')}</td>
 					<td>{snapshot.cycles}</td>
 				</tr>
 				<tr>
-					<td>failures</td>
+					<td>{t('failures')}</td>
 					<td class:fail={snapshot.failures > 0}>{snapshot.failures}</td>
 				</tr>
 				<tr>
-					<td>elapsed</td>
+					<td>{t('elapsed')}</td>
 					<td>{formatDuration(elapsedS)}</td>
 				</tr>
 				{#if snapshot.cycle_avg_s !== null}
 					<tr>
-						<td>avg cycle</td>
+						<td>{t('avg cycle')}</td>
 						<td>{snapshot.cycle_avg_s.toFixed(1)} s</td>
 					</tr>
 				{/if}
 				{#if failedResult !== null}
 					<tr>
-						<td>failed</td>
+						<td>{t('failed')}</td>
 						<td class="fail">{failedResult.cell}{failedResult.error !== null ? `: ${failedResult.error}` : ''}</td>
 					</tr>
 				{/if}
 				{#if snapshot.hardware_fault !== null}
 					<tr>
-						<td>hardware fault</td>
+						<td>{t('hardware fault')}</td>
 						<td class="fail">{snapshot.hardware_fault}</td>
 					</tr>
 				{:else if snapshot.error !== null}
 					<tr>
-						<td>error</td>
+						<td>{t('error')}</td>
 						<td class="fail">{snapshot.error}</td>
 					</tr>
 				{/if}

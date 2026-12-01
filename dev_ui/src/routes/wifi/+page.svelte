@@ -2,6 +2,7 @@
 	import { browser } from '$app/environment';
 	import { onMount } from 'svelte';
 	import { scanWifiNetworks, connectWifi, type WifiNetwork } from '$lib/api';
+	import { t } from '$lib/i18n.svelte';
 	import ErrorMessage from '$lib/components/ErrorMessage.svelte';
 	import StatusMessage from '$lib/components/StatusMessage.svelte';
 
@@ -29,7 +30,7 @@
 			networks = result.networks;
 			prefillFromActiveNetwork();
 		} catch (err) {
-			error = err instanceof Error ? err.message : 'Failed to scan networks.';
+			error = err instanceof Error ? err.message : t('Failed to scan networks.');
 		} finally {
 			isScanning = false;
 		}
@@ -85,12 +86,12 @@
 
 	async function didClickSave(): Promise<void> {
 		if (ssid.trim() === '') {
-			error = 'Enter a network name.';
+			error = t('Enter a network name.');
 			return;
 		}
 
 		if (password === '' && isSelectedOpenNetwork() === false) {
-			error = 'Enter a password.';
+			error = t('Enter a password.');
 			return;
 		}
 
@@ -103,7 +104,7 @@
 			message = result.message;
 			password = '';
 		} catch (err) {
-			error = err instanceof Error ? err.message : 'Failed to connect.';
+			error = err instanceof Error ? err.message : t('Failed to connect.');
 		} finally {
 			isConnecting = false;
 			if (rescanTimer !== null) {
@@ -133,19 +134,19 @@
 </script>
 
 <svelte:head>
-	<title>Wifi • Openshelf</title>
+	<title>{t('Wifi • Openshelf')}</title>
 </svelte:head>
 
 <div class="scroll-x">
 	<table class="connect-table">
 		<thead>
 			<tr>
-				<th colspan="2">connect</th>
+				<th colspan="2">{t('connect')}</th>
 			</tr>
 		</thead>
 		<tbody>
 			<tr>
-				<td>network</td>
+				<td>{t('network')}</td>
 				<td>
 					<input
 						type="text"
@@ -157,11 +158,11 @@
 				</td>
 			</tr>
 			<tr>
-				<td>password</td>
+				<td>{t('password')}</td>
 				<td>
 					<input
 						type="password"
-						placeholder="password"
+						placeholder={t('password')}
 						bind:value={password}
 						bind:this={passwordInput}
 						disabled={isConnecting === true}
@@ -174,31 +175,33 @@
 
 <div class="action-buttons">
 	<button type="button" on:click={didClickSave} disabled={isConnecting === true}>
-		save
+		{t('save')}
 	</button>
-	<button type="button" on:click={didClickReset} disabled={isConnecting === true}>reset</button>
+	<button type="button" on:click={didClickReset} disabled={isConnecting === true}>
+		{t('reset')}
+	</button>
 	<button type="button" on:click={didClickRefresh} disabled={isScanning === true}>
-		refresh
+		{t('refresh')}
 	</button>
 </div>
 
 {#if isConnecting === true}
-	<p class="hint">switching networks may briefly drop this connection; networks will refresh shortly.</p>
+	<p class="hint">{t('switching networks may briefly drop this connection; networks will refresh shortly.')}</p>
 {/if}
 
 <div class="scroll-x">
 	<table class="networks-table">
 		<thead>
 			<tr>
-				<th class="network-name">network</th>
-				<th>signal</th>
-				<th>actions</th>
+				<th class="network-name">{t('network')}</th>
+				<th>{t('signal')}</th>
+				<th>{t('actions')}</th>
 			</tr>
 		</thead>
 		<tbody>
 			{#if networks.length === 0}
 				<tr>
-					<td colspan="3">{isScanning === true ? 'scanning...' : 'no networks found'}</td>
+					<td colspan="3">{isScanning === true ? t('scanning...') : t('no networks found')}</td>
 				</tr>
 			{:else}
 				{#each networks as network (network.ssid)}
@@ -211,7 +214,7 @@
 								on:click={() => didClickUse(network)}
 								disabled={network.in_use === true}
 							>
-								connect
+								{t('connect')}
 							</button>
 						</td>
 					</tr>

@@ -9,6 +9,7 @@
 		isAuthenticated
 	} from '$lib';
 	import { H264StreamPlayer, isWebCodecsAvailable } from '$lib/h264-stream';
+	import { t } from '$lib/i18n.svelte';
 	import ErrorMessage from '$lib/components/ErrorMessage.svelte';
 
 	type CameraInfo = {
@@ -70,9 +71,9 @@
 		selectedCamera === null
 			? ''
 			: selectedCamera.online === false
-				? 'offline'
+				? t('offline')
 				: streamError === true
-					? 'error'
+					? t('error')
 					: h264Ready === true
 						? 'h264'
 						: 'mjpeg';
@@ -132,7 +133,7 @@
 
 			selectAvailableCamera();
 		} catch (error) {
-			statusError = error instanceof Error ? error.message : 'Unable to load cameras.';
+			statusError = error instanceof Error ? error.message : t('Unable to load cameras.');
 		} finally {
 			loading = false;
 		}
@@ -627,11 +628,11 @@
 <svelte:document on:visibilitychange={didChangeVisibility} />
 
 <svelte:head>
-	<title>Cameras • Openshelf</title>
+	<title>{t('Cameras • Openshelf')}</title>
 </svelte:head>
 
 {#if loading}
-	<p>loading cameras...</p>
+	<p>{t('loading cameras...')}</p>
 {:else if statusError !== ''}
 	<ErrorMessage message={statusError} />
 {:else}
@@ -639,22 +640,24 @@
 		<table>
 			<thead>
 				<tr>
-					<th colspan="2">camera selection</th>
+					<th colspan="2">{t('camera selection')}</th>
 				</tr>
 			</thead>
 			<tbody>
 				{#if cameras.length === 0}
 					<tr>
-						<td colspan="2">no cameras available</td>
+						<td colspan="2">{t('no cameras available')}</td>
 					</tr>
 				{:else}
 					<tr>
-						<td>camera</td>
+						<td>{t('camera')}</td>
 						<td>
 							<select value={selectedCameraId} on:change={didSelectCamera}>
 								{#each cameras as camera}
 									<option value={camera.id}
-										>{camera.id} ({camera.type}){camera.online === false ? ' - offline' : ''}</option
+										>{camera.online === false
+											? t('{id} ({type}) - offline', { id: camera.id, type: camera.type })
+											: `${camera.id} (${camera.type})`}</option
 									>
 								{/each}
 							</select>
@@ -674,29 +677,33 @@
 	<div style="height: 1.5em"></div>
 
 	<div class="button-row">
-		<button type="button" on:click={loadCameras}>refresh</button>
+		<button type="button" on:click={loadCameras}>{t('refresh')}</button>
 		<button
 			type="button"
 			class="flip-button"
 			class:active={isImageFlipped}
 			on:click={didToggleImageFlip}
-			aria-pressed={isImageFlipped}>FLIP</button
+			aria-pressed={isImageFlipped}>{t('FLIP')}</button
 		>
 		<button
 			type="button"
 			class="draw-button"
 			class:active={isDrawingMode}
 			on:click={didToggleDrawingMode}
-			aria-pressed={isDrawingMode}>DRAW</button
+			aria-pressed={isDrawingMode}>{t('DRAW')}</button
 		>
-		<button type="button" on:click={didClearLastLine} disabled={cameraLines.length === 0}>clear</button>
+		<button type="button" on:click={didClearLastLine} disabled={cameraLines.length === 0}>
+			{t('clear line')}
+		</button>
 	</div>
 
 	<div style="height: 1.5em"></div>
 
 	{#if selectedCamera !== null && isCameraOnline === false}
 		<ErrorMessage
-			message={`The ${selectedCamera.id.replace(/_/g, ' ')} camera is offline. Check that it is powered and reachable, then refresh.`}
+			message={t('The {name} camera is offline. Check that it is powered and reachable, then refresh.', {
+				name: selectedCamera.id.replace(/_/g, ' ')
+			})}
 		/>
 	{:else if streamUrl !== '' && streamError === false && isPageVisible === true}
 		<div class="stream-container" class:webcodecs={h264Ready}>
@@ -704,7 +711,7 @@
 				bind:this={feedCanvasEl}
 				class="webcodecs-feed"
 				class:flipped={isImageFlipped}
-				aria-label="camera feed"
+				aria-label={t('camera feed')}
 			></canvas>
 			{#if h264Ready === false}
 				{#key mjpegErrorDuringTry && h264Player === null && h264FailedFor.has(selectedCameraId)}
@@ -712,7 +719,7 @@
 						class:flipped={isImageFlipped}
 						class:mjpeg-off={mjpegFailed}
 						src={streamUrl}
-						alt="camera feed"
+						alt={t('camera feed')}
 						on:error={didStreamError}
 						on:load={didStreamLoad}
 					/>
@@ -724,11 +731,13 @@
 				class:flipped={isImageFlipped}
 				on:click={didCanvasClick}
 				on:mousemove={didCanvasMouseMove}
-				aria-label="camera drawing overlay"
+				aria-label={t('camera drawing overlay')}
 			></canvas>
 		</div>
 	{:else if streamError === true}
-		<ErrorMessage message="Unable to display the camera stream. Verify the camera is running." />
+		<ErrorMessage
+			message={t('Unable to display the camera stream. Verify the camera is running.')}
+		/>
 	{/if}
 {/if}
 

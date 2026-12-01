@@ -1,5 +1,6 @@
 <script lang="ts">
 	import type { RobotInitComponent, RobotInitState } from '$lib';
+	import { t } from '$lib/i18n.svelte';
 
 	type Props = {
 		init: RobotInitState | null;
@@ -82,7 +83,7 @@
 		<table class="init-progress">
 			<thead>
 				<tr>
-					<th colspan="3"> robot initialization </th>
+					<th colspan="3"> {t('robot initialization')} </th>
 				</tr>
 			</thead>
 			<tbody>
@@ -90,9 +91,9 @@
 					{@const state = stepState(component.phase)}
 					<tr class="step step-{state}">
 						<td class="step-marker">●</td>
-						<td class="step-name">{label(component.component)}</td>
+						<td class="step-name">{t(label(component.component))}</td>
 						<td class="step-status">
-							{statusText(component)}
+							{t(statusText(component))}
 							{#if state === 'failed' && component.reason}
 								<span class="step-reason">{component.reason}</span>
 							{/if}

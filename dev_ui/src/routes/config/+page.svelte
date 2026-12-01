@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { ApiError, apiFetch } from '$lib/api';
+	import { t } from '$lib/i18n.svelte';
 	import { postToast } from '$lib/toasts';
 	import {
 		UNSET,
@@ -81,13 +82,13 @@
 		}
 		for (const id of badInputs) {
 			if (rowIds.has(id)) {
-				byRow.set(id, [...(byRow.get(id) ?? []), 'Enter a number.']);
+				byRow.set(id, [...(byRow.get(id) ?? []), t('Enter a number.')]);
 			}
 		}
 		for (const row of rows) {
 			const local = row.field.kind === 'group' ? null : localIssue(row.field, row.value);
 			if (local !== null && byRow.has(row.id) === false) {
-				byRow.set(row.id, [...(byRow.get(row.id) ?? []), local]);
+				byRow.set(row.id, [...(byRow.get(row.id) ?? []), t(local.text, local.params)]);
 			}
 		}
 		return byRow;
@@ -146,7 +147,7 @@
 		} catch (err) {
 			if (seq === loadSeq) {
 				section = loadedSection;
-				postToast('error', err instanceof Error ? err.message : 'The configuration could not be read.');
+				postToast('error', err instanceof Error ? err.message : t('The configuration could not be read.'));
 			}
 		} finally {
 			if (seq === loadSeq) {
@@ -174,7 +175,7 @@
 			}
 		} catch (err) {
 			if (seq === validateSeq) {
-				postToast('error', err instanceof Error ? err.message : 'The configuration could not be checked.');
+				postToast('error', err instanceof Error ? err.message : t('The configuration could not be checked.'));
 			}
 		} finally {
 			if (seq === validateSeq) {
@@ -295,6 +296,13 @@
 		return typeof value === 'number' && Number.isInteger(value) ? `0x${value.toString(16).toUpperCase()}` : '';
 	}
 
+	// formatValue marks an absent value with the bare word; JSON values are quoted, so only the
+	// sentinel can equal it and only the sentinel gets translated.
+	function valueText(value: JsonValue | undefined): string {
+		const text = formatValue(value);
+		return text === 'unset' ? t('unset') : text;
+	}
+
 	async function waitForApi(): Promise<boolean> {
 		const deadline = Date.now() + RESTART_TIMEOUT_MS;
 		// give the old process time to exit before the first probe
@@ -319,9 +327,9 @@
 				headers: { 'Content-Type': 'application/json' },
 				body: JSON.stringify({ section: loadedSection, data: draft, revision })
 			});
-			postToast('status', 'Configuration saved. The API is restarting.');
+			postToast('status', t('Configuration saved. The API is restarting.'));
 			if ((await waitForApi()) === false) {
-				postToast('error', 'The API did not come back after the restart. Check the API container log.');
+				postToast('error', t('The API did not come back after the restart. Check the API container log.'));
 				return;
 			}
 			await load();
@@ -332,12 +340,12 @@
 				isRobotReady = !(err instanceof ApiError && err.status === 503);
 			}
 			if (isRobotReady) {
-				postToast('status', 'The API restarted with the new configuration.');
+				postToast('status', t('The API restarted with the new configuration.'));
 			} else {
-				postToast('error', 'The API restarted, but the robot did not initialize with the new configuration.');
+				postToast('error', t('The API restarted, but the robot did not initialize with the new configuration.'));
 			}
 		} catch (err) {
-			postToast('error', err instanceof Error ? err.message : 'The configuration could not be saved.');
+			postToast('error', err instanceof Error ? err.message : t('The configuration could not be saved.'));
 		} finally {
 			isSaving = false;
 		}
@@ -356,7 +364,7 @@
 </script>
 
 <svelte:head>
-	<title>Config • Openshelf</title>
+	<title>{t('Config • Openshelf')}</title>
 </svelte:head>
 
 <svelte:window onresize={measure} />
@@ -371,21 +379,21 @@
 		<input
 			class="search"
 			type="search"
-			placeholder="search, e.g. motors.stage.lim or pins.pin"
+			placeholder={t('search, e.g. motors.stage.lim or pins.pin')}
 			bind:value={query}
 			spellcheck="false"
 			autocomplete="off"
 		/>
 		<button class="toggle-all" onclick={toggleAll} disabled={matches !== null || groupIds.length === 0}>
-			{isAllExpanded ? 'collapse' : 'expand'}
+			{isAllExpanded ? t('collapse') : t('expand')}
 		</button>
 	</div>
 
 	<div class="tree">
 		{#if isLoading}
-			<p class="muted message">Loading…</p>
+			<p class="muted message">{t('Loading…')}</p>
 		{:else if shownRows.length === 0}
-			<p class="muted message">No field matches “{query}”.</p>
+			<p class="muted message">{t('No field matches “{query}”.', { query })}</p>
 		{:else}
 			<table>
 				<tbody>
@@ -416,7 +424,13 @@
 								<!-- spans to the table edge so the count stays put when deeper rows widen the key column -->
 								<td class="count" colspan="2">
 									<span class="text muted">
-										{row.present ? `${row.childCount} ${Array.isArray(row.value) ? 'items' : 'fields'}` : 'not set, defaults apply'}
+										{#if row.present}
+											{Array.isArray(row.value)
+												? t('{count} items', { count: row.childCount })
+												: t('{count} fields', { count: row.childCount })}
+										{:else}
+											{t('not set, defaults apply')}
+										{/if}
 									</span>
 									{#each issues as message, index (index)}
 										<div class="issue">{message}</div>
@@ -482,9 +496,15 @@
 							</td>
 							<td class="actions">
 								{#if changed}
-									<button onclick={() => revert(row)} title={`was ${formatValue(getAt(original, row.path))}`}>revert</button>
+									<button
+										onclick={() => revert(row)}
+										title={t('was {value}', { value: valueText(getAt(original, row.path)) })}
+										>{t('revert')}</button
+									>
 								{:else if row.present && row.required === false && row.field.hasDefault}
-									<button onclick={() => setValue(row.path, UNSET)} title="remove from the file; the default applies">unset</button>
+									<button onclick={() => setValue(row.path, UNSET)} title={t('remove from the file; the default applies')}
+										>{t('unset')}</button
+									>
 								{/if}
 							</td>
 							{/if}
@@ -505,19 +525,27 @@
 		{/if}
 		<div class="buttons">
 			<button onclick={() => changesDialog?.showModal()} disabled={changes.length === 0}>
-				show changes
+				{t('show changes')}
 			</button>
 			<span class="status" class:invalid={isValidating === false && issueCount > 0} class:valid={isValidating === false && issueCount === 0 && changes.length > 0}>
-				{#if isValidating}checking…{:else if issueCount > 0}{issueCount} invalid{:else if changes.length > 0}valid{:else}no changes{/if}
+				{#if isValidating}
+					{t('checking…')}
+				{:else if issueCount > 0}
+					{t('{count} invalid', { count: issueCount })}
+				{:else if changes.length > 0}
+					{t('valid')}
+				{:else}
+					{t('no changes')}
+				{/if}
 			</span>
 			<span class="spacer-flexible"></span>
-			<button onclick={discard} disabled={(changes.length === 0 && badInputs.size === 0) || isSaving}>discard</button>
+			<button onclick={discard} disabled={(changes.length === 0 && badInputs.size === 0) || isSaving}>{t('discard')}</button>
 			<button
 				class="primary"
 				onclick={didClickSave}
 				disabled={changes.length === 0 || issueCount > 0 || isValidating || isSaving}
 			>
-				save and restart
+				{t('save and restart')}
 			</button>
 		</div>
 	</div>
@@ -525,18 +553,22 @@
 
 <dialog class="changes-dialog" bind:this={changesDialog} onclick={didClickDialog}>
 	<div class="dialog-head">
-		<span>{changes.length} {changes.length === 1 ? 'change' : 'changes'} in {loadedSection}</span>
+		<span>
+			{changes.length === 1
+				? t('{count} change in {section}', { count: changes.length, section: loadedSection })
+				: t('{count} changes in {section}', { count: changes.length, section: loadedSection })}
+		</span>
 		<span class="spacer-flexible"></span>
-		<button onclick={() => changesDialog?.close()}>close</button>
+		<button onclick={() => changesDialog?.close()}>{t('close')}</button>
 	</div>
 	<ul class="changes">
 		{#each changes as change (pathId(change.path))}
 			<li>
 				<span class="change-path">{pathId(change.path)}</span>
-				<span>{formatValue(change.before)} → {formatValue(change.after)}</span>
+				<span>{valueText(change.before)} → {valueText(change.after)}</span>
 			</li>
 		{:else}
-			<li class="muted">no changes</li>
+			<li class="muted">{t('no changes')}</li>
 		{/each}
 	</ul>
 </dialog>

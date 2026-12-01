@@ -21,6 +21,7 @@
 	} from '$lib/api';
 	import ErrorMessage from '$lib/components/ErrorMessage.svelte';
 	import StatusMessage from '$lib/components/StatusMessage.svelte';
+	import { t } from '$lib/i18n.svelte';
 	import { orderSectionMoves, type MotorMove } from '$lib/motor-order';
 	import { robotStatus } from '$lib/stores';
 	import { createToastSource, postToast } from '$lib/toasts';
@@ -63,7 +64,7 @@
 	}
 
 	function sectionLabel(sectionName: string): string {
-		return sectionName === 'io' ? 'IO' : sectionName;
+		return sectionName === 'io' ? 'IO' : t(sectionName);
 	}
 
 	function positionLabelForMotor(motorName: string, position: string | undefined): string {
@@ -139,7 +140,7 @@
 			motors = await getMotors();
 			error = '';
 		} catch (err) {
-			error = err instanceof Error ? err.message : 'Failed to load motors.';
+			error = err instanceof Error ? err.message : t('Failed to load motors.');
 		}
 	}
 
@@ -179,7 +180,7 @@
 			moveTargets = nextTargets;
 		} catch (err) {
 			pollState.report(
-				err instanceof Error ? err.message : 'The motor positions could not be read.'
+				err instanceof Error ? err.message : t('The motor positions could not be read.')
 			);
 		} finally {
 			isProbing = false;
@@ -215,14 +216,28 @@
 		}
 
 		if (state.min_engaged === null) {
-			throw new Error(`The ${motorLabel(motorName)} min limit switch could not be read.`);
+			throw new Error(
+				t('The {motor} min limit switch could not be read.', {
+					motor: motorLabel(motorName)
+				})
+			);
 		}
 
 		if (state.min_engaged !== isHomed) {
-			const where = isHomed === true ? 'after homing' : 'away from home';
 			const expected = isHomed === true ? 'H' : 'L';
+
 			throw new Error(
-				`The ${motorLabel(motorName)} min limit switch reads ${minLimitLabel(state)} ${where}, expected ${expected}.`
+				isHomed === true
+					? t('The {motor} min limit switch reads {state} after homing, expected {expected}.', {
+							motor: motorLabel(motorName),
+							state: minLimitLabel(state),
+							expected
+						})
+					: t('The {motor} min limit switch reads {state} away from home, expected {expected}.', {
+							motor: motorLabel(motorName),
+							state: minLimitLabel(state),
+							expected
+						})
 			);
 		}
 	}
@@ -237,12 +252,15 @@
 			const result = await simulateMotorCrash(motorName);
 
 			if (result.success === true) {
-				message = `Crash simulated for ${motorLabel(motorName)}.`;
+				message = t('Crash simulated for {motor}.', { motor: motorLabel(motorName) });
 			} else {
-				error = `Failed to simulate crash for ${motorLabel(motorName)}.`;
+				error = t('Failed to simulate crash for {motor}.', { motor: motorLabel(motorName) });
 			}
 		} catch (err) {
-			error = err instanceof Error ? err.message : `Crash failed for ${motorLabel(motorName)}.`;
+			error =
+				err instanceof Error
+					? err.message
+					: t('Crash failed for {motor}.', { motor: motorLabel(motorName) });
 		} finally {
 			activeMotor = null;
 			activeAction = null;
@@ -259,13 +277,15 @@
 			const result = await clearMotorAlarm(motorName);
 
 			if (result.success === true) {
-				message = `Alarm cleared for ${motorLabel(motorName)}.`;
+				message = t('Alarm cleared for {motor}.', { motor: motorLabel(motorName) });
 			} else {
-				error = `Failed to clear alarm for ${motorLabel(motorName)}.`;
+				error = t('Failed to clear alarm for {motor}.', { motor: motorLabel(motorName) });
 			}
 		} catch (err) {
 			error =
-				err instanceof Error ? err.message : `Clear alarm failed for ${motorLabel(motorName)}.`;
+				err instanceof Error
+					? err.message
+					: t('Clear alarm failed for {motor}.', { motor: motorLabel(motorName) });
 		} finally {
 			activeMotor = null;
 			activeAction = null;
@@ -282,12 +302,15 @@
 			const result = await homeMotor(motorName);
 
 			if (result.success === true) {
-				message = `Homed ${motorLabel(motorName)}.`;
+				message = t('Homed {motor}.', { motor: motorLabel(motorName) });
 			} else {
-				error = `Failed to home ${motorLabel(motorName)}.`;
+				error = t('Failed to home {motor}.', { motor: motorLabel(motorName) });
 			}
 		} catch (err) {
-			error = err instanceof Error ? err.message : `Home failed for ${motorLabel(motorName)}.`;
+			error =
+				err instanceof Error
+					? err.message
+					: t('Home failed for {motor}.', { motor: motorLabel(motorName) });
 		} finally {
 			activeMotor = null;
 			activeAction = null;
@@ -301,9 +324,9 @@
 
 		try {
 			await controlGripper(state);
-			message = `Gripper ${state}.`;
+			message = t('Gripper {state}.', { state });
 		} catch (err) {
-			error = err instanceof Error ? err.message : `Gripper ${state} failed.`;
+			error = err instanceof Error ? err.message : t('Gripper {state} failed.', { state });
 		} finally {
 			gripperAction = null;
 		}
@@ -316,9 +339,9 @@
 
 		try {
 			await controlDoor(action);
-			message = `Door ${action} complete.`;
+			message = t('Door {action} complete.', { action });
 		} catch (err) {
-			error = err instanceof Error ? err.message : `Door ${action} failed.`;
+			error = err instanceof Error ? err.message : t('Door {action} failed.', { action });
 		} finally {
 			doorAction = null;
 		}
@@ -349,7 +372,9 @@
 			testResults[motorName] = 'err';
 			postToast(
 				'error',
-				err instanceof Error ? err.message : `The ${motorLabel(motorName)} test failed.`
+				err instanceof Error
+					? err.message
+					: t('The {motor} test failed.', { motor: motorLabel(motorName) })
 			);
 		}
 	}
@@ -363,7 +388,7 @@
 			testResults['gripper'] = 'ok';
 		} catch (err) {
 			testResults['gripper'] = 'err';
-			postToast('error', err instanceof Error ? err.message : 'The gripper test failed.');
+			postToast('error', err instanceof Error ? err.message : t('The gripper test failed.'));
 		}
 	}
 
@@ -381,7 +406,7 @@
 
 		try {
 			await testSingleMotor(motorName);
-			message = `The ${motorLabel(motorName)} test is complete.`;
+			message = t('The {motor} test is complete.', { motor: motorLabel(motorName) });
 		} finally {
 			testingMotor = null;
 			isTesting = false;
@@ -396,7 +421,7 @@
 
 		try {
 			await testGripper();
-			message = 'Gripper test complete.';
+			message = t('Gripper test complete.');
 		} finally {
 			testingMotor = null;
 			isTesting = false;
@@ -423,7 +448,7 @@
 
 		testingMotor = null;
 		isTesting = false;
-		message = 'Test complete.';
+		message = t('Test complete.');
 	}
 
 	async function didClickHomeAll(): Promise<void> {
@@ -437,9 +462,9 @@
 				headers: { 'Content-Type': 'application/json' },
 				body: JSON.stringify({ command: 'home' })
 			});
-			message = 'Home command sent.';
+			message = t('Home command sent.');
 		} catch (err) {
-			error = err instanceof Error ? err.message : 'Home command failed.';
+			error = err instanceof Error ? err.message : t('Home command failed.');
 		} finally {
 			isHomingAll = false;
 		}
@@ -460,17 +485,17 @@
 				const result = await homeMotor(motor.name);
 
 				if (result.success !== true) {
-					error = `Failed to home ${motorLabel(motor.name)}.`;
+					error = t('Failed to home {motor}.', { motor: motorLabel(motor.name) });
 					return;
 				}
 			}
 
-			message = `Homed the ${sectionLabel(sectionName)} motors.`;
+			message = t('Homed the {section} motors.', { section: sectionLabel(sectionName) });
 		} catch (err) {
 			error =
 				err instanceof Error
 					? err.message
-					: `Homing the ${sectionLabel(sectionName)} motors failed.`;
+					: t('Homing the {section} motors failed.', { section: sectionLabel(sectionName) });
 		} finally {
 			activeMotor = null;
 			activeAction = null;
@@ -494,9 +519,9 @@
 					axes.length > 0 ? { command: 'recover', axes } : { command: 'recover' }
 				)
 			});
-			message = 'Recover command sent.';
+			message = t('Recover command sent.');
 		} catch (err) {
-			error = err instanceof Error ? err.message : 'Recover command failed.';
+			error = err instanceof Error ? err.message : t('Recover command failed.');
 		} finally {
 			sectionAction = null;
 		}
@@ -512,14 +537,14 @@
 			const targetValue = moveTargets[motor.name];
 
 			if (targetValue === undefined || targetValue === '') {
-				error = `Enter a position for ${motorLabel(motor.name)}.`;
+				error = t('Enter a position for {motor}.', { motor: motorLabel(motor.name) });
 				return;
 			}
 
 			const positionMm = parseFloat(targetValue);
 
 			if (Number.isNaN(positionMm) === true) {
-				error = `Invalid position value for ${motorLabel(motor.name)}.`;
+				error = t('Invalid position value for {motor}.', { motor: motorLabel(motor.name) });
 				return;
 			}
 
@@ -535,7 +560,9 @@
 		const ordered = orderSectionMoves(targets, currentMm);
 
 		if ('unknown' in ordered) {
-			error = `The ${motorLabel(ordered.unknown)} position is unknown. Wait for the position readout.`;
+			error = t('The {motor} position is unknown. Wait for the position readout.', {
+				motor: motorLabel(ordered.unknown)
+			});
 			return;
 		}
 
@@ -549,17 +576,17 @@
 				const result = await moveMotor(target.name, target.positionMm);
 
 				if (result.success !== true) {
-					error = `Failed to move ${motorLabel(target.name)}.`;
+					error = t('Failed to move {motor}.', { motor: motorLabel(target.name) });
 					return;
 				}
 			}
 
-			message = `Moved the ${sectionLabel(sectionName)} motors.`;
+			message = t('Moved the {section} motors.', { section: sectionLabel(sectionName) });
 		} catch (err) {
 			error =
 				err instanceof Error
 					? err.message
-					: `Moving the ${sectionLabel(sectionName)} motors failed.`;
+					: t('Moving the {section} motors failed.', { section: sectionLabel(sectionName) });
 		} finally {
 			movingMotor = null;
 			sectionAction = null;
@@ -570,14 +597,14 @@
 		const targetValue = moveTargets[motorName];
 
 		if (targetValue === undefined || targetValue === '') {
-			error = `Enter a position for ${motorLabel(motorName)}.`;
+			error = t('Enter a position for {motor}.', { motor: motorLabel(motorName) });
 			return;
 		}
 
 		const positionMm = parseFloat(targetValue);
 
 		if (Number.isNaN(positionMm) === true) {
-			error = `Invalid position value for ${motorLabel(motorName)}.`;
+			error = t('Invalid position value for {motor}.', { motor: motorLabel(motorName) });
 			return;
 		}
 
@@ -589,12 +616,19 @@
 			const result = await moveMotor(motorName, positionMm);
 
 			if (result.success === true) {
-				message = `Moved ${motorLabel(motorName)} to ${positionMm} ${unitForMotor(motorName)}.`;
+				message = t('Moved {motor} to {position} {unit}.', {
+					motor: motorLabel(motorName),
+					position: positionMm,
+					unit: unitForMotor(motorName)
+				});
 			} else {
-				error = `Failed to move ${motorLabel(motorName)}.`;
+				error = t('Failed to move {motor}.', { motor: motorLabel(motorName) });
 			}
 		} catch (err) {
-			error = err instanceof Error ? err.message : `Move failed for ${motorLabel(motorName)}.`;
+			error =
+				err instanceof Error
+					? err.message
+					: t('Move failed for {motor}.', { motor: motorLabel(motorName) });
 		} finally {
 			movingMotor = null;
 		}
@@ -635,11 +669,11 @@
 </script>
 
 <svelte:head>
-	<title>Motors • Openshelf</title>
+	<title>{t('Motors • Openshelf')}</title>
 </svelte:head>
 
 {#if isLoading === true}
-	<p>loading motors...</p>
+	<p>{t('loading motors...')}</p>
 {:else if motors !== null}
 	<div class="actions">
 		<button
@@ -650,7 +684,7 @@
 				movingMotor !== null ||
 				isHomingAll === true}
 		>
-			TEST ALL
+			{t('TEST ALL')}
 		</button>
 		<button
 			type="button"
@@ -660,7 +694,7 @@
 				movingMotor !== null ||
 				isTesting === true}
 		>
-			HOME ALL
+			{t('HOME ALL')}
 		</button>
 	</div>
 
@@ -670,30 +704,30 @@
 				<tr>
 					<th colspan="7">
 						<div class="section-heading">
-							<span>gantry motors</span>
+							<span>{t('gantry motors')}</span>
 							<span>
 								<button
 									type="button"
 									on:click={() => didClickHomeSection('gantry', gantryMotors())}
-									disabled={isActionDisabled()}>HOME</button
+									disabled={isActionDisabled()}>{t('HOME')}</button
 								>
 								<button
 									type="button"
 									on:click={() => didClickMoveSection('gantry', gantryMotors())}
-									disabled={isActionDisabled()}>MOVE</button
+									disabled={isActionDisabled()}>{t('MOVE')}</button
 								>
 							</span>
 						</div>
 					</th>
 				</tr>
 				<tr>
-					<th>id</th>
-					<th>motor</th>
-					<th>status</th>
-					<th>min</th>
-					<th>POSITION</th>
-					<th>move to</th>
-					<th>actions</th>
+					<th>{t('id')}</th>
+					<th>{t('motor')}</th>
+					<th>{t('status')}</th>
+					<th>{t('min')}</th>
+					<th>{t('POSITION')}</th>
+					<th>{t('move to')}</th>
+					<th>{t('actions')}</th>
 				</tr>
 			</thead>
 			<tbody>
@@ -703,11 +737,11 @@
 						<td>{motor.name}</td>
 						<td>
 							{#if testingMotor === motor.name}
-								<span class="status-testing">TEST</span>
+								<span class="status-testing">{t('TEST')}</span>
 							{:else if testResults[motor.name] === 'ok'}
-								<span class="status-ok">OK</span>
+								<span class="status-ok">{t('OK')}</span>
 							{:else if testResults[motor.name] === 'err'}
-								<span class="status-error">ERR</span>
+								<span class="status-error">{t('ERR')}</span>
 							{:else}
 								<span class="status-unknown">-</span>
 							{/if}
@@ -728,7 +762,7 @@
 								on:click={() => didClickMove(motor.name)}
 								disabled={movingMotor !== null || activeMotor !== null || isTesting === true}
 							>
-								go
+								{t('go')}
 							</button>
 						</td>
 						<td>
@@ -737,7 +771,7 @@
 								on:click={() => didClickTestMotor(motor.name)}
 								disabled={isActionDisabled()}
 							>
-								TEST
+								{t('TEST')}
 							</button>
 							<button
 								type="button"
@@ -748,7 +782,7 @@
 									movingMotor !== null ||
 									isTesting === true}
 							>
-								home
+								{t('home')}
 							</button>
 							<button
 								type="button"
@@ -759,7 +793,7 @@
 									movingMotor !== null ||
 									isTesting === true}
 							>
-								crash
+								{t('crash')}
 							</button>
 							<button
 								type="button"
@@ -770,7 +804,7 @@
 									movingMotor !== null ||
 									isTesting === true}
 							>
-								clear
+								{t('clear alarm')}
 							</button>
 						</td>
 					</tr>
@@ -785,33 +819,33 @@
 				<tr>
 					<th colspan="7">
 						<div class="section-heading">
-							<span>tool motors</span>
+							<span>{t('tool motors')}</span>
 							<span>
 								<button
 									type="button"
 									on:click={() => didClickHomeSection('tool', toolMotors())}
-									disabled={isActionDisabled()}>HOME</button
+									disabled={isActionDisabled()}>{t('HOME')}</button
 								>
 								<button
 									type="button"
 									on:click={() => didClickMoveSection('tool', toolMotors())}
-									disabled={isActionDisabled()}>MOVE</button
+									disabled={isActionDisabled()}>{t('MOVE')}</button
 								>
 								<button type="button" on:click={didClickRecoverTool} disabled={isActionDisabled()}
-									>RECOVER</button
+									>{t('RECOVER')}</button
 								>
 							</span>
 						</div>
 					</th>
 				</tr>
 				<tr>
-					<th>id</th>
-					<th>motor</th>
-					<th>status</th>
-					<th>min</th>
-					<th>POSITION</th>
-					<th>move to</th>
-					<th>actions</th>
+					<th>{t('id')}</th>
+					<th>{t('motor')}</th>
+					<th>{t('status')}</th>
+					<th>{t('min')}</th>
+					<th>{t('POSITION')}</th>
+					<th>{t('move to')}</th>
+					<th>{t('actions')}</th>
 				</tr>
 			</thead>
 			<tbody>
@@ -821,11 +855,11 @@
 						<td>{motor.name}</td>
 						<td>
 							{#if testingMotor === motor.name}
-								<span class="status-testing">TEST</span>
+								<span class="status-testing">{t('TEST')}</span>
 							{:else if testResults[motor.name] === 'ok'}
-								<span class="status-ok">OK</span>
+								<span class="status-ok">{t('OK')}</span>
 							{:else if testResults[motor.name] === 'err'}
-								<span class="status-error">ERR</span>
+								<span class="status-error">{t('ERR')}</span>
 							{:else}
 								<span class="status-unknown">-</span>
 							{/if}
@@ -846,7 +880,7 @@
 								on:click={() => didClickMove(motor.name)}
 								disabled={movingMotor !== null || activeMotor !== null || isTesting === true}
 							>
-								go
+								{t('go')}
 							</button>
 						</td>
 						<td>
@@ -855,7 +889,7 @@
 								on:click={() => didClickTestMotor(motor.name)}
 								disabled={isActionDisabled()}
 							>
-								TEST
+								{t('TEST')}
 							</button>
 							<button
 								type="button"
@@ -865,7 +899,7 @@
 									movingMotor !== null ||
 									isTesting === true}
 							>
-								home
+								{t('home')}
 							</button>
 							<button
 								type="button"
@@ -875,7 +909,7 @@
 									movingMotor !== null ||
 									isTesting === true}
 							>
-								crash
+								{t('crash')}
 							</button>
 							<button
 								type="button"
@@ -885,7 +919,7 @@
 									movingMotor !== null ||
 									isTesting === true}
 							>
-								clear
+								{t('clear alarm')}
 							</button>
 						</td>
 					</tr>
@@ -895,11 +929,11 @@
 					<td>gripper</td>
 					<td>
 						{#if testingMotor === 'gripper'}
-							<span class="status-testing">TEST</span>
+							<span class="status-testing">{t('TEST')}</span>
 						{:else if testResults['gripper'] === 'ok'}
-							<span class="status-ok">OK</span>
+							<span class="status-ok">{t('OK')}</span>
 						{:else if testResults['gripper'] === 'err'}
-							<span class="status-error">ERR</span>
+							<span class="status-error">{t('ERR')}</span>
 						{:else}
 							<span class="status-unknown">-</span>
 						{/if}
@@ -909,7 +943,7 @@
 					<td>-</td>
 					<td>
 						<button type="button" on:click={didClickTestGripper} disabled={isActionDisabled()}>
-							TEST
+							{t('TEST')}
 						</button>
 						<button
 							type="button"
@@ -919,7 +953,7 @@
 								movingMotor !== null ||
 								isTesting === true}
 						>
-							grip
+							{t('grip')}
 						</button>
 						<button
 							type="button"
@@ -929,7 +963,7 @@
 								movingMotor !== null ||
 								isTesting === true}
 						>
-							release
+							{t('release')}
 						</button>
 					</td>
 				</tr>
@@ -943,29 +977,29 @@
 				<tr>
 					<th colspan="7">
 						<div class="section-heading">
-							<span>io motors</span>
+							<span>{t('io motors')}</span>
 							<span>
 								<button
 									type="button"
 									on:click={() => didClickHomeSection('io', ioMotors())}
-									disabled={isActionDisabled()}>HOME</button
+									disabled={isActionDisabled()}>{t('HOME')}</button
 								>
 								<button
 									type="button"
 									on:click={() => didClickMoveSection('io', ioMotors())}
-									disabled={isActionDisabled()}>MOVE</button
+									disabled={isActionDisabled()}>{t('MOVE')}</button
 								>
 							</span>
 						</div>
 					</th>
 				</tr>
 				<tr>
-					<th>id</th>
-					<th>motor</th>
-					<th>status</th>
-					<th>min</th>
-					<th>POSITION</th>
-					<th>move to</th>
+					<th>{t('id')}</th>
+					<th>{t('motor')}</th>
+					<th>{t('status')}</th>
+					<th>{t('min')}</th>
+					<th>{t('POSITION')}</th>
+					<th>{t('move to')}</th>
 				</tr>
 			</thead>
 			<tbody>
@@ -975,11 +1009,11 @@
 						<td>{motor.name}</td>
 						<td>
 							{#if testingMotor === motor.name}
-								<span class="status-testing">TEST</span>
+								<span class="status-testing">{t('TEST')}</span>
 							{:else if testResults[motor.name] === 'ok'}
-								<span class="status-ok">OK</span>
+								<span class="status-ok">{t('OK')}</span>
 							{:else if testResults[motor.name] === 'err'}
-								<span class="status-error">ERR</span>
+								<span class="status-error">{t('ERR')}</span>
 							{:else}
 								<span class="status-unknown">-</span>
 							{/if}
@@ -1000,7 +1034,7 @@
 								on:click={() => didClickMove(motor.name)}
 								disabled={movingMotor !== null || activeMotor !== null || isTesting === true}
 							>
-								go
+								{t('go')}
 							</button>
 						</td>
 						{#if motor.name !== 'door'}
@@ -1008,7 +1042,7 @@
 								<button
 									type="button"
 									on:click={() => didClickTestMotor(motor.name)}
-									disabled={isActionDisabled()}>TEST</button
+									disabled={isActionDisabled()}>{t('TEST')}</button
 								>
 								<button
 									type="button"
@@ -1018,7 +1052,7 @@
 										movingMotor !== null ||
 										isTesting === true}
 								>
-									home
+									{t('home')}
 								</button>
 								<button
 									type="button"
@@ -1028,7 +1062,7 @@
 										movingMotor !== null ||
 										isTesting === true}
 								>
-									crash
+									{t('crash')}
 								</button>
 								<button
 									type="button"
@@ -1038,7 +1072,7 @@
 										movingMotor !== null ||
 										isTesting === true}
 								>
-									clear
+									{t('clear alarm')}
 								</button>
 							</td>
 						{/if}
@@ -1050,7 +1084,7 @@
 									<button
 										type="button"
 										on:click={() => didClickTestMotor('door')}
-										disabled={isActionDisabled()}>TEST</button
+										disabled={isActionDisabled()}>{t('TEST')}</button
 									>
 									<button
 										type="button"
@@ -1058,7 +1092,7 @@
 										disabled={activeMotor !== null ||
 											doorAction !== null ||
 											movingMotor !== null ||
-											isTesting === true}>home</button
+											isTesting === true}>{t('home')}</button
 									>
 									<button
 										type="button"
@@ -1066,7 +1100,7 @@
 										disabled={activeMotor !== null ||
 											doorAction !== null ||
 											movingMotor !== null ||
-											isTesting === true}>crash</button
+											isTesting === true}>{t('crash')}</button
 									>
 									<button
 										type="button"
@@ -1074,7 +1108,7 @@
 										disabled={activeMotor !== null ||
 											doorAction !== null ||
 											movingMotor !== null ||
-											isTesting === true}>clear</button
+											isTesting === true}>{t('clear alarm')}</button
 									>
 									<button
 										type="button"
@@ -1082,7 +1116,7 @@
 										disabled={doorAction !== null ||
 											activeMotor !== null ||
 											movingMotor !== null ||
-											isTesting === true}>open</button
+											isTesting === true}>{t('open')}</button
 									>
 									<button
 										type="button"
@@ -1090,7 +1124,7 @@
 										disabled={doorAction !== null ||
 											activeMotor !== null ||
 											movingMotor !== null ||
-											isTesting === true}>close</button
+											isTesting === true}>{t('close')}</button
 									>
 								</div>
 							</td>
@@ -1108,30 +1142,30 @@
 					<tr>
 						<th colspan="7">
 							<div class="section-heading">
-								<span>FRIDGE MOTORS</span>
+								<span>{t('FRIDGE MOTORS')}</span>
 								<span>
 									<button
 										type="button"
 										on:click={() => didClickHomeSection('fridge', fridgeMotors())}
-										disabled={isActionDisabled()}>HOME</button
+										disabled={isActionDisabled()}>{t('HOME')}</button
 									>
 									<button
 										type="button"
 										on:click={() => didClickMoveSection('fridge', fridgeMotors())}
-										disabled={isActionDisabled()}>MOVE</button
+										disabled={isActionDisabled()}>{t('MOVE')}</button
 									>
 								</span>
 							</div>
 						</th>
 					</tr>
 					<tr>
-						<th>id</th>
-						<th class="motor-name">motor</th>
-						<th>status</th>
-						<th>min</th>
-						<th class="position-column">POSITION</th>
-						<th>move to</th>
-						<th>actions</th>
+						<th>{t('id')}</th>
+						<th class="motor-name">{t('motor')}</th>
+						<th>{t('status')}</th>
+						<th>{t('min')}</th>
+						<th class="position-column">{t('POSITION')}</th>
+						<th>{t('move to')}</th>
+						<th>{t('actions')}</th>
 					</tr>
 				</thead>
 				<tbody>
@@ -1141,11 +1175,11 @@
 							<td class="motor-name">{motor.name}</td>
 							<td>
 								{#if testingMotor === motor.name}
-									<span class="status-testing">TEST</span>
+									<span class="status-testing">{t('TEST')}</span>
 								{:else if testResults[motor.name] === 'ok'}
-									<span class="status-ok">OK</span>
+									<span class="status-ok">{t('OK')}</span>
 								{:else if testResults[motor.name] === 'err'}
-									<span class="status-error">ERR</span>
+									<span class="status-error">{t('ERR')}</span>
 								{:else}
 									<span class="status-unknown">-</span>
 								{/if}
@@ -1168,29 +1202,29 @@
 									on:click={() => didClickMove(motor.name)}
 									disabled={movingMotor !== null || activeMotor !== null || isTesting === true}
 								>
-									go
+									{t('go')}
 								</button>
 							</td>
 							<td>
 								<button
 									type="button"
 									on:click={() => didClickTestMotor(motor.name)}
-									disabled={isActionDisabled()}>TEST</button
+									disabled={isActionDisabled()}>{t('TEST')}</button
 								>
 								<button
 									type="button"
 									on:click={() => didClickHome(motor.name)}
-									disabled={isActionDisabled()}>home</button
+									disabled={isActionDisabled()}>{t('home')}</button
 								>
 								<button
 									type="button"
 									on:click={() => didClickCrash(motor.name)}
-									disabled={isActionDisabled()}>crash</button
+									disabled={isActionDisabled()}>{t('crash')}</button
 								>
 								<button
 									type="button"
 									on:click={() => didClickClear(motor.name)}
-									disabled={isActionDisabled()}>clear</button
+									disabled={isActionDisabled()}>{t('clear alarm')}</button
 								>
 							</td>
 						</tr>
