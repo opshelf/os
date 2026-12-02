@@ -636,6 +636,45 @@ async def update_tray_layout(
     return {"success": True}
 
 
+class BinStatusUpdate(BaseModel):
+    """Request payload for recording a bin a person moved by hand."""
+
+    status: Literal["at_home", "outside"]
+
+
+@router.put(
+    "/bins/{bin_id}/status",
+    dependencies=[Depends(require_permissions("storage:write"))],
+    summary="Mark a bin home or outside after it was moved by hand",
+    responses=response_docs(model=BooleanSuccess, errors=(401, 403, 404, 409, 422)),
+)
+async def set_bin_status(
+    bin_id: int,
+    payload: BinStatusUpdate,
+    session: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> Dict[str, Any]:
+    """Record that a person put the bin back on its shelf or took it out, without moving
+    hardware. Admins only. Contents stay as recorded and an instruction still waiting on the
+    operator is cancelled. A bin in motion or held by an import returns 409."""
+    if _is_admin(current_user) is False:
+        raise api_error(403, "admin_required", "")
+    tray = await session.get(StorageBin, bin_id)
+    if tray is None or tray.active is False:
+        raise api_error(404, "bin_not_found", "")
+    if await import_holds_bin(session, tray.barcode):
+        raise api_error(409, "bin_import_in_progress")
+    service = BinStorageService(session)
+    try:
+        cancelled = await service.set_status_by_hand(tray, payload.status)
+    except BinWorkflowConflict as exc:
+        raise api_error(409, exc.code, "", exc.params) from exc
+    if robot_core.robot_worker is not None:
+        for workflow in cancelled:
+            await service.publish_workflow(robot_core.robot_worker, workflow)
+    return {"success": True}
+
+
 class TrayAssign(BaseModel):
     """Request payload for marking a cell as a multi-item tray home."""
 

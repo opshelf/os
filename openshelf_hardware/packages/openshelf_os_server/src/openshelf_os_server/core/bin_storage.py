@@ -973,10 +973,8 @@ class BinStorageService:
                 .values(enrollment_weight_pending=False, enrollment_storage_completed=True)
             )
 
-    async def _return_contents_error(
-        self, workflow: StorageBinWorkflow, bin_row: StorageBin
-    ) -> Optional[str]:
-        occupied_home = (
+    async def _home_cell_occupied(self, bin_row: StorageBin) -> bool:
+        return (
             await self.session.execute(
                 select(ItemLocation.id)
                 .where(
@@ -986,8 +984,12 @@ class BinStorageService:
                 )
                 .limit(1)
             )
-        ).scalar_one_or_none()
-        if occupied_home is not None:
+        ).scalar_one_or_none() is not None
+
+    async def _return_contents_error(
+        self, workflow: StorageBinWorkflow, bin_row: StorageBin
+    ) -> Optional[str]:
+        if await self._home_cell_occupied(bin_row):
             return "bin_cell_occupied"
         compartment_error = await self._compartment_error(workflow, bin_row)
         if compartment_error:
@@ -1218,6 +1220,7 @@ class BinStorageService:
                 latest is not None
                 and latest.state == "failed"
                 and (latest.resolution or {}).get("failure_code") in CRASH_FAILURE_CODES
+                and not (latest.resolution or {}).get("crash_recovered")
             ):
                 interrupted.append(latest)
         return interrupted
@@ -1250,6 +1253,58 @@ class BinStorageService:
             await self.session.commit()
             results.append((workflow, None))
         return results
+
+    async def set_status_by_hand(self, tray: StorageBin, status: str) -> list[StorageBinWorkflow]:
+        """Record that a person carried the bin home or out without the robot.
+
+        Contents stay as recorded. An instruction still waiting on the operator is cancelled,
+        as a barcode return does; a bin in motion or held by an import is refused. Returns the
+        cancelled workflows.
+        """
+        await self.session.execute(
+            update(StorageBin).where(StorageBin.id == tray.id).values(updated_at=_utc_now())
+        )
+        await self.session.refresh(tray)
+        if tray.status == status:
+            await self.session.commit()
+            return []
+        pending = (
+            await self.session.scalars(
+                select(StorageBinWorkflow).where(
+                    StorageBinWorkflow.bin_id == tray.id,
+                    StorageBinWorkflow.state.in_(ACTIVE_STATES),
+                )
+            )
+        ).all()
+        for workflow in pending:
+            if workflow.operation == BATCH_OPERATION:
+                await self.session.rollback()
+                raise BinWorkflowConflict("bin_import_in_progress")
+            if workflow.state != "awaiting_operator":
+                await self.session.rollback()
+                raise BinWorkflowConflict("bin_wait_for_move")
+        if status == "at_home" and await self._home_cell_occupied(tray):
+            await self.session.rollback()
+            raise BinWorkflowConflict("bin_cell_occupied")
+        detail = "bin put back by hand" if status == "at_home" else "bin taken out by hand"
+        for workflow in pending:
+            workflow.state = "cancelled"
+            workflow.updated_at = workflow.completed_at = _utc_now()
+            workflow.history = [*(workflow.history or []), _history_entry("cancelled", detail)]
+        # A settled failure must not read as an unfinished or crash-interrupted motion once
+        # the bin is outside again.
+        latest = await self.session.scalar(
+            select(StorageBinWorkflow)
+            .where(StorageBinWorkflow.bin_id == tray.id)
+            .order_by(StorageBinWorkflow.created_at.desc())
+            .limit(1)
+        )
+        if latest is not None and latest.state == "failed":
+            latest.resolution = {**(latest.resolution or {}), "crash_recovered": True}
+        tray.status = status
+        tray.gross_weight = None
+        await self.session.commit()
+        return list(pending)
 
     async def begin(
         self,

@@ -697,3 +697,63 @@ async def test_bin_retrieve_names_the_items_the_user_cannot_access(monkeypatch, 
         assert error.value.detail["code"] == "bin_items_access_denied"
         assert "Member 0, Member 1" in error.value.detail["message"]
         assert await db.scalar(select(StorageBinWorkflow.id).limit(1)) is None
+
+
+async def test_only_an_admin_marks_a_bin_home_by_hand_and_never_mid_motion(monkeypatch):
+    # The flag decides whether the robot reaches into a cell for the bin, so an operator
+    # must not flip it, and a bin the robot is still carrying must not be marked home.
+    async with AsyncSessionLocal() as db:
+        row = await _bin_outside(monkeypatch, db)
+        request = storage_router.BinStatusUpdate(status="at_home")
+        with pytest.raises(HTTPException) as denied:
+            await storage_router.set_bin_status(row.id, request, session=db, current_user=_user("operator"))
+        assert denied.value.status_code == 403
+
+        db.add(StorageBinWorkflow(id="moving", bin_id=row.id, operation="return", state="returning_bin", history=[]))
+        await db.commit()
+        with pytest.raises(HTTPException) as moving:
+            await storage_router.set_bin_status(row.id, request, session=db, current_user=_user("admin"))
+        assert moving.value.status_code == 409
+        await db.refresh(row)
+        assert row.status == "outside"
+
+        waiting = await db.get(StorageBinWorkflow, "moving")
+        waiting.state = "awaiting_operator"
+        await db.commit()
+        await storage_router.set_bin_status(row.id, request, session=db, current_user=_user("admin"))
+        await db.refresh(row)
+        await db.refresh(waiting)
+        assert (row.status, waiting.state) == ("at_home", "cancelled")
+
+
+async def test_marking_a_bin_outside_by_hand_does_not_revive_its_settled_crash(monkeypatch):
+    # A revived crash failure would open the crash dialog and block auto-home at startup.
+    async with AsyncSessionLocal() as db:
+        row = await _bin_outside(monkeypatch, db)
+        row.status = "at_home"
+        db.add(StorageBinWorkflow(
+            id="crashed", bin_id=row.id, operation="retrieve", state="failed", history=[],
+            resolution={"failure_code": "execution_error"},
+        ))
+        await db.commit()
+        request = storage_router.BinStatusUpdate(status="outside")
+        await storage_router.set_bin_status(row.id, request, session=db, current_user=_user("admin"))
+        service = bin_storage.BinStorageService(db)
+        assert await service.has_unfinished_motion() is False
+        assert await service.crash_interrupted_workflows() == []
+
+
+async def test_admin_cannot_mark_a_bin_home_when_its_cell_holds_an_item(monkeypatch):
+    # Marking it home would record the bin and a direct item in one cell; the robot would
+    # then reach into that cell for either.
+    async with AsyncSessionLocal() as db:
+        row = await _bin_outside(monkeypatch, db)
+        storage = StorageService(db)
+        occupant = await storage.create_item("123456788304", "Occupant", {"width": 10, "height": 10, "length": 10})
+        await storage.add_item_location(occupant.barcode, row.side, row.shelf_idx, row.cell_idx)
+        request = storage_router.BinStatusUpdate(status="at_home")
+        with pytest.raises(HTTPException) as occupied:
+            await storage_router.set_bin_status(row.id, request, session=db, current_user=_user("admin"))
+        assert (occupied.value.status_code, occupied.value.detail["code"]) == (409, "bin_cell_occupied")
+        await db.refresh(row)
+        assert row.status == "outside"
