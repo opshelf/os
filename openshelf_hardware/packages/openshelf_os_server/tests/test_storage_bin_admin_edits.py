@@ -681,16 +681,19 @@ async def test_an_item_put_back_must_match_the_members_access_level():
         assert str(refused.value) == "bin_confirmed_mixed_levels"
 
 
-async def test_bin_retrieve_names_the_items_the_user_cannot_access(monkeypatch):
+@pytest.mark.parametrize("by_bin_barcode", [False, True])
+async def test_bin_retrieve_names_the_items_the_user_cannot_access(monkeypatch, by_bin_barcode):
     _mock_mode(monkeypatch)
     async with AsyncSessionLocal() as db:
         members = await _setup_members(db, "900000000350", 2, access_level_id=1)
         user = SimpleNamespace(
             id=1, role=SimpleNamespace(name="operator"), access_level_id=None, is_system=False
         )
-        request = storage_router.BinWorkflowCreate(operation="retrieve", barcode=members[0].barcode)
+        barcode = "900000000350" if by_bin_barcode else members[0].barcode
+        request = storage_router.BinWorkflowCreate(operation="retrieve", barcode=barcode)
         with pytest.raises(HTTPException) as error:
             await storage_router.create_bin_workflow(request, session=db, current_user=user)
         assert error.value.status_code == 403
         assert error.value.detail["code"] == "bin_items_access_denied"
         assert "Member 0, Member 1" in error.value.detail["message"]
+        assert await db.scalar(select(StorageBinWorkflow.id).limit(1)) is None

@@ -854,7 +854,8 @@ async def create_bin_workflow(
 
     Chooses storage for the requested item and operation. A `storage_mode=direct` response
     with `workflow=null` means no tray workflow was started; submit an ordinary command
-    separately. A tray result starts delivery to the IO box. Retrieval
+    separately. A tray result starts delivery to the IO box. A retrieve of a bin's own
+    barcode delivers the whole bin with no item to take. Retrieval
     requires access to every item in that bin. Clear the IO box first; a tray or item already
     in use, or an unavailable robot worker, returns `409`.
     """
@@ -865,6 +866,16 @@ async def create_bin_workflow(
     except ValueError as exc:
         raise _tray_config_error(exc) from exc
     item = await storage.get_item(request.barcode)
+    if item is None and request.operation == "retrieve":
+        # A bin's own barcode retrieves the whole bin, with nothing to take by label.
+        whole_bin = await session.scalar(
+            select(StorageBin).where(
+                StorageBin.barcode == request.barcode, StorageBin.active.is_(True)
+            )
+        )
+        if whole_bin is not None:
+            await _ensure_bin_retrievable(session, whole_bin, current_user)
+            return await _start_bin_workflow(service, request, None, current_user, whole_bin)
     if item is None:
         raise api_error(404, "unknown_item", "")
 
@@ -880,15 +891,24 @@ async def create_bin_workflow(
         bin_row = await service.item_bin(item.id)
         assert bin_row is not None
         await _ensure_bin_retrievable(session, bin_row, current_user)
+    return await _start_bin_workflow(service, request, item, current_user)
 
+
+async def _start_bin_workflow(
+    service: BinStorageService,
+    request: BinWorkflowCreate,
+    item: Optional[Item],
+    current_user: User,
+    tray: Optional[StorageBin] = None,
+) -> Dict[str, Any]:
     worker = robot_core.robot_worker
     if get_operating_mode() == common.OperatingMode.mock:
-        return await _start_mock_bin_workflow(service, request, item, current_user)
+        return await _start_mock_bin_workflow(service, request, item, current_user, tray)
 
     if worker is not None:
-        return await _start_worker_bin_workflow(service, request, item, current_user, worker)
+        return await _start_worker_bin_workflow(service, request, item, current_user, worker, tray)
     try:
-        workflow = await service.begin(request.operation, item, current_user.id)
+        workflow = await service.begin(request.operation, item, current_user.id, tray=tray)
     except NoCompatibleBinError as exc:
         # Without an explicit bin request the item may still go to its own cell.
         if request.storage_mode != "bin":
@@ -925,14 +945,18 @@ async def _ensure_bin_retrievable(session: AsyncSession, bin_row: StorageBin, cu
 
 
 async def _start_mock_bin_workflow(
-    service: BinStorageService, request: BinWorkflowCreate, item: Item, current_user: User
+    service: BinStorageService,
+    request: BinWorkflowCreate,
+    item: Optional[Item],
+    current_user: User,
+    tray: Optional[StorageBin] = None,
 ) -> Dict[str, Any]:
     workflow = None
     try:
         async with robot_command_enqueue_guard():
             if await get_mock_robot_runtime().has_active_commands():
                 raise BinWorkflowConflict("robot_queue_busy")
-            workflow = await service.begin(request.operation, item, current_user.id)
+            workflow = await service.begin(request.operation, item, current_user.id, tray=tray)
             if workflow is not None:
                 await service.transition(workflow, "awaiting_operator", "mock bin delivered")
     except NoCompatibleBinError as exc:
@@ -951,7 +975,12 @@ async def _start_mock_bin_workflow(
 
 
 async def _start_worker_bin_workflow(
-    service: BinStorageService, request: BinWorkflowCreate, item: Item, current_user: User, worker: Any
+    service: BinStorageService,
+    request: BinWorkflowCreate,
+    item: Optional[Item],
+    current_user: User,
+    worker: Any,
+    tray: Optional[StorageBin] = None,
 ) -> Dict[str, Any]:
     workflow = None
     try:
@@ -964,7 +993,7 @@ async def _start_worker_bin_workflow(
                 )
             ensure_worker_homed_for_bin_motion(worker)
             await ensure_worker_queue_empty_for_bin_start(worker)
-            workflow = await service.begin(request.operation, item, current_user.id)
+            workflow = await service.begin(request.operation, item, current_user.id, tray=tray)
             if workflow is not None:
                 await service.start_retrieval(workflow, worker)
             else:

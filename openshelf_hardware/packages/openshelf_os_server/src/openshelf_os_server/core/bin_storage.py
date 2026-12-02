@@ -1252,9 +1252,19 @@ class BinStorageService:
         return results
 
     async def begin(
-        self, operation: str, item: Item, user_id: Optional[int]
+        self,
+        operation: str,
+        item: Optional[Item],
+        user_id: Optional[int],
+        *,
+        tray: Optional[StorageBin] = None,
     ) -> Optional[StorageBinWorkflow]:
-        if operation == "retrieve":
+        """Start a store or retrieve of `item`; a retrieve of `tray` with no item delivers the
+        whole bin, with nothing to take and no scan to record."""
+        if item is None:
+            if operation != "retrieve" or tray is None:
+                raise ValueError("Expected a whole-bin retrieve")
+        elif operation == "retrieve":
             tray = await self.item_bin(item.id)
             if tray is None:
                 return None
@@ -1275,6 +1285,33 @@ class BinStorageService:
         if cast(CursorResult, claimed).rowcount != 1:
             await self.session.rollback()
             raise BinWorkflowConflict("bin_outside_machine")
+        members = (
+            await self.session.execute(
+                select(StorageBinItem.item_id, StorageBinItem.compartment).where(
+                    StorageBinItem.bin_id == tray.id
+                )
+            )
+        ).all()
+        positions = {str(i): c for i, c in members}
+        if item is None:
+            for member_id, _ in members:
+                if await self.item_has_active_workflow(member_id, exclude_bin_id=tray.id):
+                    await self.session.rollback()
+                    raise BinWorkflowConflict("bin_task_in_progress")
+            workflow = StorageBinWorkflow(
+                id=str(uuid4()),
+                operation=operation,
+                state="retrieving_bin",
+                bin_id=tray.id,
+                item_id=None,
+                user_id=user_id,
+                compartment=None,
+                history=[_history_entry("retrieving_bin")],
+                resolution={"candidate_compartments": positions, "whole_bin": True},
+            )
+            self.session.add(workflow)
+            await self.session.commit()
+            return workflow
         if await self.item_has_active_workflow(item.id, exclude_bin_id=tray.id):
             # One interaction per item, not a lock on the item: an open interaction stops a
             # second one from starting, while edits and commands stay available.
@@ -1289,14 +1326,6 @@ class BinStorageService:
             if operation == "retrieve"
             else await self._free_compartment(tray)
         )
-        members = (
-            await self.session.execute(
-                select(StorageBinItem.item_id, StorageBinItem.compartment).where(
-                    StorageBinItem.bin_id == tray.id
-                )
-            )
-        ).all()
-        positions = {str(i): c for i, c in members}
         positions[str(item.id)] = compartment
         workflow = StorageBinWorkflow(
             id=str(uuid4()),
@@ -1354,6 +1383,10 @@ class BinStorageService:
             raise BinWorkflowConflict("bin_import_in_progress")
         if workflow.operation == "return":
             await self.transition(workflow, "cancelled")
+            return
+        if (workflow.resolution or {}).get("whole_bin"):
+            # Nothing was taken by label; the return checklist records what is still inside.
+            await self.transition(workflow, "completed", "whole bin delivered")
             return
         tray = await self.session.get(StorageBin, workflow.bin_id)
         item = await self.session.get(Item, workflow.item_id)

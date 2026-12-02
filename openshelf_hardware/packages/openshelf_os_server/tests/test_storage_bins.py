@@ -898,3 +898,29 @@ async def test_a_take_is_recorded_only_with_the_taken_items_label():
         assert await service.item_bin(item_id) is None
         scan = taken.resolution["removal_scan"]
         assert (scan["barcode"], scan["mismatched_barcodes"]) == (label, [other_label])
+
+
+@pytest.mark.anyio
+async def test_a_whole_bin_retrieve_leaves_contents_to_the_return_checklist():
+    async with AsyncSessionLocal() as db:
+        items, trays = await setup_trays(db)
+        service = BinStorageService(db)
+        tray_id, barcode, member_ids = trays[0].id, trays[0].barcode, {items[0].id, items[1].id}
+        whole = await service.begin("retrieve", None, None, tray=trays[0])
+        whole_id = whole.id
+        assert (whole.item_id, whole.compartment) == (None, None)
+        # A member item cannot start its own take while the whole bin is out.
+        with pytest.raises(BinWorkflowConflict) as refused:
+            await service.begin("retrieve", items[1], None)
+        assert str(refused.value) == "bin_outside_machine"
+        whole = await db.get(StorageBinWorkflow, whole_id)
+        await service.transition(whole, "awaiting_operator")
+        await storage_router.close_tray_workflow(whole_id, None, db)
+        assert whole.state == "completed"
+        tray = await db.get(StorageBin, tray_id)
+        await db.refresh(tray)
+        assert tray.status == "outside"
+        members = await db.scalars(select(StorageBinItem.item_id).where(StorageBinItem.bin_id == tray_id))
+        assert set(members) == member_ids
+        returned = await service.begin_return(barcode)
+        assert set(returned.resolution["confirmed_item_ids"]) == member_ids
