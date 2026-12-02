@@ -25,6 +25,11 @@ GRIP_POSITION_MARGIN = 0x30
 # retracted end holds nothing.
 RELEASE_POSITION = 0xFE
 RETRACTED_MARGIN = 0x10
+# Preset 1 (open/grip) force, 0x01..0xFF. 0x30 (~19%) held 5 kg with zero slip and steady current
+# on lb4a-3 (2026-12-02) while cutting finger-bolt prying load by 62% vs 0x80. Release stays higher
+# so retracted fingers never stick.
+DEFAULT_GRIP_FORCE = 0x30
+DEFAULT_RELEASE_FORCE = 0x80
 
 
 class GripObject(IntEnum):
@@ -87,6 +92,10 @@ class Servo:
         self._control_reg = int(params.get("control_reg", 0x3E8))
         self._status_reg = int(params.get("status_reg", 0x07D0))
         self._open_position = int(params.get("open_position", 0x20)) & 0xFF
+        grip_force = int(params.get("grip_force", DEFAULT_GRIP_FORCE))
+        if not 0x01 <= grip_force <= 0xFF:
+            raise ValueError(f"grip_force 0x{grip_force:02X} outside 0x01..0xFF")
+        self._grip_force = grip_force
         self._configured = False
         # Last grip command: True from an open() (fingers may hold a tray) until a completed
         # close(); None until either runs. Stands in for gOBJ when that cannot be read.
@@ -144,9 +153,9 @@ class Servo:
                 0x80C0
             )
 
-            await self._controller.write_single_register(self._motor_id, 0x03EC, 0x80)
-            await self._controller.write_single_register(self._motor_id, 0x03EE, 0x80)
-            await self._controller.write_single_register(self._motor_id, 0x03F0, 0x80)
+            await self._controller.write_single_register(self._motor_id, 0x03EC, self._grip_force)
+            await self._controller.write_single_register(self._motor_id, 0x03EE, DEFAULT_RELEASE_FORCE)
+            await self._controller.write_single_register(self._motor_id, 0x03F0, DEFAULT_RELEASE_FORCE)
             self._configured = True
             self._emit_init("ready")
         except Exception as e:
@@ -157,6 +166,10 @@ class Servo:
     def open_position(self) -> int:
         return self._open_position
 
+    @property
+    def grip_force(self) -> int:
+        return self._grip_force
+
     async def set_open_position(self, value: int) -> None:
         """Change the preset 1 target on the running drive; configure() wrote it the same way."""
         if not 0x00 <= value < 0xC0:
@@ -164,6 +177,14 @@ class Servo:
         await self._ensure_configured()
         await self._controller.write_single_register(self._motor_id, 0x03EB, 0x8000 | value)
         self._open_position = value
+
+    async def set_grip_force(self, value: int) -> None:
+        """Change the preset 1 force on the running drive; configure() wrote it the same way."""
+        if not 0x01 <= value <= 0xFF:
+            raise ValueError(f"grip_force 0x{value:02X} outside 0x01..0xFF")
+        await self._ensure_configured()
+        await self._controller.write_single_register(self._motor_id, 0x03EC, value)
+        self._grip_force = value
 
     async def wait_for_activate(self):
         start_time = time.monotonic()

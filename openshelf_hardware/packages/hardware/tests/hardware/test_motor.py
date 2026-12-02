@@ -1106,6 +1106,35 @@ async def test_servo_open_position_changes_on_the_running_drive(mock_controller)
 
 
 @pytest.mark.asyncio
+async def test_servo_grip_force_configures_preset_1_and_refuses_out_of_range(mock_controller):
+    """Grip force writes only preset 1 (0x03EC) while keeping release (0x03EE) at 0x80;
+    zero or >0xFF force is rejected before writing to the drive."""
+    mock_controller.read_holding_registers = AsyncMock(return_value=1 << 5)
+    servo = Servo(mock_controller, {"grip_force": 0x40})
+
+    await servo.configure()
+
+    calls = mock_controller.write_single_register.await_args_list
+    assert call(0x9, 0x03EC, 0x40) in calls
+    assert call(0x9, 0x03EE, 0x80) in calls
+    assert call(0x9, 0x03F0, 0x80) in calls
+    assert servo.grip_force == 0x40
+
+    mock_controller.write_single_register.reset_mock()
+    await servo.set_grip_force(0x30)
+    mock_controller.write_single_register.assert_awaited_once_with(0x9, 0x03EC, 0x30)
+    assert servo.grip_force == 0x30
+
+    for bad in (0x00, 0x100):
+        with pytest.raises(ValueError):
+            await servo.set_grip_force(bad)
+        with pytest.raises(ValueError):
+            Servo(mock_controller, {"grip_force": bad})
+    assert mock_controller.write_single_register.await_count == 1
+    assert servo.grip_force == 0x30
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("motor_name", "requested", "expected"),
     [("y_axis", 0.0, 2.0), ("y_axis", 1.0, 2.0), ("y_axis", 3.0, 3.0), ("x_axis", 0.5, 0.5)],

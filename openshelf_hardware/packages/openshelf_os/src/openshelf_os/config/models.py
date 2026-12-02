@@ -665,6 +665,9 @@ class Gripper(BaseModel):
     # when the target lies >= ~6 counts past where the hole stops the fingers; lb4a-3's square 26mm
     # holes stop them at 34, two counts past the default. Must stay wider than safe-open (0xC0).
     open_position: int = Field(default=0x20, ge=0x00, lt=0xC0)
+    # Preset 1 (open/grip) force, 0x01..0xFF (register 0x03EC). 0x30 (~19%) held 5 kg with zero slip
+    # and steady current on lb4a-3 (2026-12-02) while cutting finger-bolt prying load vs 0x80.
+    grip_force: int = Field(default=0x30, ge=0x01, le=0xFF)
 
 
 class Tool(BaseModel):
