@@ -121,42 +121,51 @@ class Servo:
     async def configure(self) -> None:
         try:
             self._emit_init("configuring")
+            state = await self.read_state()
+            already_activated = state.activated is True and not (state.fault & ~FAULT_COMM_LOSS)
+            if already_activated is False:
+                await self._controller.write_single_register(
+                    self._motor_id,
+                    self._control_reg,
+                    0x0,
+                )
+
+                await self._controller.write_single_register(
+                    self._motor_id,
+                    self._control_reg,
+                    0x1,
+                )
+
+                await self.wait_for_activate()
+
             await self._controller.write_single_register(
-                self._motor_id, 
-                self._control_reg, 
-                0x0
+                self._motor_id,
+                0x03EB,
+                0x8000 | self._open_position,
             )
 
             await self._controller.write_single_register(
-                self._motor_id, 
-                self._control_reg, 
-                0x1
-            )
-
-            await self.wait_for_activate()
-
-            await self._controller.write_single_register(
-                self._motor_id, 
-                0x03EB, 
-                0x8000 | self._open_position
+                self._motor_id,
+                0x03ED,
+                0x8000 | RELEASE_POSITION,
             )
 
             await self._controller.write_single_register(
-                self._motor_id, 
-                0x03ED, 
-                0x8000 | RELEASE_POSITION
-            )
-
-            await self._controller.write_single_register(
-                self._motor_id, 
-                0x03EF, 
-                0x80C0
+                self._motor_id,
+                0x03EF,
+                0x80C0,
             )
 
             await self._controller.write_single_register(self._motor_id, 0x03EC, self._grip_force)
             await self._controller.write_single_register(self._motor_id, 0x03EE, DEFAULT_RELEASE_FORCE)
             await self._controller.write_single_register(self._motor_id, 0x03F0, DEFAULT_RELEASE_FORCE)
             self._configured = True
+
+            # Skip the 3 s deactivation/reactivation stroke when the drive is already
+            # activated and fault-free, but retract the fingers if they were left open.
+            if already_activated is True and state.position < RELEASE_POSITION - RETRACTED_MARGIN:
+                await self.close()
+
             self._emit_init("ready")
         except Exception as e:
             self._emit_init("failed", detail="configure", code="servo_config_failed")

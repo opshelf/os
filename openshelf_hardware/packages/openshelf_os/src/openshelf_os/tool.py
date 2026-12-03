@@ -438,41 +438,58 @@ class Tool:
                 continue
             self._emit_init(component, "ready")
 
+    async def _configure_gripper_isolated(self, isolate: bool) -> None:
+        if isolate is True:
+            try:
+                await self._gs.configure()
+            except Exception as e:
+                self._logger.warning("init gripper configure failed: %s", e, exc_info=e)
+        else:
+            await self._gs.configure()
+
+    async def _configure_laser_isolated(self, isolate: bool) -> None:
+        if self._laser is None:
+            self._logger.info("Laser disabled via config")
+            return
+        self._emit_init("laser", "configuring")
+        try:
+            await self._laser.initialize()
+            self._laser_ready = True
+            self._emit_init("laser", "ready")
+        except Exception as e:
+            self._emit_init("laser", "failed", code="laser_start_failed")
+            if isolate is False:
+                raise
+            self._logger.warning("init laser failed", exc_info=e)
+
     async def configure(self, isolate: bool = False, home_on_init: bool = True):
         try:
+            configure_gripper = False
             if self._params.gripper.enabled is True:
                 if await self._found_tray_on_tool() is True:
                     # Activating the gripper again may move its fingers and drop the tray
                     # somewhere in the machine, so it stays as found until the operator releases it.
                     home_on_init = False
-                elif isolate is True:
-                    try:
-                        await self._gs.configure()
-                    except Exception as e:
-                        self._logger.warning("init gripper configure failed: %s", e, exc_info=e)
                 else:
-                    await self._gs.configure()
+                    configure_gripper = True
 
-            failed_config_motors = []
-            for motor in (self._my, self._mx, self._mg, self._ms, self._mr):
-                did_configure = await self._configure_axis_isolated(motor, isolate)
-                if did_configure is False and motor is not None:
-                    failed_config_motors.append(motor)
+            # Configure gripper, tool motors and laser concurrently: each drive's
+            # 0x1122 alarm-history reset holds only its own unit_id busy while the
+            # shared Modbus controller yields the bus to the other units.
+            motors = (self._my, self._mx, self._mg, self._ms, self._mr)
+            motor_tasks = [self._configure_axis_isolated(motor, isolate) for motor in motors]
+            extra_tasks = [self._configure_laser_isolated(isolate)]
+            if configure_gripper is True:
+                extra_tasks.insert(0, self._configure_gripper_isolated(isolate))
+
+            results = await asyncio.gather(*motor_tasks, *extra_tasks)
+            motor_results = results[: len(motors)]
+            failed_config_motors = [
+                motor
+                for motor, did_configure in zip(motors, motor_results)
+                if did_configure is False and motor is not None
+            ]
             self._failed_config_motors = failed_config_motors
-
-            if self._laser is not None:
-                self._emit_init("laser", "configuring")
-                try:
-                    await self._laser.initialize()
-                    self._laser_ready = True
-                    self._emit_init("laser", "ready")
-                except Exception as e:
-                    self._emit_init("laser", "failed", code="laser_start_failed")
-                    if isolate is False:
-                        raise
-                    self._logger.warning("init laser failed", exc_info=e)
-            else:
-                self._logger.info("Laser disabled via config")
 
             if home_on_init is True:
                 await self.home(

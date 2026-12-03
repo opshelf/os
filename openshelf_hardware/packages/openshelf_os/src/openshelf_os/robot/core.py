@@ -366,14 +366,17 @@ class Robot:
             gpio.observe_all_inputs()
 
         # Homing waits until every sensor is live, so the startup home is watched by
-        # the same inputs that guard motion once the worker runs.
-        await self._tool.configure(isolate=isolate, home_on_init=False)
-        await self._io.configure(isolate=isolate, scale_bus_ready=scale_bus_ready, home_on_init=False)
-        await self._configure_cabinet(isolate)
-
+        # the same inputs that guard motion once the worker runs. Configure subsystems
+        # concurrently so drives overlap their per-unit 0x1122 EEPROM busy windows.
+        configure_tasks = [
+            self._tool.configure(isolate=isolate, home_on_init=False),
+            self._io.configure(isolate=isolate, scale_bus_ready=scale_bus_ready, home_on_init=False),
+            self._configure_cabinet(isolate),
+        ]
         fridge = getattr(self, "_fridge", None)
         if fridge is not None:
-            await fridge.configure(isolate=isolate, home_on_init=False)
+            configure_tasks.append(fridge.configure(isolate=isolate, home_on_init=False))
+        await asyncio.gather(*configure_tasks)
 
         if home_on_init is True:
             if self._tool.is_tray_held is True:
