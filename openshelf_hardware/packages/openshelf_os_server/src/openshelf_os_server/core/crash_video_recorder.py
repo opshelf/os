@@ -284,8 +284,10 @@ class CrashVideoRecorder:
                 pass
             self._sample_task = None
 
-        for manager in self._owned_managers.values():
-            await self._release_manager_lease(manager)
+        if self._owned_managers:
+            await asyncio.gather(
+                *(self._release_manager_lease(manager) for manager in self._owned_managers.values())
+            )
 
         self._owned_managers.clear()
         self._buffers.clear()

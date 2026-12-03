@@ -707,6 +707,11 @@ def _run_migrations() -> None:
 			logger.info("database_migrations_complete", action="baseline_stamp")
 			return
 
+		if state.current_revisions == heads and schema_is_current is True:
+			_apply_module_side_rename(db_url)
+			logger.info("database_migrations_complete", action="already_at_head")
+			return
+
 		if fresh_database is False and schema_is_current is False:
 			# The schema matches neither the models nor head, so the replay below is the
 			# only path left. Name the drift it has to close: revisions cannot add a
@@ -1189,22 +1194,28 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 		except Exception as e:
 			logger.warning("demo_cycle_shutdown_failed", error=str(e), error_type=type(e).__name__, exc_info=True)
 		await _cancel_init_task(camera_init_task, "camera_init_task_shutdown_failed")
-		try:
-			await stop_crash_video_recorder()
-		except Exception as e:
-			logger.warning("crash_video_recorder_shutdown_failed", error=str(e), error_type=type(e).__name__, exc_info=True)
-		try:
-			await stop_all_camera_streams()
-		except Exception as e:
-			logger.warning("camera_stream_shutdown_failed", error=str(e), error_type=type(e).__name__, exc_info=True)
-		await _cancel_init_task(robot_init_task, "robot_init_task_shutdown_failed")
-		if is_mock:
-			await stop_mock_robot_runtime()
-			logger.info("mock_robot_stopped")
-		else:
-			await stop_robot_worker()
-			logger.info("robot_worker_stopped")
-			await stop_iobox_sizer()
+
+		async def _shutdown_cameras() -> None:
+			try:
+				await stop_crash_video_recorder()
+			except Exception as e:
+				logger.warning("crash_video_recorder_shutdown_failed", error=str(e), error_type=type(e).__name__, exc_info=True)
+			try:
+				await stop_all_camera_streams()
+			except Exception as e:
+				logger.warning("camera_stream_shutdown_failed", error=str(e), error_type=type(e).__name__, exc_info=True)
+
+		async def _shutdown_robot() -> None:
+			await _cancel_init_task(robot_init_task, "robot_init_task_shutdown_failed")
+			if is_mock:
+				await stop_mock_robot_runtime()
+				logger.info("mock_robot_stopped")
+			else:
+				await stop_robot_worker()
+				logger.info("robot_worker_stopped")
+				await stop_iobox_sizer()
+
+		await asyncio.gather(_shutdown_cameras(), _shutdown_robot())
 		if storage_override_set is True:
 			app.dependency_overrides.pop(StorageService, None)
 

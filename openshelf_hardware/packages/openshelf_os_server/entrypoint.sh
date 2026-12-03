@@ -9,11 +9,6 @@ if [ -x "${ENV_PATH}/bin/python" ]; then
 	PYTHON_BIN="${ENV_PATH}/bin/python"
 fi
 
-# Start cupsd if available
-if [ "$RUNTIME_MODE" != "mock" ] && command -v cupsd >/dev/null 2>&1; then
-	cupsd || true
-fi
-
 # Ensure serial_asyncio is available (needed by robot worker). Install only when the
 # image environment is missing it: an unconditional unpinned install replaces the
 # version the image was built and locked with. Checked on disk rather than by import,
@@ -36,6 +31,9 @@ if [ "$RUNTIME_MODE" != "mock" ] && [ -z "${PRINTER_QUEUE:-}" ] && [ -z "${PRINT
 	esac
 	for config_path in "${OPENSHELF_CONFIG_PATH:-}" "$ACTIVE_CONFIG" "/app/openshelf_hardware/data/config.json" "/app/openshelf_hardware/data/settings.json"; do
 		if [ -f "$config_path" ]; then
+			if ! grep -q '"queue"' "$config_path" 2>/dev/null; then
+				break
+			fi
 			if QUEUE_FROM_CONFIG=$("$PYTHON_BIN" - "$config_path" <<'PY'
 import json, pathlib, sys
 path = pathlib.Path(sys.argv[1])
@@ -64,18 +62,23 @@ if [ "$RUNTIME_MODE" = "mock" ]; then
 	echo "Mock mode; skipping CUPS setup"
 elif [ -z "$QUEUE" ]; then
 	echo "Printer queue not configured; skipping CUPS setup"
-elif command -v lpadmin >/dev/null 2>&1; then
-	# Create queue if missing
-	if ! lpstat -p "$QUEUE" >/dev/null 2>&1; then
-		lpadmin -p "$QUEUE" -E -v "$URI" -m raw || true
-	fi
-
-	# Enable and set default
-	cupsenable "$QUEUE" || true
-	cupsaccept "$QUEUE" || true
-	lpoptions -d "$QUEUE" || true
 else
-	echo "lpadmin missing; printing may fail"
+	if command -v cupsd >/dev/null 2>&1; then
+		cupsd || true
+	fi
+	if command -v lpadmin >/dev/null 2>&1; then
+		# Create queue if missing
+		if ! lpstat -p "$QUEUE" >/dev/null 2>&1; then
+			lpadmin -p "$QUEUE" -E -v "$URI" -m raw || true
+		fi
+
+		# Enable and set default
+		cupsenable "$QUEUE" || true
+		cupsaccept "$QUEUE" || true
+		lpoptions -d "$QUEUE" || true
+	else
+		echo "lpadmin missing; printing may fail"
+	fi
 fi
 
 start_api() {

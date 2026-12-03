@@ -71,6 +71,7 @@ services:
       timeout: 5s
       retries: 2
       start_period: 20s
+      start_interval: 2s
     logging:
       driver: json-file
       options:

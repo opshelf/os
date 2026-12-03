@@ -1348,10 +1348,12 @@ async def stop_nalu_stream_by_id(camera_id: str) -> None:
 
 
 async def stop_all_camera_streams() -> None:
-	for manager in list(camera_registry.values()):
+	managers = list(camera_registry.values())
+	for manager in managers:
 		manager.consumer_count = 0
 		manager.background_consumer_count = 0
-		await manager.stop()
+	if managers:
+		await asyncio.gather(*(manager.stop() for manager in managers))
 
 
 def camera_component_name(camera_id: str) -> str:
