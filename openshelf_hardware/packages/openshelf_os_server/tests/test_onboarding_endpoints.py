@@ -105,6 +105,8 @@ def _fake_nmcli(monkeypatch: pytest.MonkeyPatch, previous_connection: str | None
 	"""Replace the nmcli subprocess with a scripted failure of the connect."""
 
 	async def fake(*args: str) -> _NmcliResult:
+		if args == ("radio", "wifi"):
+			return _NmcliResult(0, "enabled\n", "")
 		if args == ("-t", "-f", "NAME,DEVICE", "connection", "show", "--active"):
 			return _NmcliResult(0, f"{previous_connection}:wlan0\n" if previous_connection else "", "")
 		if args == ("-t", "-f", "ACTIVE,SSID,SIGNAL", "dev", "wifi"):

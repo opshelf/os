@@ -316,6 +316,31 @@ The upstream contract is documented at
 <https://commonchemistry.cas.org/swagger/commonchemistry-swagger.json>.
 
 
+## wi-fi radio
+
+certification requires the wi-fi radio to stay off unless the customer chooses wi-fi. the radio
+state persists in `/boot/firmware/wifi.cfg` (`radio=on|off`, no file means off), which the device's
+boot helper re-applies on every boot; off is an rfkill soft block through NetworkManager.
+
+- `GET /api/wifi/status` reports `radio_enabled`, `configured` (a network was chosen and the
+  radio is meant to be on; onboarding preselects wi-fi only then) and `standby` (wi-fi allowed but
+  the radio is parked because a wired uplink has internet; the device's `opshelf-netroles` switches
+  it back on when that uplink is lost, see the provisioning readme).
+- `POST /api/wifi/radio {"enabled": bool}` switches the radio (`robot:control`). turning it off
+  answers `409 wifi_radio_only_uplink` when wi-fi carries the only route to the internet (a wired
+  default route penalised by NetworkManager's connectivity check does not count), because the
+  machine would drop off the relay; `"allow_offline": true` is for someone at the machine. the
+  server cannot tell a kiosk request from one proxied by the relay, so the flag is trusted: the
+  kiosk ui sends it only outside a remote session and the dev ui never sends it, but any
+  `robot:control` user calling the api directly over the relay can still take a wi-fi-only machine
+  offline.
+- `POST /api/onboarding/wifi/radio` is the first-run variant; going offline is always allowed there.
+- `POST /api/wifi/connect` turns the radio on and records `radio=on` with the credentials.
+
+the dev ui wi-fi page has a single button showing `wi-fi on` / `wi-fi on (standby)` / `wi-fi off`;
+clicking it switches the radio (from standby it turns wi-fi off), and scanning and connecting stay
+disabled while the radio is off.
+
 ## API documentation
 
 [Local API reference](https://api.opshelf.com/docs/local/) covers every application

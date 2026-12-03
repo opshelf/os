@@ -6,6 +6,7 @@ import fcntl
 import os
 import socket
 import struct
+import uuid
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, status
@@ -23,6 +24,11 @@ WIFI_INTERFACE = "wlan0"
 CONNECTION_NAME = "opshelf-wifi"
 PENDING_NAME = "opshelf-wifi-pending"
 CONFIG_FILE = Path("/boot/firmware/wifi.cfg")
+ROUTE_TABLE = Path("/proc/net/route")
+# NetworkManager adds this to the default-route metric of a link that fails its connectivity
+# check, so a route at or above it does not reach the internet.
+NO_INTERNET_METRIC = 20000
+RADIO_READY_SECONDS = 10.0
 DBUS_ADDRESS = "unix:path=/run/dbus/system_bus_socket"
 NMCLI_WAIT_SECONDS = "30"
 SUBPROCESS_TIMEOUT_SECONDS = 45.0
@@ -33,6 +39,21 @@ class WifiStatus(BaseModel):
 	ssid: str | None = None
 	signal: int | None = None
 	ip: str | None = None
+	# Whether the radio is switched on (not rfkill-blocked).
+	radio_enabled: bool = False
+	# Whether a network was chosen for this machine (provisioning or a connect) and the radio
+	# is meant to be on: onboarding preselects Wi-Fi only then.
+	configured: bool = False
+	# Wi-Fi is allowed (wifi.cfg) but the radio is off: the device's network-role service keeps
+	# it on standby while a wired uplink has internet, and switches it back on when that ends.
+	standby: bool = False
+
+
+class WifiRadioRequest(BaseModel):
+	enabled: bool
+	# Turning the radio off on a machine whose only internet is Wi-Fi takes it off the fleet
+	# relay. Only someone standing at the machine may choose that.
+	allow_offline: bool = False
 
 
 class WifiNetwork(BaseModel):
@@ -141,7 +162,49 @@ def _wlan_ip() -> str | None:
 		return None
 
 
+def _read_config(strict: bool = False) -> dict[str, str]:
+	"""Parse wifi.cfg. A missing file is empty; other read errors are swallowed unless strict."""
+	try:
+		text = CONFIG_FILE.read_text(encoding="utf-8")
+	except FileNotFoundError:
+		return {}
+	except OSError:
+		if strict:
+			raise
+		return {}
+	values: dict[str, str] = {}
+	for line in text.splitlines():
+		key, sep, value = line.partition("=")
+		if sep != "":
+			values[key.strip()] = value.strip()
+	return values
+
+
+def _is_allowed(config: dict[str, str]) -> bool:
+	return CONFIG_FILE.exists() and config.get("radio", "on") != "off"
+
+
+def _is_configured(config: dict[str, str]) -> bool:
+	return config.get("ssid", "") != "" and config.get("radio", "on") != "off"
+
+
+async def _radio_enabled() -> bool | None:
+	"""True or False as nmcli reports it; None when the query failed (never read as off)."""
+	result = await _run_nmcli("radio", "wifi")
+	if not result.ok:
+		return None
+	state = result.stdout.strip()
+	if state in ("enabled", "disabled"):
+		return state == "enabled"
+	return None
+
+
 async def active_status() -> WifiStatus:
+	radio_state = await _radio_enabled()
+	radio_enabled = radio_state is True
+	config = _read_config()
+	configured = _is_configured(config)
+	standby = radio_state is False and _is_allowed(config)
 	result = await _run_nmcli("-t", "-f", "ACTIVE,SSID,SIGNAL", "dev", "wifi")
 	if result.ok:
 		for line in result.stdout.splitlines():
@@ -153,8 +216,19 @@ async def active_status() -> WifiStatus:
 					ssid=fields[1] or None,
 					signal=signal,
 					ip=_wlan_ip(),
+					radio_enabled=radio_enabled,
+					configured=configured,
+					standby=standby,
 				)
-	return WifiStatus(connected=False, ssid=None, signal=None, ip=_wlan_ip())
+	return WifiStatus(
+		connected=False,
+		ssid=None,
+		signal=None,
+		ip=_wlan_ip(),
+		radio_enabled=radio_enabled,
+		configured=configured,
+		standby=standby,
+	)
 
 
 async def _active_connection_name() -> str | None:
@@ -168,13 +242,137 @@ async def _active_connection_name() -> str | None:
 	return None
 
 
-def _write_config(ssid: str, password: str) -> None:
+def _write_config(**updates: str) -> None:
+	"""Merge keys into wifi.cfg atomically, keeping the ones not given (prefer_5ghz, credentials).
+
+	Raises OSError when the file cannot be read or written: the boot helper re-applies it on
+	every boot, so a caller must not report success for a change that was not persisted.
+	"""
+	config = _read_config(strict=True)
+	config.update(updates)
+	order = ["radio", "ssid", "password"]
+	keys = [key for key in order if key in config] + [key for key in config if key not in order]
+	_replace_config("".join(f"{key}={config[key]}\n" for key in keys))
+
+
+def _replace_config(text: str) -> None:
+	CONFIG_FILE.parent.mkdir(parents=True, exist_ok=True)
+	temp_path = CONFIG_FILE.with_name(f".{CONFIG_FILE.name}.{uuid.uuid4().hex}.tmp")
 	try:
-		CONFIG_FILE.parent.mkdir(parents=True, exist_ok=True)
-		CONFIG_FILE.write_text(f"ssid={ssid}\npassword={password}\n", encoding="utf-8")
+		fd = os.open(temp_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+		with os.fdopen(fd, "w", encoding="utf-8") as handle:
+			handle.write(text)
+			handle.flush()
+			os.fsync(handle.fileno())
+		os.replace(temp_path, CONFIG_FILE)
+	finally:
+		temp_path.unlink(missing_ok=True)
+	try:
 		os.chmod(CONFIG_FILE, 0o600)
+	except OSError:
+		# The boot partition is FAT: modes are fixed by the mount and may refuse chmod.
+		pass
+
+
+def _default_route_interfaces() -> dict[str, int]:
+	"""{interface: lowest default-route metric} from the kernel's IPv4 routing table."""
+	routes: dict[str, int] = {}
+	try:
+		lines = ROUTE_TABLE.read_text().splitlines()[1:]
+	except OSError:
+		return routes
+	for line in lines:
+		# Iface Destination Gateway Flags RefCnt Use Metric Mask ...
+		fields = line.split()
+		if len(fields) < 8 or fields[1] != "00000000" or fields[7] != "00000000":
+			continue
+		metric = int(fields[6]) if fields[6].isdigit() else 0
+		routes[fields[0]] = min(metric, routes.get(fields[0], metric))
+	return routes
+
+
+def wifi_is_only_uplink() -> bool:
+	"""True when Wi-Fi carries the default route and no other link reaches the internet."""
+	routes = _default_route_interfaces()
+	if WIFI_INTERFACE not in routes:
+		return False
+	return not any(
+		metric < NO_INTERNET_METRIC for iface, metric in routes.items() if iface != WIFI_INTERFACE
+	)
+
+
+async def _wait_for_radio_ready() -> None:
+	"""Wait until wlan0 leaves "unavailable" after an unblock, so a scan right away finds networks."""
+	loop = asyncio.get_running_loop()
+	deadline = loop.time() + RADIO_READY_SECONDS
+	while loop.time() < deadline:
+		result = await _run_nmcli("-t", "-f", "DEVICE,STATE", "device")
+		for line in result.stdout.splitlines():
+			fields = _split_terse_line(line)
+			if len(fields) >= 2 and fields[0] == WIFI_INTERFACE and fields[1] != "unavailable":
+				return
+		await asyncio.sleep(0.5)
+
+
+async def _enable_radio() -> None:
+	# Radio first: opshelf-netroles ignores a radio while wifi.cfg does not allow Wi-Fi.
+	was_enabled = await _radio_enabled()
+	result = await _run_nmcli("radio", "wifi", "on")
+	if not result.ok:
+		logger.error("wifi_radio_switch_failed", enabled=True, error=result.stderr.strip())
+		raise api_error(status.HTTP_500_INTERNAL_SERVER_ERROR, "wifi_radio_failed", "")
+	try:
+		_write_config(radio="on")
 	except OSError as exc:
-		logger.warning("wifi_config_write_failed", error=str(exc), exc_info=exc)
+		logger.error("wifi_config_write_failed", enabled=True, exc_info=exc)
+		# Keep the radio and wifi.cfg in agreement: the boot helper re-applies the file.
+		# An unknown prior state is left alone rather than guessed.
+		if was_enabled is False:
+			await _run_nmcli("radio", "wifi", "off")
+		raise api_error(status.HTTP_500_INTERNAL_SERVER_ERROR, "wifi_radio_failed", "") from exc
+
+
+async def _disable_radio() -> None:
+	# wifi.cfg first: while it allows Wi-Fi, opshelf-netroles treats an off radio as a boot wait
+	# and may switch it back on between the two steps.
+	try:
+		previous = CONFIG_FILE.read_text(encoding="utf-8") if CONFIG_FILE.exists() else None
+		_write_config(radio="off")
+	except OSError as exc:
+		logger.error("wifi_config_write_failed", enabled=False, exc_info=exc)
+		raise api_error(status.HTTP_500_INTERNAL_SERVER_ERROR, "wifi_radio_failed", "") from exc
+	try:
+		result = await _run_nmcli("radio", "wifi", "off")
+	except BaseException:
+		_restore_config(previous)
+		raise
+	if not result.ok:
+		logger.error("wifi_radio_switch_failed", enabled=False, error=result.stderr.strip())
+		_restore_config(previous)
+		raise api_error(status.HTTP_500_INTERNAL_SERVER_ERROR, "wifi_radio_failed", "")
+
+
+def _restore_config(previous: str | None) -> None:
+	try:
+		if previous is None:
+			CONFIG_FILE.unlink(missing_ok=True)
+		else:
+			_replace_config(previous)
+	except OSError as exc:
+		logger.error("wifi_config_restore_failed", exc_info=exc)
+
+
+async def set_radio(enabled: bool, allow_offline: bool) -> WifiStatus:
+	if not enabled and not allow_offline and wifi_is_only_uplink():
+		raise api_error(status.HTTP_409_CONFLICT, "wifi_radio_only_uplink", "")
+	if enabled:
+		await _enable_radio()
+	else:
+		await _disable_radio()
+	logger.info("wifi_radio_switched", enabled=enabled)
+	if enabled:
+		await _wait_for_radio_ready()
+	return await active_status()
 
 
 async def _bring_up_pending(ssid: str, password: str) -> _NmcliResult:
@@ -287,20 +485,39 @@ async def perform_connect(requested_ssid: str, password: str) -> WifiConnectResp
 		raise api_error(status.HTTP_400_BAD_REQUEST, "wifi_network_required", "")
 	previous_connection = await _active_connection_name()
 	logger.info("wifi_connect_requested", ssid=ssid, previous=previous_connection)
+	# Only a definite "off" counts as turned on here; an unknown state is never switched back.
+	turned_radio_on = await _radio_enabled() is False
+	restored = False
+	try:
+		if turned_radio_on:
+			await _run_nmcli("radio", "wifi", "on")
+			await _wait_for_radio_ready()
 
-	result = await _bring_up_pending(ssid, password)
-	current = await active_status()
+		result = await _bring_up_pending(ssid, password)
+		current = await active_status()
 
-	if result.ok and current.connected and current.ssid == ssid:
-		await _run_nmcli("connection", "delete", CONNECTION_NAME)
-		await _run_nmcli("connection", "modify", PENDING_NAME, "connection.id", CONNECTION_NAME)
-		_write_config(ssid, password)
-		logger.info("wifi_connect_succeeded", ssid=ssid)
-		return WifiConnectResponse(
-			success=True, ssid=ssid, message=render_sentence("wifi_connected", {"ssid": ssid}), params={"ssid": ssid}
-		)
+		persisted = False
+		if result.ok and current.connected and current.ssid == ssid:
+			# Persist before replacing the saved connection: a failed write takes the rollback path.
+			try:
+				_write_config(radio="on", ssid=ssid, password=password)
+				persisted = True
+			except OSError as exc:
+				logger.error("wifi_config_write_failed", ssid=ssid, exc_info=exc)
+		if persisted:
+			await _run_nmcli("connection", "delete", CONNECTION_NAME)
+			await _run_nmcli("connection", "modify", PENDING_NAME, "connection.id", CONNECTION_NAME)
+			logger.info("wifi_connect_succeeded", ssid=ssid)
+			return WifiConnectResponse(
+				success=True, ssid=ssid, message=render_sentence("wifi_connected", {"ssid": ssid}), params={"ssid": ssid}
+			)
 
-	restored = await _rollback(previous_connection)
+		restored = await _rollback(previous_connection)
+	finally:
+		# Whatever ended the attempt (failure, exception, cancellation), a radio this call turned
+		# on must not stay on when nothing was restored and wifi.cfg does not allow Wi-Fi.
+		if turned_radio_on and not restored and not _is_allowed(_read_config()):
+			await asyncio.shield(_run_nmcli("radio", "wifi", "off"))
 	detail = result.stderr.strip() or "connection did not activate"
 	logger.warning(
 		"wifi_connect_failed",
@@ -357,3 +574,22 @@ async def connect_wifi(request: WifiConnectRequest) -> WifiConnectResponse:
 	Changing networks may disconnect the requesting client.
 	"""
 	return await perform_connect(request.ssid, request.password)
+
+
+@router.post(
+    "/radio",
+    response_model=WifiStatus,
+    dependencies=[Depends(get_current_user), Depends(require_permissions("robot:control"))],
+    summary="Switch the Wi-Fi radio on or off",
+    responses=response_docs(errors=(401, 403, 409, 500)),
+)
+async def switch_wifi_radio(request: WifiRadioRequest) -> WifiStatus:
+	"""Switch the Wi-Fi radio on or off.
+
+	Requires `robot:control`. Off is an rfkill soft block: the radio stops transmitting and the
+	state persists across reboots through `wifi.cfg`; the saved network is kept for the next
+	on. Turning it off returns `409` with `wifi_radio_only_uplink` when Wi-Fi carries the only
+	route to the internet, since that disconnects the machine from the relay, unless
+	`allow_offline` is set by someone at the machine.
+	"""
+	return await set_radio(request.enabled, request.allow_offline)

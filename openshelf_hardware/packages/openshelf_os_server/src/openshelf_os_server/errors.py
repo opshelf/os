@@ -309,6 +309,8 @@ CODE_MESSAGES: dict[str, str] = {
 	"wifi_connect_failed_offline": "The machine could not connect and may now be offline.",
 	"wifi_list_failed": "The network list could not be read. Try again.",
 	"wifi_network_required": "Choose a network to connect to.",
+	"wifi_radio_failed": "The Wi-Fi radio could not be switched. Try again.",
+	"wifi_radio_only_uplink": "Wi-Fi is this machine's only internet connection. Connect ethernet before turning Wi-Fi off.",
 	"wifi_unavailable": "Network settings are not available on this machine.",
 	# Sentences outside the HTTP body: init progress, printer, scale, sizer and Wi-Fi
 	# results. Each carries its code next to the sentence in the payload, so a client

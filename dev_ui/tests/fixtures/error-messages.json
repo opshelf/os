@@ -364,6 +364,8 @@
 	"wifi_connected": "Connected to {ssid}.",
 	"wifi_list_failed": "The network list could not be read. Try again.",
 	"wifi_network_required": "Choose a network to connect to.",
+	"wifi_radio_failed": "The Wi-Fi radio could not be switched. Try again.",
+	"wifi_radio_only_uplink": "Wi-Fi is this machine's only internet connection. Connect ethernet before turning Wi-Fi off.",
 	"wifi_unavailable": "Network settings are not available on this machine.",
 	"worker_error": "The robot stopped the command after an internal error. Check the robot before continuing.",
 	"x_stage_home_required": "The x axis and stage have to home first.",

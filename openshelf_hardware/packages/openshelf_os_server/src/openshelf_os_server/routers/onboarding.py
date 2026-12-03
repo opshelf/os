@@ -222,6 +222,23 @@ async def connect_wifi(request: wifi.WifiConnectRequest) -> wifi.WifiConnectResp
 
 
 @router.post(
+    "/wifi/radio",
+    response_model=wifi.WifiStatus,
+    dependencies=[Depends(require_first_run)],
+    summary="Switch the Wi-Fi radio during first-run setup",
+    responses=response_docs(errors=(403, 500)),
+)
+async def switch_wifi_radio(request: wifi.WifiRadioRequest) -> wifi.WifiStatus:
+	"""Switch the Wi-Fi radio during first-run setup.
+
+	Public only while onboarding is pending. The wizard turns the radio on when the customer
+	chooses Wi-Fi and off when they choose ethernet or offline; the customer is at the
+	machine, so going offline is always allowed.
+	"""
+	return await wifi.set_radio(request.enabled, allow_offline=True)
+
+
+@router.post(
     "/admin-user",
     response_model=UserResponse,
     summary="Create the first administrator",

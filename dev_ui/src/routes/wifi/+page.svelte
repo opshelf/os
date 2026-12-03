@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { browser } from '$app/environment';
 	import { onMount } from 'svelte';
-	import { scanWifiNetworks, connectWifi, type WifiNetwork } from '$lib/api';
+	import { scanWifiNetworks, connectWifi, getWifiStatus, setWifiRadio, type WifiNetwork } from '$lib/api';
 	import { t } from '$lib/i18n.svelte';
 	import ErrorMessage from '$lib/components/ErrorMessage.svelte';
 	import StatusMessage from '$lib/components/StatusMessage.svelte';
@@ -13,6 +13,12 @@
 	let selectedSecurity = '';
 	let passwordInput: HTMLInputElement | null = null;
 
+	// null until the first status read; the radio is off by default (certification).
+	let radioEnabled: boolean | null = null;
+	// Wi-Fi allowed but parked while a wired uplink has internet; the device switches it back
+	// on when that uplink is lost.
+	let isStandby = false;
+	let isSwitchingRadio = false;
 	let isScanning = false;
 	let isConnecting = false;
 	let error = '';
@@ -21,7 +27,46 @@
 	const RESCAN_DELAY_MS = 4000;
 	let rescanTimer: ReturnType<typeof setTimeout> | null = null;
 
+	async function loadRadio(): Promise<void> {
+		try {
+			const status = await getWifiStatus();
+			radioEnabled = status.radio_enabled;
+			isStandby = status.standby;
+		} catch (err) {
+			error = err instanceof Error ? err.message : t('Failed to read Wi-Fi status.');
+		}
+	}
+
+	async function didClickRadio(): Promise<void> {
+		if (radioEnabled === null) {
+			return;
+		}
+
+		isSwitchingRadio = true;
+		error = '';
+		message = '';
+
+		try {
+			// Standby counts as on: a click turns Wi-Fi off for good.
+			const status = await setWifiRadio(radioEnabled === false && isStandby === false);
+			radioEnabled = status.radio_enabled;
+			isStandby = status.standby;
+			networks = [];
+			if (radioEnabled === true) {
+				await didClickRefresh();
+			}
+		} catch (err) {
+			error = err instanceof Error ? err.message : t('Failed to switch Wi-Fi.');
+		} finally {
+			isSwitchingRadio = false;
+		}
+	}
+
 	async function didClickRefresh(): Promise<void> {
+		if (radioEnabled !== true) {
+			return;
+		}
+
 		isScanning = true;
 		error = '';
 
@@ -124,7 +169,7 @@
 			return;
 		}
 
-		void didClickRefresh();
+		void loadRadio().then(didClickRefresh);
 
 		return () => {
 			if (rescanTimer !== null) {
@@ -137,6 +182,29 @@
 <svelte:head>
 	<title>{t('Wifi • Openshelf')}</title>
 </svelte:head>
+
+<div class="action-buttons">
+	<button
+		type="button"
+		class:radio-off={radioEnabled === false && isStandby === false}
+		on:click={didClickRadio}
+		disabled={radioEnabled === null || isSwitchingRadio === true || isConnecting === true}
+	>
+		{radioEnabled === null
+			? t('wi-fi')
+			: radioEnabled === true
+				? t('wi-fi on')
+				: isStandby === true
+					? t('wi-fi on (standby)')
+					: t('wi-fi off')}
+	</button>
+</div>
+
+{#if isStandby === true}
+	<p class="hint">{t('ethernet has internet, so the wi-fi radio is on standby. it comes back on when ethernet is lost.')}</p>
+{:else if radioEnabled === false}
+	<p class="hint">{t('the wi-fi radio is off. turn it on to scan and connect.')}</p>
+{/if}
 
 <div class="scroll-x">
 	<table class="connect-table">
@@ -175,13 +243,13 @@
 </div>
 
 <div class="action-buttons">
-	<button type="button" on:click={didClickSave} disabled={isConnecting === true}>
+	<button type="button" on:click={didClickSave} disabled={isConnecting === true || radioEnabled !== true}>
 		{t('save')}
 	</button>
 	<button type="button" on:click={didClickReset} disabled={isConnecting === true}>
 		{t('reset changes')}
 	</button>
-	<button type="button" on:click={didClickRefresh} disabled={isScanning === true}>
+	<button type="button" on:click={didClickRefresh} disabled={isScanning === true || radioEnabled !== true}>
 		{t('refresh')}
 	</button>
 </div>
@@ -251,6 +319,10 @@
 
 	.action-buttons button {
 		margin-top: 0;
+	}
+
+	.radio-off {
+		opacity: 0.6;
 	}
 
 	.hint {

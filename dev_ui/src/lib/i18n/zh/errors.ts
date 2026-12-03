@@ -180,6 +180,8 @@ export const ZH_ERRORS: Record<string, string> = {
 	'wifi_connect_failed_offline': '设备无法连接，当前可能已离线。',
 	'wifi_list_failed': '无法读取网络列表。重试。',
 	'wifi_network_required': '选择要连接的网络。',
+	'wifi_radio_failed': '无法切换 Wi-Fi 无线电。重试。',
+	'wifi_radio_only_uplink': 'Wi-Fi 是该设备唯一的互联网连接。关闭 Wi-Fi 前先连接以太网。',
 	'wifi_unavailable': '该设备不支持网络设置。',
 	'worker_error': '机器人因内部错误停止指令。检查机器人后再继续。',
 	'access_level_mismatch': '该物品的访问级别与该料箱不符。',

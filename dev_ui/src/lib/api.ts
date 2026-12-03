@@ -1310,6 +1310,26 @@ export async function scanWifiNetworks(): Promise<WifiNetworkList> {
 	return apiFetch<WifiNetworkList>('/wifi/networks');
 }
 
+export interface WifiStatus {
+	connected: boolean;
+	ssid: string | null;
+	radio_enabled: boolean;
+	configured: boolean;
+	standby: boolean;
+}
+
+export async function getWifiStatus(): Promise<WifiStatus> {
+	return apiFetch<WifiStatus>('/wifi/status');
+}
+
+export async function setWifiRadio(enabled: boolean): Promise<WifiStatus> {
+	return apiFetch<WifiStatus>('/wifi/radio', {
+		method: 'POST',
+		headers: { 'Content-Type': 'application/json' },
+		body: JSON.stringify({ enabled })
+	});
+}
+
 export async function connectWifi(ssid: string, password: string): Promise<WifiConnectResponse> {
 	return apiFetch<WifiConnectResponse>('/wifi/connect', {
 		method: 'POST',

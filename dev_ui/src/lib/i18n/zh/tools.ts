@@ -55,6 +55,15 @@ export const zhTools: Record<string, string> = {
 	'Connected to {ssid}.': '已连接到 {ssid}。',
 	'Enter a network name.': '输入网络名称。',
 	'Enter a password.': '输入密码。',
+	'wi-fi': 'Wi-Fi',
+	'wi-fi on': 'Wi-Fi 已开启',
+	'wi-fi off': 'Wi-Fi 已关闭',
+	'wi-fi on (standby)': 'Wi-Fi 已开启（待机）',
+	'ethernet has internet, so the wi-fi radio is on standby. it comes back on when ethernet is lost.':
+		'以太网已联网，Wi-Fi 无线电处于待机状态。以太网断开后会自动重新开启。',
+	'the wi-fi radio is off. turn it on to scan and connect.': 'Wi-Fi 无线电已关闭。开启后才能扫描和连接。',
+	'Failed to read Wi-Fi status.': '无法读取 Wi-Fi 状态。',
+	'Failed to switch Wi-Fi.': 'Wi-Fi 切换失败。',
 
 	// barcode scanner
 	'Scanner • Openshelf': '扫码枪 • Openshelf',
