@@ -73,8 +73,10 @@ async def get_current_user_optional(
 			user = result.scalar_one_or_none()
 			if user is not None:
 				return user
+		# A presented token that no longer resolves (expired, foreign, deactivated user)
+		# must surface as 401 so the client refreshes or locks, never as the dev user.
+		return None
 
-	# Fall back to dev auto-user if configured and no valid token
 	if settings.auth.dev_mode and settings.auth.dev_auto_user:
 		result = await db.execute(
 			select(User)
@@ -98,7 +100,7 @@ async def get_current_user(
 	settings = get_settings()
 	
 	# Check if auth is disabled
-	if not settings.auth.enabled or not settings.auth.require_auth:
+	if token is None and (not settings.auth.enabled or not settings.auth.require_auth):
 		user = await get_current_user_optional(token, db)
 		if user is not None:
 			return user
