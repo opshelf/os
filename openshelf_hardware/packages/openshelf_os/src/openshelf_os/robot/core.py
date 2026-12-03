@@ -463,41 +463,14 @@ class Robot:
         self._logger.warning("Startup homing stopped: %s", hazard)
         return f"Startup homing stopped because {hazard}"
 
-    async def _startup_home_door(self, isolate: bool) -> None:
+    async def _startup_home_sequence(self, isolate: bool) -> None:
+        await self._tool.startup_home(isolate=isolate)
         try:
             await self._io.home_door()
         except Exception as exc:
             if isolate is False:
                 raise
             self._logger.warning("init iobox home_door failed: %s", exc, exc_info=exc)
-
-    async def _startup_home_sequence(self, isolate: bool) -> None:
-        door_task: Optional[asyncio.Task[None]] = None
-
-        def _start_door_home() -> None:
-            nonlocal door_task
-            if door_task is None:
-                door_task = asyncio.create_task(
-                    self._startup_home_door(isolate),
-                    name="startup-home-door",
-                )
-
-        # Once Tool retracts Z and stage, the IO door is clear and can home concurrently
-        # with X, rotate, and Y. If startup_home finishes without triggering the hook
-        # (e.g., Z/stage failed or a mocked tool), home_door runs sequentially afterward.
-        self._tool._on_startup_retracted = _start_door_home
-        try:
-            await self._tool.startup_home(isolate=isolate)
-            if door_task is not None:
-                await door_task
-            else:
-                await self._startup_home_door(isolate)
-        finally:
-            self._tool._on_startup_retracted = None
-            if door_task is not None and door_task.done() is False:
-                door_task.cancel()
-                await asyncio.gather(door_task, return_exceptions=True)
-
         fridge = getattr(self, "_fridge", None)
         if fridge is None:
             return

@@ -1911,46 +1911,22 @@ class Tool:
         # tool rotated, so the tool is straightened first. The rotate sequence then re-homes X
         # verified with the tool straight, which sets the zero every later move uses.
         will_home_rotate = should_home("rotate") and self._mr is not None
-        for motor, axis in ((self._mg, "z_axis"), (self._ms, "stage")):
+        for motor, axis in ((self._mg, "z_axis"), (self._ms, "stage"), (self._mx, "x_axis")):
             if motor is None or should_home(axis) is False:
                 continue
-            if isolate is True:
-                if await self._home_step_isolated(motor, failed_config_motors) is False:
-                    failed_home_motors.append(motor)
-            else:
-                await motor.home()
-
-        # Once Z and stage are retracted, the tool is clear of the IO box, so callers
-        # (such as Robot._startup_home_sequence) can home the IO door in parallel with
-        # the remaining gantry axes.
-        on_retracted = getattr(self, "_on_startup_retracted", None)
-        if (
-            on_retracted is not None
-            and should_home("z_axis")
-            and should_home("stage")
-            and not any(
-                self._did_motor_configure_fail(m, failed_config_motors)
-                or any(fm is m for fm in failed_home_motors)
-                for m in (self._mg, self._ms)
-                if m is not None
-            )
-        ):
-            on_retracted()
-
-        if self._mx is not None and should_home("x_axis"):
-            provisional = will_home_rotate
-            if provisional is True and getattr(self._mx, "_is_homed", False) is True:
+            provisional = axis == "x_axis" and will_home_rotate
+            if provisional is True and getattr(motor, "_is_homed", False) is True:
                 # The X guard refuses even a provisional home of a homed X while the tool is off
                 # its front/back pose (e.g. after an abort); straighten the tool first. Isolated
                 # startup homing never gets here: a fresh Robot has X unhomed.
                 await self._straighten_rotate_before_x_home()
             if isolate is True:
                 if await self._home_step_isolated(
-                    self._mx, failed_config_motors, provisional=provisional
+                    motor, failed_config_motors, provisional=provisional
                 ) is False:
-                    failed_home_motors.append(self._mx)
+                    failed_home_motors.append(motor)
             else:
-                await self._mx.home(provisional=provisional)
+                await motor.home(provisional=provisional)
 
         # The rotate sequence re-homes the provisional X itself, verified.
         if should_home("rotate"):
