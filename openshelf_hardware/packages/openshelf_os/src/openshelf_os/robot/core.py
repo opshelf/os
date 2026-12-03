@@ -46,7 +46,7 @@ from openshelf_os.storage import (
     StorageGrid, Dimensions, StorageModuleSide, CellItem, StorageModuleCellLocation, CellStatus,
     StorageValidationError,
 )
-from openshelf_os.tool import Tool, require_grip, rewrap_gripper_fault, run_together
+from openshelf_os.tool import Tool, gather_settled, require_grip, rewrap_gripper_fault, run_together
 
 _GpioManager: Any
 try:
@@ -376,7 +376,7 @@ class Robot:
         fridge = getattr(self, "_fridge", None)
         if fridge is not None:
             configure_tasks.append(fridge.configure(isolate=isolate, home_on_init=False))
-        await asyncio.gather(*configure_tasks)
+        await gather_settled(*configure_tasks)
 
         if home_on_init is True:
             if self._tool.is_tray_held is True:

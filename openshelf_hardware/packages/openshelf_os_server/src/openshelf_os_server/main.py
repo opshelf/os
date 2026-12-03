@@ -1215,7 +1215,11 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 				logger.info("robot_worker_stopped")
 				await stop_iobox_sizer()
 
-		await asyncio.gather(_shutdown_cameras(), _shutdown_robot())
+		# Both halves always run to completion; a robot stop failure still propagates.
+		shutdown_results = await asyncio.gather(_shutdown_cameras(), _shutdown_robot(), return_exceptions=True)
+		for result in shutdown_results:
+			if isinstance(result, BaseException):
+				raise result
 		if storage_override_set is True:
 			app.dependency_overrides.pop(StorageService, None)
 

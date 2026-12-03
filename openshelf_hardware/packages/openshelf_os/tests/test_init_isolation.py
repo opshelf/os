@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+import asyncio
 import logging
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
 
+from openshelf_os.exceptions import MotorError
 from openshelf_os.tool import Tool
 
 
@@ -125,3 +128,30 @@ async def test_isolated_home_skips_rotate_when_x_home_fails():
     assert "rotate" not in events
     assert events == ["z_axis", "stage", "y_axis"]
     assert tool._mx.home.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_failed_configure_leaves_no_sibling_writing_registers():
+    """With isolate=False the worker homes right after a failed configure; a still-running sibling would interleave register writes with the home sequence."""
+    tool = _make_tool()
+    tool._params = SimpleNamespace(gripper=SimpleNamespace(enabled=False))
+    tool._laser = None
+    tool._handle_fault = AsyncMock()
+    writes: list[str] = []
+
+    async def slow_configure() -> None:
+        await asyncio.sleep(0.01)
+        writes.append("x_path0")
+        await asyncio.sleep(0.01)
+        writes.append("x_velocity")
+
+    tool._my.configure.side_effect = MotorError("y drive offline")
+    tool._mx.configure.side_effect = slow_configure
+
+    with pytest.raises(MotorError):
+        await tool.configure(isolate=False, home_on_init=False)
+    after_raise = list(writes)
+    await asyncio.sleep(0.05)
+
+    assert after_raise == ["x_path0", "x_velocity"]
+    assert writes == after_raise

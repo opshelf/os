@@ -158,6 +158,26 @@ def _record_gantry_stop_errors(error: BaseException, stop_errors: list[str]) -> 
     setattr(error, "fault_context", fault_context)
 
 
+async def gather_settled(*steps: Awaitable[Any]) -> list[Any]:
+    """Run steps at once and return once every one has finished; re-raise the first failure (in step order).
+
+    Plain gather re-raises on the first failure and leaves siblings running, so a configure
+    sibling could keep writing drive registers after the caller moved on to homing.
+    """
+    tasks = [asyncio.ensure_future(step) for step in steps]
+    try:
+        results = await asyncio.gather(*tasks, return_exceptions=True)
+    except BaseException:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        raise
+    for result in results:
+        if isinstance(result, BaseException):
+            raise result
+    return results
+
+
 async def run_together(*steps: Awaitable[Any]) -> None:
     """Run independent motions at once; the first failure stops the rest before it propagates."""
     tasks = [asyncio.ensure_future(step) for step in steps]
@@ -482,7 +502,7 @@ class Tool:
             if configure_gripper is True:
                 extra_tasks.insert(0, self._configure_gripper_isolated(isolate))
 
-            results = await asyncio.gather(*motor_tasks, *extra_tasks)
+            results = await gather_settled(*motor_tasks, *extra_tasks)
             motor_results = results[: len(motors)]
             failed_config_motors = [
                 motor
