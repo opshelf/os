@@ -899,6 +899,47 @@ async def test_provisional_home_of_an_unhomed_axis_skips_the_guard_and_the_limit
 
 
 @pytest.mark.asyncio
+async def test_provisional_home_becomes_verified_when_home_limit_switch_is_engaged(mock_controller):
+    # Reaching the real physical home switch proves the axis did not stop short on an
+    # obstruction, so rotate homing can skip a redundant second X home; without a limit
+    # input, provisional stays True so the caller still re-homes verified.
+    motor = _limit_checked_home_motor(mock_controller, AsyncMock())
+    motor._home_limit_input = SimpleNamespace(name="x_lim_min", read=lambda: True)
+
+    await motor.home(provisional=True)
+
+    assert motor.is_homed() is True
+    assert motor._is_home_provisional is False
+
+    motor_no_switch = _limit_checked_home_motor(mock_controller, AsyncMock())
+    motor_no_switch._home_limit_input = None
+
+    await motor_no_switch.home(provisional=True)
+
+    assert motor_no_switch.is_homed() is True
+    assert motor_no_switch._is_home_provisional is True
+
+
+@pytest.mark.asyncio
+async def test_prepare_home_motion_skips_duplicate_alarm_history_reset_only_while_clean(
+    mock_controller,
+):
+    motor = Motor(mock_controller, make_motor_params())
+    await motor.configure()
+    mock_controller.write_single_register.reset_mock()
+
+    # Right after configure() with no intervening motion, _prepare_home_motion skips 0x1122.
+    await motor._prepare_home_motion(rpm=64, direction=0)
+    assert all(c.args[2] != 0x1122 for c in mock_controller.write_single_register.await_args_list)
+
+    # Triggering homing motion dirties alarm history, so the next _prepare_home_motion resets it.
+    await motor._start_path_zero()
+    mock_controller.write_single_register.reset_mock()
+    await motor._prepare_home_motion(rpm=64, direction=0)
+    assert any(c.args[2] == 0x1122 for c in mock_controller.write_single_register.await_args_list)
+
+
+@pytest.mark.asyncio
 async def test_provisional_home_seeks_from_where_the_axis_stands_without_the_approach(mock_controller):
     # lb4a-4 2026-11-26: after a crash turned the tool, every rotate home ran X's approach to
     # 5 mm, which stalled on the turned tool at 6.07 mm and faulted before the seek could start.

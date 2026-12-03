@@ -327,6 +327,7 @@ class Motor():
         self._is_home_provisional = False
         self._hard_stopped = False
         self._should_skip_pre_home_once = False
+        self._alarm_history_clean = False
         self._flight_recorder: deque[MotionRecordEntry] = deque(maxlen=MOTION_FLIGHT_RECORDER_SIZE)
         self._diagnostic_run_id: str | None = None
         self._diagnostic_correlation_id: str | None = None
@@ -510,6 +511,7 @@ class Motor():
         self._is_homed = False
         self._hard_stopped = True
         self._cur_pos = None
+        self._alarm_history_clean = False
 
     def set_motion_guard(self, guard: Optional[Callable[[Optional[float]], Awaitable[None]]]) -> None:
         """Run `guard(target_mm)` before every move, `guard(None)` before a home; it raises to refuse."""
@@ -1262,6 +1264,7 @@ class Motor():
             ALARM_HISTORY_RESET,
             busy_after_s=ALARM_HISTORY_RESET_BUSY_S,
         )
+        self._alarm_history_clean = True
 
     async def clear_alarm(self) -> None:
         try:
@@ -1275,6 +1278,7 @@ class Motor():
                 alarm_code = await self.get_param("Current alarm")
                 if alarm_code is None or alarm_code == 0:
                     break
+                self._alarm_history_clean = False
                 await asyncio.sleep(0.05)
 
             if alarm_code is not None and alarm_code != 0:
@@ -1313,6 +1317,7 @@ class Motor():
         self._status = MotorStatus.FAULT
         self._hard_stopped = True
         self._is_homed = False
+        self._alarm_history_clean = False
 
         self._logger.warning(
             "Simulated fault triggered",
@@ -1422,6 +1427,7 @@ class Motor():
 
         await self._verify_brake_output_before_motion_trigger()
         await self._enable_for_motion()
+        self._alarm_history_clean = False
         try:
             await self._controller.write_single_register(
                 self._motor_id,
@@ -1577,6 +1583,7 @@ class Motor():
             await self._apply_move_peak_current(dist)
             await self._verify_brake_output_before_motion_trigger()
             await self._enable_for_motion()
+            self._alarm_history_clean = False
             await self._controller.write_single_register(
                 self._motor_id,
                 motor_helpers.TRIGGER,
@@ -2389,7 +2396,8 @@ class Motor():
 
     async def _prepare_home_motion(self, rpm: int, direction: int) -> None:
         await self.set_param("Control word", 0x1111)
-        await self._reset_alarm_history()
+        if self._alarm_history_clean is False:
+            await self._reset_alarm_history()
         await self._controller.write_single_register(self._motor_id, 0x6000, 0x0000)
         self._status = MotorStatus.STOPPED
         await self.set_param("Motion of Path 0", 0x2)
@@ -2400,6 +2408,7 @@ class Motor():
         self._clear_pending_motion()
         await self._verify_brake_output_before_motion_trigger()
         await self._enable_for_motion()
+        self._alarm_history_clean = False
         try:
             await self._controller.write_single_register(
                 self._motor_id,
@@ -3071,8 +3080,17 @@ class Motor():
 
             await self._park()
 
+            # A provisional home allows stopping short on an obstruction (skipping the
+            # limit check), so it normally stays provisional until a verified re-home.
+            # When the home limit switch IS engaged, though, the carriage reached its
+            # real physical stop and the zero is already verified.
+            provisional_verified = (
+                provisional is True
+                and self._home_limit_input is not None
+                and self.read_home_limit() is True
+            )
             self._is_homed = True
-            self._is_home_provisional = provisional
+            self._is_home_provisional = provisional and not provisional_verified
             self._hard_stopped = False
             self._should_skip_pre_home_once = False
             self._emit_init("ready")
