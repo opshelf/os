@@ -1194,32 +1194,22 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 		except Exception as e:
 			logger.warning("demo_cycle_shutdown_failed", error=str(e), error_type=type(e).__name__, exc_info=True)
 		await _cancel_init_task(camera_init_task, "camera_init_task_shutdown_failed")
-
-		async def _shutdown_cameras() -> None:
-			try:
-				await stop_crash_video_recorder()
-			except Exception as e:
-				logger.warning("crash_video_recorder_shutdown_failed", error=str(e), error_type=type(e).__name__, exc_info=True)
-			try:
-				await stop_all_camera_streams()
-			except Exception as e:
-				logger.warning("camera_stream_shutdown_failed", error=str(e), error_type=type(e).__name__, exc_info=True)
-
-		async def _shutdown_robot() -> None:
-			await _cancel_init_task(robot_init_task, "robot_init_task_shutdown_failed")
-			if is_mock:
-				await stop_mock_robot_runtime()
-				logger.info("mock_robot_stopped")
-			else:
-				await stop_robot_worker()
-				logger.info("robot_worker_stopped")
-				await stop_iobox_sizer()
-
-		# Both halves always run to completion; a robot stop failure still propagates.
-		shutdown_results = await asyncio.gather(_shutdown_cameras(), _shutdown_robot(), return_exceptions=True)
-		for result in shutdown_results:
-			if isinstance(result, BaseException):
-				raise result
+		try:
+			await stop_crash_video_recorder()
+		except Exception as e:
+			logger.warning("crash_video_recorder_shutdown_failed", error=str(e), error_type=type(e).__name__, exc_info=True)
+		try:
+			await stop_all_camera_streams()
+		except Exception as e:
+			logger.warning("camera_stream_shutdown_failed", error=str(e), error_type=type(e).__name__, exc_info=True)
+		await _cancel_init_task(robot_init_task, "robot_init_task_shutdown_failed")
+		if is_mock:
+			await stop_mock_robot_runtime()
+			logger.info("mock_robot_stopped")
+		else:
+			await stop_robot_worker()
+			logger.info("robot_worker_stopped")
+			await stop_iobox_sizer()
 		if storage_override_set is True:
 			app.dependency_overrides.pop(StorageService, None)
 

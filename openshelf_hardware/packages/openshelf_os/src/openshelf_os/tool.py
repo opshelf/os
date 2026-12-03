@@ -164,14 +164,8 @@ async def gather_settled(*steps: Awaitable[Any]) -> list[Any]:
     Plain gather re-raises on the first failure and leaves siblings running, so a configure
     sibling could keep writing drive registers after the caller moved on to homing.
     """
-    tasks = [asyncio.ensure_future(step) for step in steps]
-    try:
-        results = await asyncio.gather(*tasks, return_exceptions=True)
-    except BaseException:
-        for task in tasks:
-            task.cancel()
-        await asyncio.gather(*tasks, return_exceptions=True)
-        raise
+    # On outer cancellation gather(return_exceptions=True) cancels every child and waits for them.
+    results = await asyncio.gather(*steps, return_exceptions=True)
     for result in results:
         if isinstance(result, BaseException):
             raise result
