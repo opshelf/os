@@ -817,6 +817,7 @@ dependencies = [
     { name = "opencv-python-headless" },
     { name = "pydantic" },
     { name = "pymodbus" },
+    { name = "pyyaml" },
     { name = "sentry-sdk" },
 ]
 
@@ -831,6 +832,7 @@ requires-dist = [
     { name = "opencv-python-headless", specifier = "==4.12.0.88" },
     { name = "pydantic" },
     { name = "pymodbus", specifier = ">=3.11.2" },
+    { name = "pyyaml", specifier = ">=6.0" },
     { name = "sentry-sdk", specifier = ">=2.35.0" },
 ]
 

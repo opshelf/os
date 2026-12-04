@@ -1,0 +1,4 @@
+{
+  "python.defaultInterpreterPath": "${workspaceFolder}/openshelf_hardware/.venv/bin/python",
+  "python.terminal.activateEnvironment": true
+}
