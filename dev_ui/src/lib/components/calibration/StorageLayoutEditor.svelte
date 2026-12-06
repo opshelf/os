@@ -1866,9 +1866,6 @@
 			: t('{count} cells selected', { count: selectionCount })}
 		</p>
 		<hr class="editor-hr" />
-		{#if error !== ''}
-			<ErrorMessage message={error} />
-		{/if}
 		<form
 			class="cell-editor"
 			onsubmit={(event) => {

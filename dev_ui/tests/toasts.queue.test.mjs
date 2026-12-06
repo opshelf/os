@@ -163,6 +163,23 @@ postToast('status', 'Warning: high', undefined, 'Warning: high');
 check('a distinct event key is not suppressed', has('Warning: high') && has('警告:low'));
 get(toasts).map((toast) => toast.message).forEach((message) => dismiss(message));
 
+// One-off error events (used by ErrorMessage): stay dismissed when tapped, never resurrect
+// on the live-condition ack timer, and show again immediately on a failing retry.
+postToast('error', 'The cell test failed.', undefined, 'The cell test failed.');
+postToast('error', 'The cell test failed.', undefined, 'The cell test failed.');
+check(
+	're-posting a visible error event does not stack duplicates',
+	visible().length === 1 && has('The cell test failed.')
+);
+dismiss('The cell test failed.');
+check('dismissing a one-off error event clears it', visible().length === 0);
+postToast('error', 'The cell test failed.', undefined, 'The cell test failed.');
+check(
+	'a dismissed one-off error event shows again immediately on retry',
+	visible().length === 1 && has('The cell test failed.')
+);
+dismiss('The cell test failed.');
+
 console.log(out.join('\n'));
 console.log(out.some((line) => line.startsWith('FAIL')) ? 'RESULT: failures' : 'RESULT: all pass');
 process.exitCode = out.some((line) => line.startsWith('FAIL')) ? 1 : 0;

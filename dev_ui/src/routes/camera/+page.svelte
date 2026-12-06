@@ -10,6 +10,8 @@
 	} from '$lib';
 	import { H264StreamPlayer, isWebCodecsAvailable } from '$lib/h264-stream';
 	import { t } from '$lib/i18n.svelte';
+	import { interpolate } from '$lib/i18n/messages';
+	import { createToastSource } from '$lib/toasts';
 	import ErrorMessage from '$lib/components/ErrorMessage.svelte';
 
 	type CameraInfo = {
@@ -57,6 +59,9 @@
 	let statusTimer: ReturnType<typeof setInterval> | null = null;
 	let cameraStatusUnavailable = false;
 	let isPageVisible = browser === false || document.visibilityState === 'visible';
+	// Camera availability and stream health are polled live, so report them as a condition
+	// that clears automatically when the camera recovers instead of a one-off toast.
+	const cameraFault = createToastSource('error');
 
 	$: selectedCamera = cameras.find((c) => c.id === selectedCameraId) ?? null;
 	$: isCameraOnline = selectedCamera !== null && selectedCamera.online === true;
@@ -89,6 +94,27 @@
 	$: if (browser === true && feedCanvasEl !== null && selectedCamera !== null) {
 		syncH264Player();
 	}
+	$: if (browser === true) {
+		if (loading === false && statusError === '' && selectedCamera !== null && isCameraOnline === false) {
+			const params = { name: selectedCamera.id.replace(/_/g, ' ') };
+			cameraFault.report(
+				t('The {name} camera is offline. Check that it is powered and reachable, then refresh.', params),
+				{
+					key: interpolate(
+						'The {name} camera is offline. Check that it is powered and reachable, then refresh.',
+						params
+					)
+				}
+			);
+		} else if (loading === false && statusError === '' && streamError === true) {
+			cameraFault.report(
+				t('Unable to display the camera stream. Verify the camera is running.'),
+				{ key: 'Unable to display the camera stream. Verify the camera is running.' }
+			);
+		} else {
+			cameraFault.report('');
+		}
+	}
 	onMount(() => {
 		if (browser === false) {
 			return;
@@ -99,6 +125,7 @@
 	});
 
 	onDestroy(() => {
+		cameraFault.release();
 		stopH264Player();
 		resizeObserver?.disconnect();
 
@@ -699,14 +726,7 @@
 
 	<div style="height: 1.5em"></div>
 
-	{#if selectedCamera !== null && isCameraOnline === false}
-		<ErrorMessage
-			message={
-				'The {name} camera is offline. Check that it is powered and reachable, then refresh.'
-			}
-			params={{ name: selectedCamera.id.replace(/_/g, ' ') }}
-		/>
-	{:else if streamUrl !== '' && streamError === false && isPageVisible === true}
+	{#if selectedCamera !== null && isCameraOnline === true && streamUrl !== '' && streamError === false && isPageVisible === true}
 		<div class="stream-container" class:webcodecs={h264Ready}>
 			<canvas
 				bind:this={feedCanvasEl}
@@ -735,10 +755,6 @@
 				aria-label={t('camera drawing overlay')}
 			></canvas>
 		</div>
-	{:else if streamError === true}
-		<ErrorMessage
-			message="Unable to display the camera stream. Verify the camera is running."
-		/>
 	{/if}
 {/if}
 
