@@ -120,6 +120,7 @@ export const ZH_ERRORS: Record<string, string> = {
 	'motor_fault': '机器人报告电机故障。检查机器人后再继续。',
 	'motor_home_failed': '机器人复位失败。检查机器人状态后再次复位。',
 	'motor_move_failed': '机器人无法移动。检查机器人状态后再次移动。',
+	'move_speed_invalid': '该速度超出此轴允许的范围。',
 	'motor_not_configured': '该设备未配置该电机。',
 	'motor_stalled': '电机未到达目标位置即堵转。检查有无阻挡后复位机器人。',
 	'motor_timeout': '电机未按时到达目标位置。检查有无阻挡后复位机器人。',

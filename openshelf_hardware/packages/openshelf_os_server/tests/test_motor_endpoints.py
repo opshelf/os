@@ -1103,3 +1103,37 @@ async def test_register_route_only_reads_the_drive(client: AsyncClient, mode: st
 		assert registers["Pr5.00"] == 0xFFFF
 		assert registers["feedback_velocity"] == -10
 		assert set(registers) >= {"Pr0.05", "Pr4.22", "Pr4.27", "Pr6.15", "motion_status", "following_error"}
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+	("mode", "rpm", "expected_status"),
+	[
+		pytest.param("development", 600, 200, id="z-at-600"),
+		pytest.param("production", 600, 403, id="production"),
+		pytest.param("development", 2001, 400, id="above-configured"),
+		pytest.param("development", 0, 400, id="zero"),
+	],
+)
+async def test_move_speed_is_development_only_and_within_the_configured_rpm(
+	client: AsyncClient, mode: str, rpm: int, expected_status: int
+) -> None:
+	# The sweep positions z for 170 mm full-travel trials; the configured 2000 rpm is marginal on LB4a.
+	from types import SimpleNamespace
+	from openshelf_os.operating_mode import OperatingMode
+
+	z_axis = _mock_motor(1.0)
+	z_axis._params = SimpleNamespace(rpm=2000)
+	mock_worker = _mock_worker({"z_axis": z_axis})
+
+	with patch("openshelf_os_server.routers.robot.get_settings", return_value=_mock_settings()), \
+		patch("openshelf_os_server.routers.robot.get_robot_worker", return_value=mock_worker), \
+		patch("openshelf_os_server.routers.robot.get_operating_mode", return_value=OperatingMode(mode)):
+		response = await client.post("/api/robot/debug/motors/z_axis/move", json={"position_mm": 170.0, "rpm": rpm})
+
+	assert response.status_code == expected_status
+	if expected_status == 200:
+		z_axis.move_to_position.assert_awaited_once_with(170.0, rpm=600)
+	else:
+		z_axis.move_to_position.assert_not_awaited()
+

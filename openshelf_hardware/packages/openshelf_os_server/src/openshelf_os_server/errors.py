@@ -220,6 +220,7 @@ CODE_MESSAGES: dict[str, str] = {
 	"motor_alarm_clear_failed": "The robot's alarm could not be cleared. Find the cause on the drive before clearing it again.",
 	"motor_home_failed": "The robot could not be reset. Check the robot status before resetting it again.",
 	"motor_move_failed": "The robot could not move. Check the robot status before moving it again.",
+	"move_speed_invalid": "That speed is outside what this axis allows.",
 	"motor_not_configured": "That motor is not configured on this machine.",
 	"motor_trial_settings_failed": "The Y test settings could not be applied or restored. Restart the robot before moving it again.",
 	"movement_in_progress": "The robot is already moving. Wait for it to finish.",

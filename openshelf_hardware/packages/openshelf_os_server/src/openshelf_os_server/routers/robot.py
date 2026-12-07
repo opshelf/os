@@ -375,6 +375,10 @@ class MotorLimitSwitchesResponse(BaseModel):
 
 class MotorMoveRequest(BaseModel):
     position_mm: FiniteFloat = Field(..., description="Target position in millimeters")
+    rpm: int | None = Field(
+        default=None,
+        description="Development mode only: speed for this move, above 0 and at most the configured `rpm`",
+    )
 
 
 class YDescentTrialRequest(BaseModel):
@@ -2353,8 +2357,13 @@ async def move_motor(
 
     Moves the selected motor to `position_mm` using the manual-motion guard. Rotation may
     require associated stage positioning. Unknown names return `404`; motion that another
-    operation already holds returns `409`; hardware failures return `503`.
+    operation already holds returns `409`; hardware failures return `503`. `rpm` is
+    development mode only (`403` otherwise) and must be above 0 and at most the configured
+    speed (`400`); the fridge door takes none.
     """
+    if request.rpm is not None and get_operating_mode() != OperatingMode.development:
+        raise api_error(status.HTTP_403_FORBIDDEN, "development_mode_only", "")
+
     motor = worker._robot._get_motor_by_name(motor_name)
 
     if motor is None:
@@ -2364,6 +2373,11 @@ async def move_motor(
             "motor_not_configured",
             "",
         )
+    if request.rpm is not None and (
+        motor_name == "fridge_door" or not 0 < request.rpm <= int(motor._params.rpm)
+    ):
+        raise api_error(status.HTTP_400_BAD_REQUEST, "move_speed_invalid")
+    move_speed = {} if request.rpm is None else {"rpm": request.rpm}
 
     try:
         async with manual_motion_guard(f"motor_move:{motor_name}", worker=worker, allow_tray_on_tool=True):
@@ -2380,12 +2394,12 @@ async def move_motor(
                 original_x = await worker._robot._tool.ensure_safe_rotation_x_position(allow_unhomed_x=True)
                 try:
                     await worker._robot._tool.ensure_safe_rotation_stage_extension(allow_unhomed_x=True)
-                    await motor.move_to_position(request.position_mm)
+                    await motor.move_to_position(request.position_mm, **move_speed)
                 finally:
                     await worker._robot._tool.restore_safe_rotation_x_position(original_x)
             else:
                 assert motor is not None
-                await motor.move_to_position(request.position_mm)
+                await motor.move_to_position(request.position_mm, **move_speed)
             return {"success": True, "motor": motor_name, "position_mm": request.position_mm}
     except HTTPException:
         raise
