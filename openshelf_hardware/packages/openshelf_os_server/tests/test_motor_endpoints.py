@@ -952,3 +952,109 @@ async def test_a_new_estop_after_the_first_aborted_request_aborts_the_next_reque
 			safety.unblock()
 	finally:
 		RobotWorker._instance = None
+
+
+def _trial_motor(**params):
+	"""A mock motor whose home trial is the real Motor.home_trial."""
+	import functools
+	from types import SimpleNamespace
+	from hardware.motor import Motor
+
+	motor = _mock_motor(0.0)
+	motor._params = SimpleNamespace(**{"Ip": 22, "rpm": 100, "home_rpm": None, "ret_rpm": 64, **params})
+	motor._home_trial = None
+	motor.home_trial = functools.partial(Motor.home_trial, motor)
+	motor.read_home_limit = MagicMock(return_value=False)
+	return motor
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+	("mode", "motor_name", "query", "expected_status", "expected_code"),
+	[
+		pytest.param("production", "stage", "home_Ip=10", 403, "development_mode_only", id="production"),
+		pytest.param("development", "stage", "home_Ip=2", 400, "home_override_invalid", id="below-iCL42-floor"),
+		pytest.param("development", "x_axis", "home_Ip=37", 400, "home_override_invalid", id="above-Ip"),
+		pytest.param("development", "stage", "home_fast_rpm=80", 400, "home_override_invalid", id="fast-on-stage"),
+	],
+)
+async def test_home_trial_refuses_production_and_unsafe_overrides_before_motion(
+	client: AsyncClient, mode: str, motor_name: str, query: str, expected_status: int, expected_code: str
+) -> None:
+	# The datasheet floor (iCL42 0.3 A, iCL57 0.5 A) has no config check; this route is the only one.
+	from openshelf_os.operating_mode import OperatingMode
+
+	motor = _trial_motor(Ip=36 if motor_name == "x_axis" else 22)
+	mock_worker = _mock_worker({motor_name: motor})
+
+	with patch("openshelf_os_server.routers.robot.get_settings", return_value=_mock_settings()), \
+		patch("openshelf_os_server.routers.robot.get_robot_worker", return_value=mock_worker), \
+		patch("openshelf_os_server.routers.robot.get_operating_mode", return_value=OperatingMode(mode)):
+		response = await client.post(f"/api/robot/debug/motors/{motor_name}/home?{query}")
+
+	assert response.status_code == expected_status
+	assert response.json()["detail"]["code"] == expected_code
+	motor.home.assert_not_awaited()
+	motor.clear_alarm.assert_not_awaited()
+
+
+@pytest.mark.anyio
+async def test_home_trial_runs_the_overrides_skipping_the_approach_then_leaves_none_behind(client: AsyncClient) -> None:
+	from openshelf_os.operating_mode import OperatingMode
+
+	motor = _trial_motor()
+	seen = {}
+
+	async def did_home(**kwargs):
+		trial = motor._home_trial
+		seen.update(peak=trial.peak_current, rpm=trial.rpm, skip=trial.skip_pre_home_approach)
+		trial.result = "ready"
+
+	motor.home = AsyncMock(side_effect=did_home)
+	mock_worker = _mock_worker({"z_axis": motor})
+
+	with patch("openshelf_os_server.routers.robot.get_settings", return_value=_mock_settings()), \
+		patch("openshelf_os_server.routers.robot.get_robot_worker", return_value=mock_worker), \
+		patch("openshelf_os_server.routers.robot.get_operating_mode", return_value=OperatingMode("development")):
+		response = await client.post(
+			"/api/robot/debug/motors/z_axis/home?skip_pre_home_approach=true&home_Ip=8&home_rpm=80"
+		)
+
+	assert response.status_code == 200
+	assert response.json()["home"]["result"] == "ready"
+	assert seen == {"peak": 8, "rpm": 80, "skip": True}
+	assert motor._home_trial is None
+
+
+@pytest.mark.anyio
+async def test_failed_home_trial_reports_its_classification_and_seek(client: AsyncClient) -> None:
+	# Both a mid-travel stall and a failed switch check raise the same error; the trial result
+	# and seek telemetry are what tell them apart, so they must reach the client.
+	from openshelf_os.operating_mode import OperatingMode
+
+	motor = _trial_motor()
+
+	async def did_stall(**kwargs):
+		trial = motor._home_trial
+		trial.seeks.append({"rpm": 64, "seek_s": 0.42, "trip_pos_mm": 41.5, "switch_first_engaged_s": None})
+		trial.result = "stall_mid_travel"
+		trial.alarm_code = 32
+		raise MotorError("Motor 3 completed homing but limit switch 's_lim_min' is not engaged")
+
+	motor.home = AsyncMock(side_effect=did_stall)
+	mock_worker = _mock_worker({"stage": motor})
+
+	with patch("openshelf_os_server.routers.robot.get_settings", return_value=_mock_settings()), \
+		patch("openshelf_os_server.routers.robot.get_robot_worker", return_value=mock_worker), \
+		patch("openshelf_os_server.routers.robot.get_operating_mode", return_value=OperatingMode("development")):
+		response = await client.post("/api/robot/debug/motors/stage/home?record=true")
+
+	assert response.status_code == 503
+	detail = response.json()["detail"]
+	assert detail["code"] == "motor_home_failed"
+	assert detail["params"]["result"] == "stall_mid_travel"
+	assert detail["params"]["seek_s"] == 0.42
+	assert detail["params"]["trip_pos_mm"] == 41.5
+	assert detail["params"]["switch_engaged"] is False
+	assert motor._home_trial is None
+

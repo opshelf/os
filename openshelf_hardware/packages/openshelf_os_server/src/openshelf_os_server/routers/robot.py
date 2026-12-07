@@ -5,6 +5,7 @@ from openshelf_os_server.core.mass import MASS_FIELDS, apply_mass, validate_mass
 from openshelf_os_server.core.validation import ItemValidator, ValidationError
 
 import asyncio
+import contextlib
 from copy import deepcopy
 from dataclasses import asdict
 import json
@@ -91,7 +92,13 @@ from openshelf_os_server.core.bin_storage import (
     validate_direct_store_reservation,
 )
 from openshelf_os_server.routers.common import SuccessResponse
-from openshelf_os_server.errors import api_error, error_detail, hardware_api_error, strip_legacy_debug
+from openshelf_os_server.errors import (
+    api_error,
+    classify_hardware_error,
+    error_detail,
+    hardware_api_error,
+    strip_legacy_debug,
+)
 from openshelf_os_server.settings import get_settings, get_operating_mode
 from openshelf_os_server.database.session import get_db
 from openshelf_os_server.database.models import AccessLevel, Item, ItemLocation, StorageBinItem, User
@@ -144,6 +151,9 @@ class MotorOperationResponse(BaseModel):
     success: bool
     motor: str
     position_mm: float | None = Field(default=None, description="Requested target, when this is a move")
+    home: dict[str, Any] | None = Field(
+        default=None, description="Development homing trial: overrides, result and per-seek telemetry"
+    )
 
 
 class DoorOperationResponse(BaseModel):
@@ -1863,6 +1873,62 @@ async def clear_motor_alarm(
         ) from exc
 
 
+# Axes the development homing trial runs on, with the lowest home_Ip (0.1 A) each accepts:
+# the motor datasheet's minimum peak current (iCL42 0.3 A; iCL57 0.5 A; door 0.5 A until its
+# motor model is confirmed).
+HOME_TRIAL_MIN_PEAK_CURRENT = {"stage": 3, "z_axis": 3, "rotate": 5, "x_axis": 5, "door": 5}
+
+
+def _validate_home_trial(
+    motor_name: str,
+    params: Any,
+    home_Ip: int | None,
+    home_rpm: int | None,
+    home_fast_rpm: int | None,
+) -> None:
+    def refuse() -> NoReturn:
+        raise api_error(status.HTTP_400_BAD_REQUEST, "home_override_invalid")
+
+    max_rpm = int(params.rpm)
+    if home_Ip is not None and not HOME_TRIAL_MIN_PEAK_CURRENT[motor_name] <= home_Ip <= int(params.Ip):
+        refuse()
+    if home_rpm is not None and not 0 < home_rpm <= max_rpm:
+        refuse()
+    if home_fast_rpm is not None:
+        final_rpm = home_rpm or params.home_rpm or params.ret_rpm
+        # Stage never approaches, so a fast first seek would hit its stop at speed on every home.
+        if motor_name == "stage" or not int(final_rpm) < home_fast_rpm <= max_rpm:
+            refuse()
+
+
+def _home_trial_error_params(motor: Any, trial: Any) -> dict[str, Any]:
+    seek = trial.seeks[-1] if trial.seeks else {}
+    try:
+        switch_engaged = motor.read_home_limit()
+    except Exception:
+        switch_engaged = None
+    return {
+        "result": trial.result,
+        "alarm_code": trial.alarm_code,
+        "seek_count": len(trial.seeks),
+        "fast_seek_s": trial.seeks[0].get("seek_s") if len(trial.seeks) > 1 else None,
+        "seek_s": seek.get("seek_s"),
+        "seek_rpm": seek.get("rpm"),
+        "seek_end": seek.get("end"),
+        "end_pos_mm": seek.get("end_pos_mm"),
+        "trip_s": seek.get("trip_s"),
+        "trip_pos_mm": seek.get("trip_pos_mm"),
+        "switch_first_engaged_s": seek.get("switch_first_engaged_s"),
+        "switch_first_engaged_mm": seek.get("switch_first_engaged_mm"),
+        "switch_at_trip": seek.get("switch_at_trip"),
+        "switch_engaged": switch_engaged,
+        "feedback_velocity_at_trip": seek.get("feedback_velocity_at_trip"),
+        "feedback_velocity_before_trip": seek.get("feedback_velocity_before_trip"),
+        "following_error_at_trip": seek.get("following_error_at_trip"),
+        "following_error_before_trip": seek.get("following_error_before_trip"),
+    }
+
+
 @router.post(
     "/debug/motors/{motor_name}/home",
     dependencies=[Depends(require_permissions("robot:control")), Depends(check_robot_enabled)],
@@ -1872,20 +1938,37 @@ async def clear_motor_alarm(
 async def home_motor(
     motor_name: str,
     skip_pre_home_approach: bool = False,
+    home_Ip: int | None = None,
+    home_rpm: int | None = None,
+    home_fast_rpm: int | None = None,
+    record: bool = False,
     worker: RobotWorker = Depends(get_robot_worker_or_error),
 ) -> dict:
     """Home one motor.
 
     Runs the selected motor's homing operation with manual-motion guards. This moves
-    hardware and may also position the tool for safe rotation. `skip_pre_home_approach=true`
-    is restricted to the Y axis in development mode. Unknown names return `404`; motion that
-    another operation already holds returns `409`.
+    hardware and may also position the tool for safe rotation. Unknown names return `404`;
+    motion that another operation already holds returns `409`.
+
+    Development mode only (`403` otherwise): `skip_pre_home_approach=true` on Y, rotate,
+    stage, z_axis, door and x_axis, and on those five a homing trial: `home_Ip` (0.1 A, from
+    the motor's datasheet minimum up to its `Ip`), `home_rpm` and `home_fast_rpm` for this
+    call only, and `record=true` to trial at the configured values. A trial returns its
+    result and per-seek telemetry under `home`; a failed trial returns them in the error
+    params. Nothing is saved; Pr5.00 returns to `Ip` on every exit.
     """
-    if skip_pre_home_approach is True:
+    is_trial = (
+        record is True or home_Ip is not None or home_rpm is not None or home_fast_rpm is not None
+    )
+    if skip_pre_home_approach is True or is_trial:
         if get_operating_mode() != OperatingMode.development:
             raise api_error(status.HTTP_403_FORBIDDEN, "development_mode_only", "")
-        if motor_name != "y_axis":
-            raise api_error(status.HTTP_400_BAD_REQUEST, "pre_home_approach_y_only")
+    if skip_pre_home_approach is True and motor_name != "y_axis" and motor_name not in HOME_TRIAL_MIN_PEAK_CURRENT:
+        raise api_error(status.HTTP_400_BAD_REQUEST, "pre_home_approach_y_only")
+    if motor_name in HOME_TRIAL_MIN_PEAK_CURRENT and skip_pre_home_approach is True:
+        is_trial = True
+    elif is_trial and motor_name not in HOME_TRIAL_MIN_PEAK_CURRENT:
+        raise api_error(status.HTTP_400_BAD_REQUEST, "home_override_invalid")
 
     motor = worker._robot._get_motor_by_name(motor_name)
 
@@ -1897,13 +1980,24 @@ async def home_motor(
             "",
         )
 
+    trial_scope: Any = contextlib.nullcontext(None)
+    if is_trial:
+        _validate_home_trial(motor_name, motor._params, home_Ip, home_rpm, home_fast_rpm)
+        trial_scope = motor.home_trial(
+            peak_current=home_Ip,
+            rpm=home_rpm,
+            fast_rpm=home_fast_rpm,
+            skip_pre_home_approach=skip_pre_home_approach,
+        )
+
+    trial = None
     try:
         async with manual_motion_guard(
             f"motor_home:{motor_name}",
             worker=worker,
             allow_tray_on_tool=True,
             allow_stopped_recovery=True,
-        ):
+        ), trial_scope as trial:
             await motor.clear_alarm()
             if motor_name == "rotate":
                 # The full sequence also recovers an unhomed X: a provisional X home gives the
@@ -1922,6 +2016,8 @@ async def home_motor(
                     worker.clear_needs_home()
             _clear_matching_motor_crash_state(worker, motor_name, motor)
             await worker.get_status_snapshot(force_refresh=True)
+            if trial is not None:
+                return {"success": True, "motor": motor_name, "home": trial.report()}
             return {"success": True, "motor": motor_name}
     except HTTPException:
         raise
@@ -1936,6 +2032,12 @@ async def home_motor(
         if motor_name == "fridge_door":
             worker.set_needs_home(f"Motor home failed: {exc}", axes=["fridge_door"])
             await worker.get_status_snapshot(force_refresh=True)
+        if trial is not None:
+            status_code, code = classify_hardware_error(exc) or (
+                status.HTTP_503_SERVICE_UNAVAILABLE,
+                "motor_home_failed",
+            )
+            raise api_error(status_code, code, "", _home_trial_error_params(motor, trial)) from exc
         raise hardware_api_error(
             exc,
             status.HTTP_503_SERVICE_UNAVAILABLE,
