@@ -145,3 +145,31 @@ def mm_to_rev(mm: float, mpr: float) -> float:
         return float(mm / mpr)
     except (ValueError, TypeError) as e:
         raise ValueError(f"Failed to convert {mm}mm at {mpr}mm/rev: {str(e)}") from e
+
+
+# Read-only drive snapshot for the homing current/speed campaign: (name, address, words).
+# Two-word values are signed 32-bit, high word first.
+HOMING_SNAPSHOT_REGISTERS: tuple[tuple[str, int, int], ...] = (
+    ("Pr0.00", 0x0001, 1),
+    ("Pr0.01", 0x0003, 1),
+    ("Pr0.05", 0x000B, 1),
+    ("Pr2.01", 0x00A3, 1),
+    ("Pr2.02", 0x00A5, 1),
+    ("Pr2.03", 0x00A7, 1),
+    ("Pr2.04", 0x00A9, 1),
+    ("Pr4.22", 0x016D, 1),
+    ("Pr4.27", 0x0177, 1),
+    ("Pr5.00", 0x0191, 1),
+    ("Pr5.01", 0x0193, 1),
+    ("Pr5.02", 0x0195, 1),
+    ("Pr5.10", 0x01A5, 1),
+    ("Pr5.32", 0x01D1, 1),
+    ("Pr5.33", 0x01D3, 1),
+    ("Pr6.15", 0x01FF, 1),
+    ("Pr6.16", 0x0201, 1),
+    ("motion_status", 0x1003, 1),
+    ("following_error", 0x1010, 2),
+    ("feedback_velocity", 0x1046, 2),
+)
+FOLLOWING_ERROR_REGISTER = 0x1010
+FEEDBACK_VELOCITY_REGISTER = 0x1046

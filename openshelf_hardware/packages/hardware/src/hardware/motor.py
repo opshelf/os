@@ -154,6 +154,13 @@ class MotionWaitState:
     has_moved: bool = False
     home_limit_engaged_at: Optional[float] = None
     home_start_raw: Optional[int] = None
+    # Seek telemetry; unlike home_limit_engaged_at, the first engagement survives a bounce.
+    switch_first_engaged_s: Optional[float] = None
+    switch_first_engaged_mm: Optional[float] = None
+    switch_at_trip: Optional[bool] = None
+    trip_s: Optional[float] = None
+    trip_pos_mm: Optional[float] = None
+    trip_alarm_code: Optional[int] = None
 
     def reset(self, now: float) -> None:
         self.start_time = now
@@ -162,6 +169,8 @@ class MotionWaitState:
         self.has_moved = False
         self.home_limit_engaged_at = None
         self.home_start_raw = None
+        self.switch_first_engaged_s = None
+        self.switch_first_engaged_mm = None
 
 
 @dataclass(frozen=True)
@@ -222,6 +231,34 @@ class FollowingErrorSample:
     following_error: int
     profile_position: int
     feedback_position: int
+
+
+@dataclass
+class HomeTrial:
+    """Per-call homing overrides and the telemetry of the homes run under them (dev harness)."""
+
+    peak_current: int | None = None
+    rpm: int | None = None
+    fast_rpm: int | None = None
+    skip_pre_home_approach: bool = False
+    # Read 0x1010/0x1011 and 0x1046/0x1047 on every seek poll: two bounded reads per sample.
+    trace: bool = True
+    seeks: list[dict[str, Any]] = field(default_factory=list)
+    result: str | None = None
+    alarm_code: int | None = None
+    trace_failed: bool = False
+
+    def report(self) -> dict[str, Any]:
+        return {
+            "result": self.result,
+            "alarm_code": self.alarm_code,
+            "peak_current": self.peak_current,
+            "rpm": self.rpm,
+            "fast_rpm": self.fast_rpm,
+            "skip_pre_home_approach": self.skip_pre_home_approach,
+            "trace_failed": self.trace_failed,
+            "seeks": self.seeks,
+        }
 
 
 @dataclass
@@ -327,6 +364,8 @@ class Motor():
         self._is_home_provisional = False
         self._hard_stopped = False
         self._should_skip_pre_home_once = False
+        self._home_trial: HomeTrial | None = None
+        self._home_seek_state: MotionWaitState | None = None
         self._flight_recorder: deque[MotionRecordEntry] = deque(maxlen=MOTION_FLIGHT_RECORDER_SIZE)
         self._diagnostic_run_id: str | None = None
         self._diagnostic_correlation_id: str | None = None
@@ -501,6 +540,43 @@ class Motor():
     # ------------------------------------------------------------------ #
     #  State accessors
     # ------------------------------------------------------------------ #
+
+    async def read_snapshot_registers(self, names: Optional[list[str]] = None) -> dict[str, int]:
+        """Read the homing-campaign drive registers by name; reads only, never writes."""
+        values: dict[str, int] = {}
+        for name, address, words in motor_helpers.HOMING_SNAPSHOT_REGISTERS:
+            if names is not None and name not in names:
+                continue
+            registers = await self._controller.read_holding_register_block(self._motor_id, address, count=words)
+            values[name] = int(registers[0]) if words == 1 else self._decode_raw_position(registers[0], registers[1])
+        return values
+
+    @asynccontextmanager
+    async def home_trial(
+        self,
+        *,
+        peak_current: int | None = None,
+        rpm: int | None = None,
+        fast_rpm: int | None = None,
+        skip_pre_home_approach: bool = False,
+    ):
+        """Run the homes inside the block at these overrides and record their seeks.
+
+        Nothing persists: `_params` is untouched, and Pr5.00 goes back to Ip in `home()`'s own
+        restore on every exit, so leaving the block (success, failure or cancellation) leaves
+        the configured homing in force.
+        """
+        trial = HomeTrial(
+            peak_current=peak_current,
+            rpm=rpm,
+            fast_rpm=fast_rpm,
+            skip_pre_home_approach=skip_pre_home_approach,
+        )
+        self._home_trial = trial
+        try:
+            yield trial
+        finally:
+            self._home_trial = None
 
     def is_homed(self) -> bool:
         return self._is_homed
@@ -1655,6 +1731,8 @@ class Motor():
         did_cancel_motion = False
         snapshot: MotionSnapshot | None = None
         alarm_state: MotionAlarmState | None = None
+        if homing is True:
+            self._home_seek_state = state
 
         try:
             while True:
@@ -1676,6 +1754,8 @@ class Motor():
                 alarm_state = await self._read_alarm_state(homing, state)
                 brake_output = await self._read_brake_output_for_recorder()
                 await self._read_following_error_for_trace(state)
+                if homing is True:
+                    await self._read_home_trace(state)
                 self._record_flight_snapshot(snapshot, alarm_state, state, position_delta, brake_output)
 
                 if self._is_homing_limit_stop(homing, alarm_state, state):
@@ -1815,6 +1895,9 @@ class Motor():
         if engaged is not True:
             state.home_limit_engaged_at = None
             return False
+        if state.switch_first_engaged_s is None:
+            state.switch_first_engaged_s = now - state.start_time
+            state.switch_first_engaged_mm = self._cur_pos
         if state.home_limit_engaged_at is None:
             state.home_limit_engaged_at = now
             return False
@@ -2155,16 +2238,31 @@ class Motor():
         alarm_state: MotionAlarmState,
         state: MotionWaitState,
     ) -> MotorStatus:
+        state.trip_s = time.monotonic() - state.start_time
+        state.trip_pos_mm = self._cur_pos
+        state.trip_alarm_code = alarm_state.alarm_code
         await self._stop_and_clear_motion()
         status = self._status if self._status in TERMINAL_MOTOR_STATUSES else MotorStatus.STOPPED
+        try:
+            state.switch_at_trip = self.read_home_limit()
+        except Exception:
+            state.switch_at_trip = None
+        trace = self._home_trial_trace_tail()
 
         self._logger.warning(
             "Limit stop detected during homing",
             extra={
                 "motor_id": self._motor_id,
-                "elapsed": time.monotonic() - state.start_time,
+                "elapsed": state.trip_s,
                 "status_word": snapshot.status_word,
                 "alarm_code": alarm_state.alarm_code,
+                "trip_position_mm": state.trip_pos_mm,
+                "switch_first_engaged_s": state.switch_first_engaged_s,
+                "switch_first_engaged_mm": state.switch_first_engaged_mm,
+                "switch_engaged_at_trip": state.switch_at_trip,
+                "feedback_velocity_at_trip": trace.get("feedback_velocity_at_trip"),
+                "feedback_velocity_before_trip": trace.get("feedback_velocity_before_trip"),
+                "following_error_at_trip": trace.get("following_error_at_trip"),
             },
         )
 
@@ -2837,7 +2935,7 @@ class Motor():
     def _should_seek_home_fast_first(self, approach_moved: bool) -> bool:
         # No approach and the switch open: the axis may be anywhere (after a drive power cycle
         # the counter reads 0 wherever it stands), so the slow seek could cover the whole travel.
-        fast_rpm = getattr(self._params, "home_fast_rpm", None)
+        fast_rpm = self._home_fast_rpm()
         if fast_rpm is None or approach_moved is True:
             return False
         try:
@@ -2845,7 +2943,103 @@ class Motor():
         except Exception:
             return False
 
+    def _home_fast_rpm(self) -> int | None:
+        trial = self._home_trial
+        if trial is not None and trial.fast_rpm is not None:
+            return int(trial.fast_rpm)
+        fast_rpm = getattr(self._params, "home_fast_rpm", None)
+        return None if fast_rpm is None else int(fast_rpm)
+
+    async def _read_home_trace(self, state: MotionWaitState) -> None:
+        trial = self._home_trial
+        if trial is None or trial.trace is False or trial.trace_failed is True or not trial.seeks:
+            return
+        try:
+            # 0x1010 is not the following error on every drive (see FollowingErrorSample), so
+            # keep the profile and feedback positions that the same frame returns as well.
+            words = []
+            for address, count in (
+                (motor_helpers.FOLLOWING_ERROR_REGISTER, 6),
+                (motor_helpers.FEEDBACK_VELOCITY_REGISTER, 2),
+            ):
+                words.append(
+                    await self._controller.read_holding_register_block(
+                        self._motor_id,
+                        address,
+                        count=count,
+                        attempts=1,
+                        modbus_retries=0,
+                        modbus_timeout_s=FOLLOWING_ERROR_TRACE_READ_TIMEOUT_S,
+                    )
+                )
+        except Exception as exc:
+            trial.trace_failed = True
+            self._logger.warning(
+                "Homing trace read failed; tracing stopped for this home",
+                extra={"motor_id": self._motor_id},
+                exc_info=exc,
+            )
+            return
+        following_error, profile, feedback = (
+            self._decode_raw_position(words[0][i], words[0][i + 1]) for i in (0, 2, 4)
+        )
+        velocity = self._decode_raw_position(words[1][0], words[1][1])
+        # [elapsed_s, position_mm, feedback velocity, 0x1010, profile, feedback, velocity words]
+        trial.seeks[-1]["samples"].append(
+            [
+                round(time.monotonic() - state.start_time, 3),
+                self._cur_pos,
+                velocity,
+                following_error,
+                profile,
+                feedback,
+                [int(w) for w in words[1][:2]],
+            ]
+        )
+
+    def _home_trial_trace_tail(self) -> dict[str, Any]:
+        trial = self._home_trial
+        if trial is None or not trial.seeks:
+            return {}
+        samples = trial.seeks[-1]["samples"]
+        if not samples:
+            return {}
+        tail: dict[str, Any] = {
+            "feedback_velocity_at_trip": samples[-1][2],
+            "feedback_velocity_words_at_trip": samples[-1][6],
+            "following_error_at_trip": samples[-1][3],
+            "profile_position_at_trip": samples[-1][4],
+            "feedback_position_at_trip": samples[-1][5],
+        }
+        if len(samples) > 1:
+            tail["feedback_velocity_before_trip"] = samples[-2][2]
+            tail["following_error_before_trip"] = samples[-2][3]
+        return tail
+
+    def _record_home_seek(self, record: dict[str, Any], stop: MotorStatus | None, seek_s: float) -> None:
+        state = self._home_seek_state
+        record["seek_s"] = round(seek_s, 3)
+        record["end"] = None if stop is None else stop.name.lower()
+        record["end_pos_mm"] = self._cur_pos
+        if state is not None:
+            record.update(
+                switch_first_engaged_s=state.switch_first_engaged_s,
+                switch_first_engaged_mm=state.switch_first_engaged_mm,
+                switch_at_trip=state.switch_at_trip,
+                trip_s=state.trip_s,
+                trip_pos_mm=state.trip_pos_mm,
+                trip_alarm_code=state.trip_alarm_code,
+            )
+        if stop == MotorStatus.FAULT and self._home_guard_trip is None and self._last_fault_context is not None:
+            context = self._last_fault_context
+            record["fault"] = {
+                key: context.get(key) for key in ("alarm_code", "stall_detected", "no_progress", "status_word")
+            }
+        record.update(self._home_trial_trace_tail())
+
     async def _seek_home_stop(self, rpm: int, home_dir: int) -> MotorStatus:
+        trial = self._home_trial
+        record: dict[str, Any] | None = None
         try:
             await self._prepare_home_motion(rpm, home_dir)
         except Exception as e:
@@ -2861,8 +3055,17 @@ class Motor():
         except Exception as e:
             raise MotorError(f"Failed to start homing movement: {str(e)}") from e
 
+        if trial is not None:
+            record = {"rpm": int(rpm), "samples": []}
+            trial.seeks.append(record)
+            self._home_seek_state = None
         t0 = time.monotonic()
-        stop = await self.wait_for_move(timeout=MOTOR_HOME_TIMEOUT, homing=True)
+        stop: MotorStatus | None = None
+        try:
+            stop = await self.wait_for_move(timeout=MOTOR_HOME_TIMEOUT, homing=True)
+        finally:
+            if record is not None:
+                self._record_home_seek(record, stop, time.monotonic() - t0)
         elapsed = time.monotonic() - t0
 
         if self._on_move_complete is not None:
@@ -2970,6 +3173,45 @@ class Motor():
                 self._emit_init("failed", detail="home", code="motor_settings_restore_failed")
                 raise MotorConfigError(message)
 
+    def _classify_home_trial(self, exc: BaseException | None) -> None:
+        """Name how a trial home ended, in the campaign's result vocabulary.
+
+        A stall anywhere in travel ends the seek on alarm 32 exactly like the real stop, and
+        both then fail the same switch check; what tells them apart is whether the home switch
+        read engaged at any point in that seek (on the way in or at the trip).
+        """
+        trial = self._home_trial
+        if trial is None:
+            return
+        seek = trial.seeks[-1] if trial.seeks else {}
+        fault = seek.get("fault") or {}
+        trial.alarm_code = seek.get("trip_alarm_code") or fault.get("alarm_code")
+        if exc is None:
+            result = "ready"
+        elif isinstance(exc, asyncio.CancelledError):
+            result = "cancelled"
+        elif isinstance(exc, MotorSafetyStopError):
+            result = "safety_stopped"
+        elif isinstance(exc, MotorLimitError):
+            reached = seek.get("switch_first_engaged_s") is not None or seek.get("switch_at_trip") is True
+            result = "limit_verify_failed" if reached else "stall_mid_travel"
+        elif self._home_guard_trip is not None:
+            result = self._home_guard_trip
+        elif isinstance(exc, MotorTimeoutError):
+            result = "timeout"
+        elif seek.get("end") == "fault":
+            if fault.get("stall_detected"):
+                result = "stall_detected"
+            elif fault.get("no_progress"):
+                result = "no_progress"
+            elif fault.get("alarm_code"):
+                result = "drive_alarm"
+            else:
+                result = "fault"
+        else:
+            result = "error"
+        trial.result = result
+
     # ------------------------------------------------------------------ #
     #  Public homing API
     # ------------------------------------------------------------------ #
@@ -3007,8 +3249,11 @@ class Motor():
                 restore_following_error = True
                 await self._arm_homing_following_error_trip()
 
+            trial = self._home_trial
+            if trial is not None and trial.skip_pre_home_approach is True:
+                skip_pre_home_approach = True
             home_dir = self._get_home_direction()
-            home_rpm = self._params.home_rpm or self._params.ret_rpm
+            home_rpm = (trial.rpm if trial is not None else None) or self._params.home_rpm or self._params.ret_rpm
 
             approach_moved = False if provisional else await self._run_pre_home_approach(
                 pre_home_clearance_mm, skip_pre_home_approach
@@ -3021,6 +3266,8 @@ class Motor():
             # A caller's current wins, then the configured home_Ip; otherwise the seek runs down
             # to the home stop, so a parked axis seeks at its descent current.
             seek_peak_current = homing_peak_current
+            if seek_peak_current is None and trial is not None:
+                seek_peak_current = trial.peak_current
             if seek_peak_current is None:
                 seek_peak_current = getattr(self._params, "home_Ip", None)
             if seek_peak_current is None:
@@ -3041,7 +3288,7 @@ class Motor():
             if self._should_seek_home_fast_first(approach_moved) is True:
                 # Find the switch at home_fast_rpm, back off to the approach target, then take
                 # the final stop at home_rpm like a routine home.
-                fast_rpm = int(self._params.home_fast_rpm)
+                fast_rpm = int(self._home_fast_rpm())
                 self._logger.info(
                     "Seeking home switch fast before the final seek",
                     extra={"motor_id": self._motor_id, "rpm": fast_rpm},
@@ -3076,15 +3323,18 @@ class Motor():
             self._hard_stopped = False
             self._should_skip_pre_home_once = False
             self._emit_init("ready")
+            self._classify_home_trial(None)
 
-        except asyncio.CancelledError:
+        except asyncio.CancelledError as e:
             # A stop cancels the home mid-way. Without an end phase the motor would read as
             # homing until its next home, and the dev UI keeps homing prompts hidden while it does.
             home_failed = True
             self._emit_init("failed", detail="home", code="homing_stopped")
+            self._classify_home_trial(e)
             raise
         except Exception as e:
             home_failed = True
+            self._classify_home_trial(e)
             self._report_home_failure(e, isinstance(e, MotorSafetyStopError))
             if not isinstance(e, (MotorError, MotorConfigError, MotorTimeoutError)):
                 raise MotorError(f"Unexpected error during homing: {str(e)}") from e

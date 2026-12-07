@@ -1507,6 +1507,21 @@ async def test_failed_fast_seek_stops_the_home_without_backing_off(mock_controll
 
 
 @pytest.mark.asyncio
+async def test_trial_fast_rpm_runs_a_two_speed_home_on_an_axis_configured_single_speed(mock_controller):
+    motor, events = _two_speed_home_motor(mock_controller, approach_moved=False, switch_engaged=False)
+    motor._params.home_fast_rpm = None
+
+    async with motor.home_trial(fast_rpm=30):
+        await motor.home()
+    await motor.home()
+
+    assert [e for e in events if e[0] in ("prepare", "move")] == [
+        ("prepare", 30), ("move", 5.0), ("prepare", 12),
+        ("prepare", 12),
+    ]
+
+
+@pytest.mark.asyncio
 async def test_y_electrical_check_after_a_descent_expects_the_descent_current(mock_controller):
     motor, regs = y_descent_motor(mock_controller, registers={0x0003: 2, 0x0001: 10000, 0x0233: 4000})
     motor._cur_pos = 700.0
@@ -1650,3 +1665,137 @@ async def test_homing_parked_on_a_blocked_interlock_stops_and_unhomes_when_cance
     assert motor._pending_motion is None
     pending_motion.assert_not_awaited()
     assert motor.stop.await_count >= 2
+
+
+@pytest.mark.parametrize("outcome", ["ready", "fault", "cancelled"])
+@pytest.mark.asyncio
+async def test_home_trial_overrides_apply_to_that_home_only_and_ip_is_restored(mock_controller, outcome):
+    # The sweep runs Pr5.00 down to the datasheet floor; whatever ends the home, the drive must
+    # go back to Ip and the next home must run at the configured values again.
+    motor, events = _stubbed_home_motor(mock_controller, Ip=36, home_Ip=15, home_rpm=12)
+    motor._prepare_home_motion = AsyncMock(side_effect=lambda rpm, direction: events.append(("prepare", rpm)))
+    if outcome == "fault":
+        motor.wait_for_move = AsyncMock(return_value=MotorStatus.FAULT)
+        motor._raise_home_fault = Mock(side_effect=MotorError("alarm"))
+    elif outcome == "cancelled":
+        motor.wait_for_move = AsyncMock(side_effect=asyncio.CancelledError())
+
+    async with motor.home_trial(peak_current=6, rpm=24, skip_pre_home_approach=True) as trial:
+        if outcome == "ready":
+            await motor.home()
+        else:
+            with pytest.raises((MotorError, asyncio.CancelledError)):
+                await motor.home()
+
+    assert events == [("current", 6), ("prepare", 24), ("seek", 0), ("current", 36)]
+    motor._move_near_home.assert_not_awaited()
+    assert trial.result == {"ready": "ready", "fault": "fault", "cancelled": "cancelled"}[outcome]
+
+    events.clear()
+    motor.wait_for_move = AsyncMock(return_value=MotorStatus.STOPPED)
+    await motor.home()
+    assert events == [("current", 15), ("prepare", 12), ("seek", 0), ("current", 36)]
+    motor._move_near_home.assert_awaited_once()
+
+
+def _seek_loop_motor(mock_controller, positions, alarms, switch):
+    """A motor whose homing seek runs the real wait loop over scripted position, alarm 0x2203
+    and home-switch readings; motion setup, zeroing and parking are stubbed."""
+    motor = Motor(
+        mock_controller,
+        make_motor_params(Ip=22, lim=75.0, mpr=50.0, motor_name="stage"),
+        home_limit_input=SimpleNamespace(name="s_lim_min", read=lambda: switch["engaged"]),
+    )
+    readings = iter(positions)
+    alarm_codes = iter(alarms)
+
+    async def did_get_position(**_kwargs):
+        motor._cur_pos = next(readings, motor._cur_pos)
+        return motor._cur_pos
+
+    async def did_get_param(name):
+        assert name == "Current alarm"
+        return next(alarm_codes)
+
+    motor.get_position = AsyncMock(side_effect=did_get_position)
+    motor.get_param = AsyncMock(side_effect=did_get_param)
+    motor._read_motion_snapshot = AsyncMock(
+        return_value=MotionSnapshot(status_word=0, is_complete=False, has_fault_bit=False)
+    )
+    motor.clear_alarm = AsyncMock()
+    motor._prepare_home_motion = AsyncMock()
+    motor._start_path_zero = AsyncMock()
+    motor.stop = AsyncMock(return_value=MotorStatus.STOPPED)
+    motor._set_zero_position = AsyncMock(side_effect=lambda: switch.update(engaged=switch["after_zero"]))
+    motor.set_param = AsyncMock()
+    motor._reset_alarm_history = AsyncMock()
+    motor.move_config = AsyncMock()
+    motor._park = AsyncMock()
+    motor._set_and_verify_peak_current = AsyncMock()
+
+    async def did_read_block(unit, address, count=1, **_kwargs):
+        if address == motor_helpers.FEEDBACK_VELOCITY_REGISTER:
+            return (0, 57)
+        return (0xFFFF, 0xFFF6, 0, 1200, 0, 480)
+
+    mock_controller.read_holding_register_block.side_effect = did_read_block
+    return motor
+
+
+@pytest.mark.parametrize(
+    ("positions", "engaged_on_the_way", "expected"),
+    [
+        # rotate on lb4a-9 at 0.6 A: alarm 32 ~86 deg into a 180 deg seek, switch never engaged.
+        pytest.param([70.0, 60.0, 50.0, 41.5], False, "stall_mid_travel", id="mid-travel-stall"),
+        # Reached the stop with the switch engaged, which then read open at the check.
+        pytest.param([3.0, 2.0, 1.0, 0.5], True, "limit_verify_failed", id="switch-check"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_trial_home_tells_a_mid_travel_stall_from_a_failed_switch_check(
+    mock_controller, monkeypatch, positions, engaged_on_the_way, expected
+):
+    monkeypatch.setattr("hardware.motor.HOME_LIMIT_VERIFY_TIMEOUT_S", 0.0)
+    switch = {"engaged": False, "after_zero": False}
+    motor = _seek_loop_motor(mock_controller, positions, alarms=[0, 0, 0, 32], switch=switch)
+    if engaged_on_the_way:
+        motor.get_position.side_effect = None
+        readings = iter(positions)
+
+        async def did_get_position(**_kwargs):
+            motor._cur_pos = next(readings, motor._cur_pos)
+            switch["engaged"] = motor._cur_pos <= 2.0
+            return motor._cur_pos
+
+        motor.get_position.side_effect = did_get_position
+
+    async with motor.home_trial(peak_current=8, skip_pre_home_approach=True) as trial:
+        with pytest.raises(MotorLimitError):
+            await motor.home()
+
+    assert trial.result == expected
+    assert trial.alarm_code == 32
+    seek = trial.seeks[-1]
+    assert seek["trip_pos_mm"] == positions[-1]
+    assert seek["feedback_velocity_at_trip"] == 57
+    assert seek["following_error_at_trip"] == -10
+    assert (seek["profile_position_at_trip"], seek["feedback_position_at_trip"]) == (1200, 480)
+    if engaged_on_the_way:
+        assert seek["switch_first_engaged_mm"] == 2.0
+    else:
+        assert seek["switch_first_engaged_s"] is None
+    assert motor.is_homed() is False
+    assert motor._set_and_verify_peak_current.await_args_list == [call(8), call(22)]
+
+
+@pytest.mark.asyncio
+async def test_home_outside_a_trial_adds_no_drive_reads_to_the_seek(mock_controller, monkeypatch):
+    monkeypatch.setattr("hardware.motor.HOME_LIMIT_VERIFY_TIMEOUT_S", 0.0)
+    switch = {"engaged": False, "after_zero": True}
+    motor = _seek_loop_motor(mock_controller, [10.0, 5.0, 1.0, 0.2], alarms=[0, 0, 0, 32], switch=switch)
+    motor._move_near_home = AsyncMock(return_value=False)
+
+    await motor.home()
+
+    assert motor.is_homed() is True
+    mock_controller.read_holding_register_block.assert_not_awaited()
