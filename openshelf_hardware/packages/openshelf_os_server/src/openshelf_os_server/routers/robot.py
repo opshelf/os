@@ -1884,9 +1884,8 @@ async def clear_motor_alarm(
 
 
 # Axes the development homing trial runs on, with the lowest home_Ip (0.1 A) each accepts:
-# the motor datasheet's minimum peak current (iCL42 0.3 A; iCL57 0.5 A; door 0.5 A until its
-# motor model is confirmed).
-HOME_TRIAL_MIN_PEAK_CURRENT = {"stage": 3, "z_axis": 3, "rotate": 5, "x_axis": 5, "door": 5}
+# the motor datasheet's minimum peak current (iCL42 0.3 A: stage, z_axis, door; iCL57 0.5 A: rotate, x_axis).
+HOME_TRIAL_MIN_PEAK_CURRENT = {"stage": 3, "z_axis": 3, "rotate": 5, "x_axis": 5, "door": 3}
 
 
 def _validate_home_trial(

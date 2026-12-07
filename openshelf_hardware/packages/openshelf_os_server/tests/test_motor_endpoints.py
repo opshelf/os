@@ -974,6 +974,7 @@ def _trial_motor(**params):
 	[
 		pytest.param("production", "stage", "home_Ip=10", 403, "development_mode_only", id="production"),
 		pytest.param("development", "stage", "home_Ip=2", 400, "home_override_invalid", id="below-iCL42-floor"),
+		pytest.param("development", "door", "home_Ip=2", 400, "home_override_invalid", id="below-door-floor"),
 		pytest.param("development", "x_axis", "home_Ip=37", 400, "home_override_invalid", id="above-Ip"),
 		pytest.param("development", "stage", "home_fast_rpm=80", 400, "home_override_invalid", id="fast-on-stage"),
 	],
@@ -1024,6 +1025,23 @@ async def test_home_trial_runs_the_overrides_skipping_the_approach_then_leaves_n
 	assert response.json()["home"]["result"] == "ready"
 	assert seen == {"peak": 8, "rpm": 80, "skip": True}
 	assert motor._home_trial is None
+
+
+@pytest.mark.anyio
+async def test_home_trial_accepts_the_door_at_the_icl42_floor(client: AsyncClient) -> None:
+	from openshelf_os.operating_mode import OperatingMode
+
+	motor = _trial_motor()
+	motor.home = AsyncMock()
+	mock_worker = _mock_worker({"door": motor})
+
+	with patch("openshelf_os_server.routers.robot.get_settings", return_value=_mock_settings()), \
+		patch("openshelf_os_server.routers.robot.get_robot_worker", return_value=mock_worker), \
+		patch("openshelf_os_server.routers.robot.get_operating_mode", return_value=OperatingMode("development")):
+		response = await client.post("/api/robot/debug/motors/door/home?home_Ip=3")
+
+	assert response.status_code == 200
+	motor.home.assert_awaited_once()
 
 
 @pytest.mark.anyio
