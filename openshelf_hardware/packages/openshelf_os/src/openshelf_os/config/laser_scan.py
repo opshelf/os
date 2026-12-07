@@ -51,7 +51,7 @@ class LaserScanShelfInterceptConfig(BaseModel):
 class LaserScanZOffsetModelConfig(BaseModel):
     """Turns a laser wall depth reading into a gripper z offset, without touching the rack.
 
-    z_offset = wall_depth + intercept_mm + x_slope_mm_per_mm * grab_x
+    z_offset = wall_depth_gain * wall_depth + intercept_mm + x_slope_mm_per_mm * grab_x
 
     The laser and the gripper ride the same carriage, so the carriage-to-rack distance cancels
     out of this model: what is left is the fixed laser-to-gripper geometry (intercept) and the
@@ -60,10 +60,16 @@ class LaserScanZOffsetModelConfig(BaseModel):
     z_offset is expressed relative to Z_EXTENSION_PLACE and is measured with the stage extended,
     so the model holds for the stage extension and z place it was derived at. Both are pinned
     here: stage drift is carried into the intercept, a moved z place refuses the model.
+
+    wall_depth_gain is 1 for a model fitted on true-millimetre readings. Models fitted while the
+    laser read 10x small carry 0.1 (schema 12 migration), which keeps every cell's z as it was;
+    re-deriving the intercept (datum or grip edge) keeps the gain. Moving a machine to 1:1 is an
+    operator step: set it to 1, recalibrate with a stamped datum, and check z on several shelves.
     """
 
     intercept_mm: float
     x_slope_mm_per_mm: float = 0.0
+    wall_depth_gain: float = Field(1.0, gt=0, le=1.0)
     reference_stage_mm: float
     reference_z_place_mm: float
     # The laser sees every tray face, but where the gripper meets it also shifts per shelf by up to

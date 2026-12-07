@@ -574,7 +574,9 @@ class LaserConfig(BaseModel):
     register_address: int = Field(0, ge=0, le=65535)
     register_count: int = Field(2, ge=1, le=125)
     distance_register_index: int = Field(1, ge=0, le=124)
-    distance_scale_mm: float = Field(0.001, gt=0)
+    # The W9308 reports absolute distance in 0.01mm counts in the low word (14000 at its 140mm
+    # limit fits 16 bits; 0 means no return).
+    distance_scale_mm: float = Field(0.01, gt=0)
 
     @model_validator(mode="after")
     def _validate_register_index(self) -> "LaserConfig":

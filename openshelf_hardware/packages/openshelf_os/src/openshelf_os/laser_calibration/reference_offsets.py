@@ -33,10 +33,10 @@ from statistics import median
 from typing import Any
 
 from openshelf_os.storage import Cell, CellStatus, StorageGrid, StorageModuleSide
-from .core import get_gripper_xy_correction, get_wall_depth_to_gripper_z_model, z_offset_at_stage
+from .core import get_gripper_xy_correction, get_wall_depth_to_gripper_z_model, z_model_wall_depth_gain, z_offset_at_stage
 from .recording import load_candidates_from_metadata, load_json_file
 from .scan import ScanDetectedCell
-from .staged_scan import Z_DELTA_MAX_ABS_MM, collect_detected_cells, wall_depths_by_cell
+from .staged_scan import Z_DELTA_MAX_ABS_MM, collect_detected_cells, wall_depths_by_cell, z_delta_bound_offset_mm
 
 logger = logging.getLogger(__name__)
 
@@ -107,6 +107,8 @@ class ReferenceOffsetResult:
 	samples: list[ReferenceOffsetSample] = field(default_factory=list)
 	intercept_mm: float | None = None
 	slope_per_mm: float = 0.0
+	# The configured model's gain the intercepts were derived with (LaserScanZOffsetModelConfig).
+	wall_depth_gain: float = 1.0
 	configured_offset_x_mm: float | None = None
 	configured_offset_y_mm: float | None = None
 	z_captured_stage_mm: float | None = None
@@ -351,10 +353,10 @@ def stamped_datum_intercept_mm(result: ReferenceOffsetResult | None) -> float | 
 
 	intercept_mm = float(median(intercepts))
 
-	if abs(intercept_mm) > Z_DELTA_MAX_ABS_MM:
+	if abs(z_delta_bound_offset_mm(intercept_mm=intercept_mm, wall_depth_gain=result.wall_depth_gain)) > Z_DELTA_MAX_ABS_MM:
 		raise ValueError(
 			f"reference z: the manual reference cells on the {result.side.value} imply an implausible z "
-			f"intercept {intercept_mm:.1f}mm (limit +/-{Z_DELTA_MAX_ABS_MM:.0f}mm); refusing to apply it "
+			f"intercept {intercept_mm:.1f}mm (limit +/-{Z_DELTA_MAX_ABS_MM:.0f}mm about the nominal wall); refusing to apply it "
 			"to every cell; in cell calibration extend the stage to the shelf extension, jog the "
 			"reference cells' z onto the tray (the stage is recorded only when the z changes) and "
 			"save them"
@@ -586,6 +588,7 @@ def derive_reference_offsets(
 	wall_depths = _wall_depths_by_cell(analysis=analysis, candidates=candidates)
 	configured_model = get_wall_depth_to_gripper_z_model(scan_config=scan_config, side=side)
 	slope_per_mm = 0.0 if configured_model is None else float(configured_model.x_slope_mm_per_mm)
+	wall_depth_gain = z_model_wall_depth_gain(configured_model)
 
 	samples: list[ReferenceOffsetSample] = []
 	skipped: list[str] = []
@@ -634,7 +637,7 @@ def derive_reference_offsets(
 		derived_intercept_mm = (
 			None
 			if wall_depth_mm is None
-			else z_offset_mm - float(wall_depth_mm) - slope_per_mm * manual_x_mm
+			else z_offset_mm - wall_depth_gain * float(wall_depth_mm) - slope_per_mm * manual_x_mm
 		)
 
 		samples.append(
@@ -740,6 +743,7 @@ def derive_reference_offsets(
 		samples=samples,
 		intercept_mm=_median_of_present([sample.derived_intercept_mm for sample in samples]),
 		slope_per_mm=slope_per_mm,
+		wall_depth_gain=wall_depth_gain,
 		configured_offset_x_mm=configured_offset_x_mm,
 		configured_offset_y_mm=configured_offset_y_mm,
 		z_captured_stage_mm=_median_of_present([sample.z_captured_stage_mm for sample in samples]),

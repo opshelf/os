@@ -143,7 +143,7 @@ def test_datum_stamped_at_another_stage_extension_is_refused() -> None:
 	# re-validated there; carrying it put every derived cell 1.9mm too deep.
 	cells = [build_cell(cell_idx=0, x=354.0, y=41.0, z_offset=10.0)]
 	analysis = build_analysis([build_detected_cell(cell_idx=0, tool_x=358.0, tool_y=44.0)])
-	analysis.wall_depths_by_cell = {(0, 0): 9.6}
+	analysis.wall_depths_by_cell = {(0, 0): 96.0}
 	derive_args = dict(
 		grid=build_grid(cells),
 		analysis=analysis,
@@ -163,14 +163,14 @@ def test_datum_stamped_at_another_stage_extension_is_refused() -> None:
 	cells[0].calibration_point.z_captured_at_stage_mm = 46.5
 	result = derive_reference_offsets(**derive_args)
 	check_datum_stage_carry(result)
-	assert stamped_datum_intercept_mm(result) == pytest.approx(10.0 + 0.5 - 9.6)
+	assert stamped_datum_intercept_mm(result) == pytest.approx(10.0 + 0.5 - 96.0)
 
 
 def test_datum_intercept_beyond_the_plausible_z_delta_is_refused() -> None:
 	cells = [build_cell(cell_idx=0, x=354.0, y=41.0, z_offset=40.0)]
 	cells[0].calibration_point.z_captured_at_stage_mm = 46.0
 	analysis = build_analysis([build_detected_cell(cell_idx=0, tool_x=358.0, tool_y=44.0)])
-	analysis.wall_depths_by_cell = {(0, 0): 9.6}
+	analysis.wall_depths_by_cell = {(0, 0): 96.0}
 
 	result = derive_reference_offsets(
 		grid=build_grid(cells),
@@ -181,7 +181,7 @@ def test_datum_intercept_beyond_the_plausible_z_delta_is_refused() -> None:
 		stage_extension_mm=46.0,
 	)
 
-	with pytest.raises(ValueError, match="implausible z intercept 30.4mm"):
+	with pytest.raises(ValueError, match="implausible z intercept -56.0mm"):
 		stamped_datum_intercept_mm(result)
 
 

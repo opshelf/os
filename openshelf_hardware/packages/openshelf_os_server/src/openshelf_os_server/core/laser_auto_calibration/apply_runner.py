@@ -289,7 +289,7 @@ class ApplyRunnerMixin:
         *,
         source_grid: Any,
         manual_reference: laser_module.ReferenceOffsetResult | None,
-    ) -> tuple[float, float, list[tuple[float, float]], dict[tuple[int, int], float]]:
+    ) -> tuple[float, float, list[tuple[float, float]], dict[tuple[int, int], float], float]:
         """Give every regular cell its own z from where the gripper starts to grip it.
 
         The laser sees each tray face, but where the hook-shaped fingers catch the hole shifts per
@@ -314,6 +314,7 @@ class ApplyRunnerMixin:
         )
         configured_model = laser_module.get_wall_depth_to_gripper_z_model(scan_config=scan_config, side=side)
         slope_per_mm = 0.0 if configured_model is None else float(configured_model.x_slope_mm_per_mm)
+        wall_depth_gain = laser_module.z_model_wall_depth_gain(configured_model)
         metadata_path = getattr(analysis, "metadata_path", None)
         candidates = (
             laser_module.load_candidates_from_metadata(laser_module.load_json_file(metadata_path))
@@ -322,7 +323,11 @@ class ApplyRunnerMixin:
         )
 
         def sample_intercept_mm(sample: Any) -> float:
-            return float(sample.target_z_mm) - float(sample.wall_depth_mm) - slope_per_mm * float(sample.grab_x_mm)
+            return (
+                float(sample.target_z_mm)
+                - wall_depth_gain * float(sample.wall_depth_mm)
+                - slope_per_mm * float(sample.grab_x_mm)
+            )
 
         tolerance_mm = float(scan_config.z_stall_manual_agreement_mm)
         datum_checked = False
@@ -360,6 +365,7 @@ class ApplyRunnerMixin:
             xy_offset=laser_module.get_gripper_xy_correction(scan_config=scan_config, side=side),
             intercept_mm=manual_intercept_mm,
             slope_per_mm=slope_per_mm,
+            wall_depth_gain=wall_depth_gain,
             preferred_cells=datum_cells,
             excluded_cells=disabled_cells,
             x_axis_limit_mm=_get_x_axis_limit_mm(worker),
@@ -416,12 +422,13 @@ class ApplyRunnerMixin:
             side,
             intercept_mm=manual_intercept_mm,
             slope_per_mm=slope_per_mm,
+            wall_depth_gain=wall_depth_gain,
             stage_extension_mm=stage_extension_mm,
             z_place_mm=z_place_mm,
             shelf_intercepts=shelf_intercepts,
         )
 
-        return float(manual_intercept_mm), slope_per_mm, shelf_intercepts, cell_z_offsets
+        return float(manual_intercept_mm), slope_per_mm, shelf_intercepts, cell_z_offsets, wall_depth_gain
 
     def _record_reference_offset_result(
         self,
@@ -531,9 +538,10 @@ class ApplyRunnerMixin:
         source_grid: Any = None,
         manual_reference: laser_module.ReferenceOffsetResult | None = None,
         allow_probe: bool = True,
-    ) -> tuple[float, float, list[tuple[float, float]], dict[tuple[int, int], float]] | None:
-        """Resolve (intercept, slope, shelf intercepts, measured cell z) for z_offset = wall_depth +
-        intercept + slope * grab_x; measured cell z (analysis keys) replaces that for its cells.
+    ) -> tuple[float, float, list[tuple[float, float]], dict[tuple[int, int], float], float] | None:
+        """Resolve (intercept, slope, shelf intercepts, measured cell z, wall depth gain) for
+        z_offset = gain * wall_depth + intercept + slope * grab_x; measured cell z (analysis keys)
+        replaces that for its cells. Every path keeps the configured model's gain.
 
         A cell's intercept is its shelf's entry in the (grab y, intercept) list when it has one: the
         z stall probe measures every shelf, and the other paths carry what it stored.
@@ -587,6 +595,7 @@ class ApplyRunnerMixin:
         z_place_mm = float(z_place_value)
 
         slope_per_mm = 0.0 if configured_model is None else float(configured_model.x_slope_mm_per_mm)
+        wall_depth_gain = laser_module.z_model_wall_depth_gain(configured_model)
         configured_intercept_mm = (
             None
             if configured_model is None
@@ -615,6 +624,7 @@ class ApplyRunnerMixin:
                 side,
                 intercept_mm=datum_intercept_mm,
                 slope_per_mm=slope_per_mm,
+                wall_depth_gain=wall_depth_gain,
                 stage_extension_mm=stage_extension_mm,
                 z_place_mm=z_place_mm,
                 shelf_intercepts=shelf_intercepts,
@@ -622,12 +632,12 @@ class ApplyRunnerMixin:
 
             laser_module.print_status(
                 f"z_offset_model=datum side={side_name} intercept_mm={datum_intercept_mm:.3f} "
-                f"slope_per_mm={slope_per_mm:.6f} stage_extension_mm={stage_extension_mm:.2f} "
-                f"z_place_mm={z_place_mm:.2f} configured_intercept_mm="
+                f"slope_per_mm={slope_per_mm:.6f} wall_depth_gain={wall_depth_gain:.3f} "
+                f"stage_extension_mm={stage_extension_mm:.2f} z_place_mm={z_place_mm:.2f} configured_intercept_mm="
                 f"{'none' if configured_intercept_mm is None else f'{configured_intercept_mm:.3f}'} "
                 f"shelf_intercepts={len(shelf_intercepts)}"
             )
-            return datum_intercept_mm, slope_per_mm, shelf_intercepts, {}
+            return datum_intercept_mm, slope_per_mm, shelf_intercepts, {}, wall_depth_gain
 
         assert configured_model is not None and configured_intercept_mm is not None
         laser_module.require_z_offset_model_matches_z_place(
@@ -638,11 +648,11 @@ class ApplyRunnerMixin:
         )
         laser_module.print_status(
             f"z_offset_model=config side={side_name} intercept_mm={configured_intercept_mm:.3f} "
-            f"slope_per_mm={slope_per_mm:.6f} stage_extension_mm={stage_extension_mm:.2f} "
-            f"pinned_stage_mm={float(configured_model.reference_stage_mm):.2f} z_place_mm={z_place_mm:.2f} "
+            f"slope_per_mm={slope_per_mm:.6f} wall_depth_gain={wall_depth_gain:.3f} "
+            f"stage_extension_mm={stage_extension_mm:.2f} pinned_stage_mm={float(configured_model.reference_stage_mm):.2f} z_place_mm={z_place_mm:.2f} "
             f"shelf_intercepts={len(configured_shelves)}"
         )
-        return configured_intercept_mm, slope_per_mm, configured_shelves, {}
+        return configured_intercept_mm, slope_per_mm, configured_shelves, {}, wall_depth_gain
 
     def _install_shelf_z_model(
         self,
@@ -651,6 +661,7 @@ class ApplyRunnerMixin:
         *,
         intercept_mm: float,
         slope_per_mm: float,
+        wall_depth_gain: float,
         stage_extension_mm: float,
         z_place_mm: float,
         shelf_intercepts: list[tuple[float, float]],
@@ -662,6 +673,7 @@ class ApplyRunnerMixin:
             LaserScanZOffsetModelConfig(
                 intercept_mm=float(intercept_mm),
                 x_slope_mm_per_mm=float(slope_per_mm),
+                wall_depth_gain=float(wall_depth_gain),
                 reference_stage_mm=float(stage_extension_mm),
                 reference_z_place_mm=float(z_place_mm),
                 shelf_intercepts=[
@@ -731,12 +743,13 @@ class ApplyRunnerMixin:
             if z_delta_model is None:
                 raise ValueError("z offset model could not be resolved for a full side rebuild")
 
-            z_delta_intercept_mm, z_delta_slope_per_mm, z_shelf_intercepts, z_cell_offsets = z_delta_model
+            z_delta_intercept_mm, z_delta_slope_per_mm, z_shelf_intercepts, z_cell_offsets, z_wall_depth_gain = z_delta_model
             laser_module.apply_wall_depth_z_offsets(
                 analysis=completed_result.analysis,
                 scanned_shelves=scanned_shelves,
                 metadata_path=str(completed_result.analysis.metadata_path),
                 z_delta_mm=z_delta_intercept_mm,
+                wall_depth_gain=z_wall_depth_gain,
                 z_delta_slope_per_mm=z_delta_slope_per_mm,
                 shelf_intercepts=z_shelf_intercepts,
                 cell_z_offsets=z_cell_offsets,
@@ -857,6 +870,7 @@ class ApplyRunnerMixin:
             z_delta_slope_per_mm=0.0 if z_delta_model is None else z_delta_model[1],
             shelf_intercepts=None if z_delta_model is None else z_delta_model[2],
             cell_z_offsets=None if z_delta_model is None else z_delta_model[3],
+            wall_depth_gain=None if z_delta_model is None else z_delta_model[4],
         )
 
         if apply_config is not config:

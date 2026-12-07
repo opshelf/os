@@ -239,6 +239,7 @@ async def run_grip_edge_sweep(
 	xy_offset: tuple[float, float] | None,
 	intercept_mm: float,
 	slope_per_mm: float,
+	wall_depth_gain: float,
 	preferred_cells: set[tuple[int, int]],
 	excluded_cells: set[tuple[int, int]],
 	x_axis_limit_mm: float | None = None,
@@ -299,15 +300,17 @@ async def run_grip_edge_sweep(
 
 			key = (int(cell.shelf_idx), int(cell.cell_idx))
 			wall_mm = float(wall_depths[key])
+			# The model's z per laser mm (see LaserScanZOffsetModelConfig); wall_depth_mm stays the reading.
+			wall_z_mm = float(wall_depth_gain) * wall_mm
 			grab_x_mm = float(cell.tool_x_mm) + offset_x_mm
 			grab_y_mm = float(cell.tool_y_mm) + offset_y_mm
 			coordinate = AxisCoordinate(x=grab_x_mm, y=grab_y_mm, s=s_value, z_offset=0.0)
-			laser_z_mm = wall_mm + float(intercept_mm) + float(slope_per_mm) * grab_x_mm
+			laser_z_mm = wall_z_mm + float(intercept_mm) + float(slope_per_mm) * grab_x_mm
 			await tool.move_facing(coordinate, target_position)
 			edge_mm = None
 
 			if shelf_intercept_mm is not None:
-				shelf_z_mm = wall_mm + shelf_intercept_mm + float(slope_per_mm) * grab_x_mm
+				shelf_z_mm = wall_z_mm + shelf_intercept_mm + float(slope_per_mm) * grab_x_mm
 				edge_mm = await find_grip_edge(
 					tool,
 					coordinate=coordinate,
@@ -358,7 +361,7 @@ async def run_grip_edge_sweep(
 				continue
 
 			result.samples.append(sample)
-			shelf_intercept_mm = sample.edge_z_mm - wall_mm - float(slope_per_mm) * grab_x_mm
+			shelf_intercept_mm = sample.edge_z_mm - wall_z_mm - float(slope_per_mm) * grab_x_mm
 			last_grip = "none" if sample.window_end_z_mm is None else f"{sample.window_end_z_mm:.2f}"
 			print_status(
 				f"grip_edge=sample cell={key[0]}:{key[1]} wall_mm={wall_mm:.3f} edge_z_mm={sample.edge_z_mm:.2f} "

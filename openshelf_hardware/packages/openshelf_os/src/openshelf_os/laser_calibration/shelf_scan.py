@@ -7,7 +7,7 @@ from openshelf_os.laser_calibration.defaults import (
 	HOLE_WIDTH_TOLERANCE_MM,
 	MIN_HORIZONTAL_WALL_COVERAGE_MM,
 	MIN_VERTICAL_WALL_COVERAGE_MM,
-	WALL_DEPTH_TOLERANCE_MM,
+	WALL_LIKE_DEPTH_TOLERANCE_MM,
 )
 from .core import *
 from .recording import *
@@ -135,7 +135,7 @@ def collect_sweep_gap_candidates(
 			values=values,
 			segment=segment,
 			wall_depth_mm=wall_depth_mm,
-			tolerance_mm=WALL_DEPTH_TOLERANCE_MM,
+			tolerance_mm=WALL_LIKE_DEPTH_TOLERANCE_MM,
 		)
 
 		candidates.append(
@@ -530,7 +530,7 @@ def find_gap_segments_in_line(
 		if has_wall_nearby(
 			values,
 			wall_depth_mm=wall_depth_mm,
-			tolerance_mm=WALL_DEPTH_TOLERANCE_MM,
+			tolerance_mm=WALL_LIKE_DEPTH_TOLERANCE_MM,
 			start_idx=left_idx,
 			direction=-1,
 		) is False:
@@ -540,7 +540,7 @@ def find_gap_segments_in_line(
 		if has_wall_nearby(
 			values,
 			wall_depth_mm=wall_depth_mm,
-			tolerance_mm=WALL_DEPTH_TOLERANCE_MM,
+			tolerance_mm=WALL_LIKE_DEPTH_TOLERANCE_MM,
 			start_idx=right_idx,
 			direction=1,
 		) is False:

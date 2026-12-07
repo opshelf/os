@@ -67,7 +67,9 @@ SHELF_SWEEP_MIN_CANDIDATE_WIDTH_MM = 22.0
 # bottom shelf and must stay first: single-shelf rescans derive their probe row from offsets[0].
 SHELF_HOLE_SWEEP_OFFSETS_MM = [16.25, 32.25, 44.25]
 Y_AXIS_FLOOR_MM = 0.0
-FILLED_HOLE_MIN_DEPTH_DELTA_MM = 0.4
+# A tray or plate behind a hole reads at least this much deeper than the wall (true mm; 0.4 on
+# the 10x-small readings before schema 12).
+FILLED_HOLE_MIN_DEPTH_DELTA_MM = 4.0
 FINE_SCAN_MARGIN_X_MM = 10.0
 FINE_SCAN_MARGIN_Y_MM = 6.0
 # Wall the vertical fine window reads past a full hole height, so both edges are measured.
@@ -277,6 +279,11 @@ def get_wall_depth_to_gripper_z_model(
 	validate_finite_value(configured_model.reference_z_place_mm, f"robot.grid.scan.{prefix}_wall_depth_to_gripper_z_model.reference_z_place_mm")
 
 	return configured_model
+
+
+def z_model_wall_depth_gain(model: Any | None) -> float:
+	"""z mm per laser wall mm the model applies; a side with no model is fitted fresh at 1."""
+	return 1.0 if model is None else float(model.wall_depth_gain)
 
 
 def require_z_offset_model_matches_z_place(
@@ -612,7 +619,7 @@ def estimate_wall_depth_mm(depth_rows: list[list[float | None]]) -> float:
 		raise ValueError("No positive laser readings captured")
 
 	valid_array = np.array(valid_values, dtype=np.float32)
-	bin_size_mm = 0.5
+	bin_size_mm = 5.0
 	min_depth_mm = float(np.floor(np.min(valid_array) / bin_size_mm) * bin_size_mm)
 	max_depth_mm = float(np.ceil(np.max(valid_array) / bin_size_mm) * bin_size_mm) + bin_size_mm
 	bins = np.arange(min_depth_mm, max_depth_mm + bin_size_mm, bin_size_mm, dtype=np.float32)

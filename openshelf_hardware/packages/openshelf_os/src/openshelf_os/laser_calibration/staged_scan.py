@@ -5,7 +5,7 @@ from openshelf_os.laser_calibration.defaults import (
 	EXPECTED_HOLE_WIDTH_MM,
 	MIN_HORIZONTAL_WALL_COVERAGE_MM,
 	MIN_VERTICAL_WALL_COVERAGE_MM,
-	WALL_DEPTH_TOLERANCE_MM,
+	WALL_LIKE_DEPTH_TOLERANCE_MM,
 )
 from openshelf_os.storage import CellStatus, Dimensions
 
@@ -670,7 +670,7 @@ def build_staged_scan_result(
 		samples_per_point=samples_per_point,
 		settle_ms=settle_ms,
 		wall_depth_mm=wall_depth_mm,
-		wall_depth_tolerance_mm=WALL_DEPTH_TOLERANCE_MM,
+		wall_depth_tolerance_mm=WALL_LIKE_DEPTH_TOLERANCE_MM,
 		expected_hole_width_mm=EXPECTED_HOLE_WIDTH_MM,
 		expected_hole_height_mm=EXPECTED_HOLE_HEIGHT_MM,
 		min_vertical_wall_coverage_mm=MIN_VERTICAL_WALL_COVERAGE_MM,
@@ -939,6 +939,16 @@ async def estimate_seeded_candidate_wall_depths(
 
 
 Z_DELTA_MAX_ABS_MM = 25.0
+# The bound above was set on legacy models (gain 0.1, intercept ~3mm), where the shelf face reads
+# ~99mm at the scan pose (lb4a-4, lb4a-9: 96-105mm). A model at another gain is measured against
+# the same window by the legacy intercept that gives its z at that depth.
+Z_DELTA_NOMINAL_WALL_DEPTH_MM = 99.0
+Z_DELTA_LEGACY_WALL_DEPTH_GAIN = 0.1
+
+
+def z_delta_bound_offset_mm(*, intercept_mm: float, wall_depth_gain: float) -> float:
+	"""What Z_DELTA_MAX_ABS_MM bounds: the legacy-gain intercept with this model's z at the nominal wall."""
+	return float(intercept_mm) + (float(wall_depth_gain) - Z_DELTA_LEGACY_WALL_DEPTH_GAIN) * Z_DELTA_NOMINAL_WALL_DEPTH_MM
 
 
 
@@ -983,13 +993,15 @@ def apply_wall_depth_z_offsets(
 	scanned_shelves: list[Any],
 	metadata_path: str,
 	z_delta_mm: float,
+	wall_depth_gain: float,
 	z_delta_slope_per_mm: float = 0.0,
 	detected_cell_key_map: dict[tuple[int, int], tuple[int, int]] | None = None,
 	shelf_intercepts: list[tuple[float, float]] | None = None,
 	cell_z_offsets: dict[tuple[int, int], float] | None = None,
 	) -> None:
 	"""`cell_z_offsets` (analysis keys) are z values measured on the cell itself, e.g. by its grip
-	edge, and replace the model's z for those cells."""
+	edge, and replace the model's z for those cells. `wall_depth_gain` is the model's (see
+	`LaserScanZOffsetModelConfig`); it has no default because a wrong one moves every cell's z."""
 	metadata_file = Path(metadata_path)
 
 	if metadata_file.exists() is False:
@@ -1052,7 +1064,7 @@ def apply_wall_depth_z_offsets(
 				y_mm=float(cell.calibration_point.y),
 			)
 			cell_delta_mm = cell_intercept_mm + float(z_delta_slope_per_mm) * float(cell.calibration_point.x)
-			cell.calibration_point.z_offset = float(candidate.wall_depth_mm) + cell_delta_mm
+			cell.calibration_point.z_offset = float(wall_depth_gain) * float(candidate.wall_depth_mm) + cell_delta_mm
 
 			if cell_z_offsets is not None and analysis_key in cell_z_offsets:
 				cell.calibration_point.z_offset = float(cell_z_offsets[analysis_key])
@@ -1068,7 +1080,7 @@ def apply_wall_depth_z_offsets(
 		)
 
 	print_status(
-		f"z_offset_inference=applied intercept_mm={float(z_delta_mm):.3f} "
+		f"z_offset_inference=applied intercept_mm={float(z_delta_mm):.3f} wall_depth_gain={float(wall_depth_gain):.3f} "
 		f"slope_per_mm={float(z_delta_slope_per_mm):.5f} shelf_intercepts={len(shelf_intercepts or [])} "
 		f"updated_cells={updated_cell_count} measured_cells={measured_cell_count} preserved_cells={preserved_cell_count}"
 	)
@@ -1264,7 +1276,11 @@ def apply_single_shelf_analysis(
 	z_delta_slope_per_mm: float = 0.0,
 	shelf_intercepts: list[tuple[float, float]] | None = None,
 	cell_z_offsets: dict[tuple[int, int], float] | None = None,
+	wall_depth_gain: float | None = None,
 	) -> None:
+	if z_delta_override_mm is not None and wall_depth_gain is None:
+		raise ValueError("a z offset model needs its wall depth gain to rebuild the shelf's z offsets")
+
 	if len(analysis.shelves) == 0:
 		raise ValueError("No tray openings detected from scan")
 
@@ -1364,6 +1380,7 @@ def apply_single_shelf_analysis(
 			scanned_shelves=[scanned_shelf],
 			metadata_path=str(analysis.metadata_path),
 			z_delta_mm=z_delta_override_mm,
+			wall_depth_gain=float(wall_depth_gain),
 			z_delta_slope_per_mm=z_delta_slope_per_mm,
 			shelf_intercepts=shelf_intercepts,
 			cell_z_offsets=cell_z_offsets,

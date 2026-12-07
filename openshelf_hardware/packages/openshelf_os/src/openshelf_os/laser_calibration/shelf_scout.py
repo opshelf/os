@@ -11,7 +11,8 @@ SHELF_BRIM_HEIGHT_MM = 14.0
 SHELF_MIN_SPACING_MM = 40.0
 SHELF_EDGE_TOP_MARGIN_MM = 5.0
 SHELF_SCOUT_POST_EDGE_SKIP_MM = 40.0
-GAP_DEPTH_THRESHOLD_MM = 0.01
+# The laser reads 0 with no return; anything at or below 10 counts (0.1mm) is a gap.
+GAP_DEPTH_THRESHOLD_MM = 0.1
 
 
 @dataclass

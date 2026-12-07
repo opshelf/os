@@ -1,0 +1,936 @@
+{
+	"schema_version": 10,
+	"name": "perpetual_os1",
+	"version": "0.1.0",
+	"description": "Perpetual OS1 configuration",
+	"robot": {
+		"tool": {
+			"parameters": {
+				"IDLE_POSITION": [
+					100,
+					100
+				],
+				"PICKUP_POSITION_L": [
+					22,
+					467
+				],
+				"PICKUP_POSITION_H": [
+					22,
+					700
+				],
+				"PICKUP_POSITION_MULTI_ITEM": [
+					24,
+					467
+				],
+				"SCAN_POSITION": [
+					930,
+					1
+				],
+				"STAGE_EXTENSION_IO_BOX": 52,
+				"STAGE_EXTENSION_IO_BOX_MULTI_ITEM": 52,
+				"STAGE_NUDGE": 0,
+				"STAGE_EXTENSION_SHELF_FRONT": 47,
+				"STAGE_EXTENSION_SHELF_BACK": 47,
+				"Z_EXTENSION_PICK": 161.5,
+				"Z_EXTENSION_PLACE": 160.5,
+				"Z_EXTENSION_IO": 166,
+				"Z_EXTENSION_IO_MULTI_ITEM": 163.5,
+				"Z_MOVE_RPM": 800,
+				"Z_MOVE_ACCEL": 1200,
+				"STAGE_RETRACT_POSITION_MM": 3,
+				"Z_RETRACT_POSITION_MM": 1,
+				"ROTATION_STAGE_MAX_EXTENSION_MM": 5,
+				"ROTATION_Z_MAX_EXTENSION_MM": 5,
+				"ROTATION_FRONT": 183,
+				"ROTATION_BACK": 2
+			},
+			"motors": [
+				{
+					"motor_name": "z_axis",
+					"motor_id": 30,
+					"enabled": true,
+					"limit_switches_enabled": false,
+					"rotation_safe_stage_extension_enabled": false,
+					"rotation_safe_stage_extension_mm": 8.5,
+					"Ip": 16,
+					"rpm": 2000,
+					"dr": 0,
+					"mpr": 16.1,
+					"accel": 750,
+					"ret_rpm": 500,
+					"home_rpm": null,
+					"home_zero_tolerance_mm": 0.25,
+					"lim": 180,
+					"lower_lim": 0,
+					"phys_at_zero": null,
+					"phys_at_max": null,
+					"position_reg_high": 24620,
+					"position_reg_low": 24621,
+					"status_reg": 4099,
+					"status_fault_bit": null,
+					"status_complete_bit": 5,
+					"brake_output_function": null,
+					"brake_release_delay_ms": 250,
+					"brake_engagement_delay_ms": 250,
+					"brake_engagement_speed_threshold": 10,
+					"control_mode": 2,
+					"ppr": 10000,
+					"encoder_resolution_cpr": 4000,
+					"max_following_error": 4000,
+					"stall_timeout_s": 5
+				},
+				{
+					"motor_name": "y_axis",
+					"motor_id": 2,
+					"enabled": true,
+					"limit_switches_enabled": false,
+					"rotation_safe_stage_extension_enabled": false,
+					"rotation_safe_stage_extension_mm": 8.5,
+					"Ip": 60,
+					"rpm": 150,
+					"dr": 0,
+					"mpr": 40,
+					"accel": 500,
+					"ret_rpm": 64,
+					"home_rpm": null,
+					"home_zero_tolerance_mm": 0.25,
+					"lim": 1165,
+					"lower_lim": 0,
+					"phys_at_zero": null,
+					"phys_at_max": null,
+					"position_reg_high": 24620,
+					"position_reg_low": 24621,
+					"status_reg": 4099,
+					"status_fault_bit": 0,
+					"status_complete_bit": 5,
+					"brake_output_function": 36,
+					"brake_release_delay_ms": 250,
+					"brake_engagement_delay_ms": 250,
+					"brake_engagement_speed_threshold": 10,
+					"control_mode": 2,
+					"ppr": 10000,
+					"encoder_resolution_cpr": 4000,
+					"max_following_error": 4000,
+					"stall_timeout_s": 5
+				},
+				{
+					"motor_name": "stage",
+					"motor_id": 3,
+					"enabled": true,
+					"limit_switches_enabled": false,
+					"rotation_safe_stage_extension_enabled": false,
+					"rotation_safe_stage_extension_mm": 0,
+					"Ip": 22,
+					"rpm": 100,
+					"dr": 0,
+					"mpr": 50,
+					"accel": 1000,
+					"ret_rpm": 64,
+					"home_rpm": null,
+					"home_zero_tolerance_mm": 0.25,
+					"lim": 75,
+					"lower_lim": 0,
+					"phys_at_zero": null,
+					"phys_at_max": null,
+					"position_reg_high": 24620,
+					"position_reg_low": 24621,
+					"status_reg": 4099,
+					"status_fault_bit": 0,
+					"status_complete_bit": 5,
+					"brake_output_function": null,
+					"brake_release_delay_ms": 250,
+					"brake_engagement_delay_ms": 250,
+					"brake_engagement_speed_threshold": 10,
+					"control_mode": 2,
+					"ppr": 10000,
+					"encoder_resolution_cpr": 4000,
+					"max_following_error": 4000,
+					"stall_timeout_s": 5
+				},
+				{
+					"motor_name": "rotate",
+					"motor_id": 4,
+					"enabled": true,
+					"limit_switches_enabled": false,
+					"rotation_safe_stage_extension_enabled": false,
+					"rotation_safe_stage_extension_mm": 8.5,
+					"Ip": 36,
+					"rpm": 176,
+					"dr": 0,
+					"mpr": 36,
+					"accel": 3000,
+					"ret_rpm": 36,
+					"home_rpm": null,
+					"home_zero_tolerance_mm": 0.25,
+					"lim": 270,
+					"lower_lim": 0,
+					"phys_at_zero": null,
+					"phys_at_max": null,
+					"position_reg_high": 24620,
+					"position_reg_low": 24621,
+					"status_reg": 4099,
+					"status_fault_bit": 0,
+					"status_complete_bit": 5,
+					"brake_output_function": null,
+					"brake_release_delay_ms": 250,
+					"brake_engagement_delay_ms": 250,
+					"brake_engagement_speed_threshold": 10,
+					"control_mode": 2,
+					"ppr": 10000,
+					"encoder_resolution_cpr": 4000,
+					"max_following_error": 4000,
+					"stall_timeout_s": 5
+				},
+				{
+					"motor_name": "x_axis",
+					"motor_id": 5,
+					"enabled": true,
+					"limit_switches_enabled": false,
+					"rotation_safe_stage_extension_enabled": false,
+					"rotation_safe_stage_extension_mm": 8.5,
+					"Ip": 36,
+					"rpm": 200,
+					"dr": 1,
+					"mpr": 80,
+					"accel": 3000,
+					"ret_rpm": 64,
+					"home_rpm": null,
+					"home_zero_tolerance_mm": 0.25,
+					"lim": 950,
+					"lower_lim": 0,
+					"phys_at_zero": null,
+					"phys_at_max": null,
+					"position_reg_high": 24620,
+					"position_reg_low": 24621,
+					"status_reg": 4099,
+					"status_fault_bit": 0,
+					"status_complete_bit": 5,
+					"brake_output_function": null,
+					"brake_release_delay_ms": 250,
+					"brake_engagement_delay_ms": 250,
+					"brake_engagement_speed_threshold": 10,
+					"control_mode": 2,
+					"ppr": 10000,
+					"encoder_resolution_cpr": 4000,
+					"max_following_error": 4000,
+					"stall_timeout_s": 5
+				}
+			],
+			"poe_camera": {
+				"url": ""
+			},
+			"gripper": {
+				"enabled": true,
+				"motor_id": 9,
+				"control_reg": 1000,
+				"status_reg": 2000,
+				"object_detection_enabled": true,
+				"open_position": 9
+			},
+			"laser": {
+				"enabled": true,
+				"device_id": 1,
+				"read_function_code": 3,
+				"register_address": 0,
+				"register_count": 2,
+				"distance_register_index": 1,
+				"distance_scale_mm": 0.001
+			}
+		},
+		"grid": {
+			"path": "./storage.json",
+			"scan": {
+				"laser_offset_x_mm": 51,
+				"laser_offset_y_mm": 0,
+				"coarse_scan_rpm": null,
+				"coarse_scan_bin_mode": "nearest",
+				"coarse_scan_alternate_direction": false,
+				"laser_scan_pose_stage_mm": 13,
+				"laser_scan_pose_z_delta_from_place_mm": -40.5,
+				"shelf_hole_probe_y_offsets_mm": null,
+				"fine_cell_scan_y_margin_mm": null,
+				"fine_scan_step_mm": 2,
+				"fine_scan_feed_mm_s": 40,
+				"flying_capture_latency_ms": null,
+				"front_shelf_scout_x_mm": null,
+				"back_shelf_scout_x_mm": null,
+				"shelf_scout_post_edge_skip_mm": 80,
+				"front_gripper_xy_correction_mm": {
+					"x_mm": 1.78363037109375,
+					"y_mm": -3.325365773942117
+				},
+				"back_gripper_xy_correction_mm": {
+					"x_mm": -101.47435760498047,
+					"y_mm": -3.1375440420839524
+				},
+				"front_wall_depth_to_gripper_z_model": {
+					"intercept_mm": 2.7737375915527425,
+					"x_slope_mm_per_mm": -4.5e-05,
+					"reference_stage_mm": 47,
+					"reference_z_place_mm": 160.5,
+					"shelf_intercepts": []
+				},
+				"back_wall_depth_to_gripper_z_model": {
+					"intercept_mm": 0.023707534606932174,
+					"x_slope_mm_per_mm": 0.002382,
+					"reference_stage_mm": 47,
+					"reference_z_place_mm": 160.5,
+					"shelf_intercepts": []
+				},
+				"z_stall_anchor_enabled": false,
+				"z_stall_manual_agreement_mm": 1,
+				"front_bounds_x_min_mm": 0,
+				"front_bounds_x_max_mm": 950,
+				"front_bounds_y_min_mm": 0,
+				"front_bounds_y_max_mm": 1250,
+				"back_bounds_x_min_mm": 0,
+				"back_bounds_x_max_mm": 950,
+				"back_bounds_y_min_mm": 0,
+				"back_bounds_y_max_mm": 1250
+			}
+		},
+		"io": {
+			"motors": [
+				{
+					"motor_name": "door",
+					"motor_id": 31,
+					"enabled": true,
+					"limit_switches_enabled": false,
+					"rotation_safe_stage_extension_enabled": false,
+					"rotation_safe_stage_extension_mm": 8.5,
+					"Ip": 22,
+					"rpm": 250,
+					"dr": 0,
+					"mpr": 6,
+					"accel": 750,
+					"ret_rpm": 250,
+					"home_rpm": 150,
+					"home_zero_tolerance_mm": 1,
+					"lim": 55.5,
+					"lower_lim": 2,
+					"phys_at_zero": null,
+					"phys_at_max": null,
+					"position_reg_high": 24620,
+					"position_reg_low": 24621,
+					"status_reg": 4099,
+					"status_fault_bit": 0,
+					"status_complete_bit": 5,
+					"brake_output_function": null,
+					"brake_release_delay_ms": 250,
+					"brake_engagement_delay_ms": 250,
+					"brake_engagement_speed_threshold": 10,
+					"control_mode": 2,
+					"ppr": 10000,
+					"encoder_resolution_cpr": 4000,
+					"max_following_error": 4000,
+					"stall_timeout_s": 5
+				}
+			],
+			"usb_camera": null,
+			"curtain": {
+				"enabled": true,
+				"poll_interval_s": 0.01,
+				"door_open_threshold_mm": 5,
+				"door_debounce_s": 0.02
+			},
+			"scale": {
+				"enabled": true,
+				"motion_guard_enabled": false,
+				"motion_guard_delta_grams": 10,
+				"motion_guard_min_samples": 2,
+				"motion_guard_arm_delay_s": 0.05,
+				"motion_guard_ack_grace_s": 1,
+				"motion_guard_sample_timeout_s": 0.25,
+				"motion_guard_idle_interval_s": 0.2
+			},
+			"sizer": {
+				"enabled": false,
+				"observer_mode_enabled": true,
+				"measure_on_store": true,
+				"store_measurement_timeout_s": 2,
+				"camera": {
+					"device": "/dev/video0",
+					"width": 1280,
+					"height": 720,
+					"fps": 100,
+					"flip_horizontal": true,
+					"buffer_size": 1
+				},
+				"tof": {
+					"ftdi_url": "ftdi://ftdi:232h/1",
+					"mux_address": 112,
+					"sensor_address": 41,
+					"channels": [
+						6,
+						7
+					],
+					"timing_budget_ms": 200,
+					"read_timeout_s": 0.5,
+					"samples": 1,
+					"sample_interval_ms": 0,
+					"aggregation": "median",
+					"distance_mode": null,
+					"roi_width": null,
+					"roi_height": null,
+					"roi_center": null,
+					"preferred_sensor_index": null
+				},
+				"detection": {
+					"mode": "brightness",
+					"roi_x": 320,
+					"roi_y": 180,
+					"roi_width": 640,
+					"roi_height": 360,
+					"diff_threshold": 15,
+					"hsv_v_min": 170,
+					"hsv_s_max": 55,
+					"white_rgb_min": [
+						200,
+						200,
+						200
+					],
+					"min_area_px": 500,
+					"blank_frame_path": "data/iobox_sizer/blank_frame.png",
+					"contour_selection": "largest"
+				},
+				"calibration": {
+					"tof_blank_mm": [
+						null,
+						null
+					],
+					"mm_per_px_x": null,
+					"mm_per_px_y": null,
+					"apply_depth_compensation": false
+				},
+				"history": {
+					"save_debug_images": false,
+					"debug_image_dir": "data/iobox_sizer/captures",
+					"max_recent_results": 200
+				}
+			}
+		},
+		"bus": {
+			"motor": {
+				"port": "/dev/ttyACM0",
+				"baudrate": 115200,
+				"parity": "N",
+				"timeout": 2,
+				"retry_delay_s": 0.25
+			},
+			"scale": {
+				"port": "/dev/ttyACM1",
+				"baudrate": 9600,
+				"parity": "N",
+				"timeout": 2,
+				"retry_delay_s": 0.25
+			},
+			"laser": {
+				"port": "/dev/ttyACM0",
+				"baudrate": 115200,
+				"parity": "N",
+				"timeout": 2,
+				"retry_delay_s": 0.25
+			}
+		},
+		"gpio": {
+			"expanders": [
+				{
+					"name": "pca9535_0",
+					"type": "pca9535",
+					"bus": 1,
+					"address": 32,
+					"interrupt": {
+						"board": "rpi",
+						"pin": 4,
+						"pull": "up",
+						"edge": "falling",
+						"debounce_ms": 0
+					}
+				},
+				{
+					"name": "pca9535_1",
+					"type": "pca9535",
+					"bus": 1,
+					"address": 33,
+					"interrupt": {
+						"board": "rpi",
+						"pin": 4,
+						"pull": "up",
+						"edge": "falling",
+						"debounce_ms": 0
+					}
+				}
+			],
+			"pins": {
+				"x_lim_min": {
+					"board": "pca9535",
+					"pin": 0,
+					"direction": "input",
+					"expander": "pca9535_0",
+					"pull": "off",
+					"inverted": false,
+					"debounce_ms": 0,
+					"initial": null,
+					"shutdown": null,
+					"required": true
+				},
+				"x_lim_max": {
+					"board": "pca9535",
+					"pin": 1,
+					"direction": "input",
+					"expander": "pca9535_0",
+					"pull": "off",
+					"inverted": true,
+					"debounce_ms": 0,
+					"initial": null,
+					"shutdown": null,
+					"required": true
+				},
+				"x_lim_minunsafe": {
+					"board": "pca9535",
+					"pin": 2,
+					"direction": "input",
+					"expander": "pca9535_0",
+					"pull": "off",
+					"inverted": true,
+					"debounce_ms": 0,
+					"initial": null,
+					"shutdown": null,
+					"required": true
+				},
+				"x_lim_maxunsafe": {
+					"board": "pca9535",
+					"pin": 3,
+					"direction": "input",
+					"expander": "pca9535_0",
+					"pull": "off",
+					"inverted": true,
+					"debounce_ms": 0,
+					"initial": null,
+					"shutdown": null,
+					"required": true
+				},
+				"y_lim_min": {
+					"board": "pca9535",
+					"pin": 4,
+					"direction": "input",
+					"expander": "pca9535_0",
+					"pull": "off",
+					"inverted": false,
+					"debounce_ms": 0,
+					"initial": null,
+					"shutdown": null,
+					"required": true
+				},
+				"y_lim_max": {
+					"board": "pca9535",
+					"pin": 5,
+					"direction": "input",
+					"expander": "pca9535_0",
+					"pull": "off",
+					"inverted": true,
+					"debounce_ms": 0,
+					"initial": null,
+					"shutdown": null,
+					"required": true
+				},
+				"y_lim_minunsafe": {
+					"board": "pca9535",
+					"pin": 6,
+					"direction": "input",
+					"expander": "pca9535_0",
+					"pull": "off",
+					"inverted": true,
+					"debounce_ms": 0,
+					"initial": null,
+					"shutdown": null,
+					"required": true
+				},
+				"y_lim_maxunsafe": {
+					"board": "pca9535",
+					"pin": 7,
+					"direction": "input",
+					"expander": "pca9535_0",
+					"pull": "off",
+					"inverted": true,
+					"debounce_ms": 0,
+					"initial": null,
+					"shutdown": null,
+					"required": true
+				},
+				"r_lim_min": {
+					"board": "pca9535",
+					"pin": 8,
+					"direction": "input",
+					"expander": "pca9535_0",
+					"pull": "off",
+					"inverted": false,
+					"debounce_ms": 0,
+					"initial": null,
+					"shutdown": null,
+					"required": true
+				},
+				"s_lim_min": {
+					"board": "pca9535",
+					"pin": 9,
+					"direction": "input",
+					"expander": "pca9535_0",
+					"pull": "off",
+					"inverted": false,
+					"debounce_ms": 0,
+					"initial": null,
+					"shutdown": null,
+					"required": true
+				},
+				"z_lim_min": {
+					"board": "pca9535",
+					"pin": 10,
+					"direction": "input",
+					"expander": "pca9535_0",
+					"pull": "off",
+					"inverted": false,
+					"debounce_ms": 0,
+					"initial": null,
+					"shutdown": null,
+					"required": true
+				},
+				"tool_1": {
+					"board": "pca9535",
+					"pin": 11,
+					"direction": "input",
+					"expander": "pca9535_0",
+					"pull": "up",
+					"inverted": true,
+					"debounce_ms": 0,
+					"initial": null,
+					"shutdown": null,
+					"required": true
+				},
+				"tool_in1": {
+					"board": "pca9535",
+					"pin": 12,
+					"direction": "input",
+					"expander": "pca9535_0",
+					"pull": "up",
+					"inverted": true,
+					"debounce_ms": 0,
+					"initial": null,
+					"shutdown": null,
+					"required": true
+				},
+				"tool_out0": {
+					"board": "pca9535",
+					"pin": 13,
+					"direction": "output",
+					"expander": "pca9535_0",
+					"pull": "off",
+					"inverted": false,
+					"debounce_ms": 0,
+					"initial": null,
+					"shutdown": null,
+					"required": true
+				},
+				"tool_standby": {
+					"board": "pca9535",
+					"pin": 14,
+					"direction": "output",
+					"expander": "pca9535_0",
+					"pull": "off",
+					"inverted": false,
+					"debounce_ms": 0,
+					"initial": null,
+					"shutdown": null,
+					"required": true
+				},
+				"io_lim_min": {
+					"board": "pca9535",
+					"pin": 15,
+					"direction": "input",
+					"expander": "pca9535_0",
+					"pull": "off",
+					"inverted": true,
+					"debounce_ms": 0,
+					"initial": null,
+					"shutdown": null,
+					"required": true
+				},
+				"io_lim_max": {
+					"board": "pca9535",
+					"pin": 0,
+					"direction": "input",
+					"expander": "pca9535_1",
+					"pull": "off",
+					"inverted": true,
+					"debounce_ms": 0,
+					"initial": null,
+					"shutdown": null,
+					"required": true
+				},
+				"light_curtain": {
+					"board": "pca9535",
+					"pin": 1,
+					"direction": "input",
+					"expander": "pca9535_1",
+					"pull": "off",
+					"inverted": false,
+					"debounce_ms": 0,
+					"initial": null,
+					"shutdown": null,
+					"required": true
+				},
+				"io_in0": {
+					"board": "pca9535",
+					"pin": 2,
+					"direction": "input",
+					"expander": "pca9535_1",
+					"pull": "off",
+					"inverted": true,
+					"debounce_ms": 0,
+					"initial": null,
+					"shutdown": null,
+					"required": true
+				},
+				"io_1": {
+					"board": "pca9535",
+					"pin": 3,
+					"direction": "input",
+					"expander": "pca9535_1",
+					"pull": "off",
+					"inverted": true,
+					"debounce_ms": 0,
+					"initial": null,
+					"shutdown": null,
+					"required": true
+				},
+				"io_2": {
+					"board": "pca9535",
+					"pin": 4,
+					"direction": "input",
+					"expander": "pca9535_1",
+					"pull": "off",
+					"inverted": true,
+					"debounce_ms": 0,
+					"initial": null,
+					"shutdown": null,
+					"required": true
+				},
+				"io_standby": {
+					"board": "pca9535",
+					"pin": 5,
+					"direction": "output",
+					"expander": "pca9535_1",
+					"pull": "off",
+					"inverted": false,
+					"debounce_ms": 0,
+					"initial": null,
+					"shutdown": null,
+					"required": true
+				},
+				"cabinet_top_closed": {
+					"board": "pca9535",
+					"pin": 6,
+					"direction": "input",
+					"expander": "pca9535_1",
+					"pull": "up",
+					"inverted": true,
+					"debounce_ms": 50,
+					"initial": null,
+					"shutdown": null,
+					"required": true
+				},
+				"cabinet_top_unlock": {
+					"board": "pca9535",
+					"pin": 7,
+					"direction": "output",
+					"expander": "pca9535_1",
+					"pull": "off",
+					"inverted": false,
+					"debounce_ms": 0,
+					"initial": false,
+					"shutdown": false,
+					"required": true
+				},
+				"cabinet_bot_closed": {
+					"board": "pca9535",
+					"pin": 8,
+					"direction": "input",
+					"expander": "pca9535_1",
+					"pull": "up",
+					"inverted": true,
+					"debounce_ms": 50,
+					"initial": null,
+					"shutdown": null,
+					"required": true
+				},
+				"cabinet_bot_unlock": {
+					"board": "pca9535",
+					"pin": 9,
+					"direction": "output",
+					"expander": "pca9535_1",
+					"pull": "off",
+					"inverted": false,
+					"debounce_ms": 0,
+					"initial": false,
+					"shutdown": false,
+					"required": true
+				},
+				"estop": {
+					"board": "pca9535",
+					"pin": 10,
+					"direction": "input",
+					"expander": "pca9535_1",
+					"pull": "off",
+					"inverted": false,
+					"debounce_ms": 0,
+					"initial": null,
+					"shutdown": null,
+					"required": true
+				},
+				"sw_estop": {
+					"board": "pca9535",
+					"pin": 11,
+					"direction": "output",
+					"expander": "pca9535_1",
+					"pull": "off",
+					"inverted": false,
+					"debounce_ms": 0,
+					"initial": null,
+					"shutdown": null,
+					"required": true
+				},
+				"pwr_out0": {
+					"board": "pca9535",
+					"pin": 12,
+					"direction": "output",
+					"expander": "pca9535_1",
+					"pull": "off",
+					"inverted": false,
+					"debounce_ms": 0,
+					"initial": null,
+					"shutdown": null,
+					"required": true
+				},
+				"pwr_out1": {
+					"board": "pca9535",
+					"pin": 13,
+					"direction": "output",
+					"expander": "pca9535_1",
+					"pull": "off",
+					"inverted": false,
+					"debounce_ms": 0,
+					"initial": null,
+					"shutdown": null,
+					"required": true
+				},
+				"pwr_out2": {
+					"board": "pca9535",
+					"pin": 14,
+					"direction": "output",
+					"expander": "pca9535_1",
+					"pull": "off",
+					"inverted": false,
+					"debounce_ms": 0,
+					"initial": null,
+					"shutdown": null,
+					"required": true
+				},
+				"pwr_out3": {
+					"board": "pca9535",
+					"pin": 15,
+					"direction": "output",
+					"expander": "pca9535_1",
+					"pull": "off",
+					"inverted": false,
+					"debounce_ms": 0,
+					"initial": null,
+					"shutdown": null,
+					"required": true
+				},
+				"tool_2": {
+					"board": "rpi",
+					"pin": 15,
+					"direction": "input",
+					"expander": null,
+					"pull": "up",
+					"inverted": true,
+					"debounce_ms": 0,
+					"initial": null,
+					"shutdown": null,
+					"required": true
+				},
+				"tool_3": {
+					"board": "rpi",
+					"pin": 14,
+					"direction": "input",
+					"expander": null,
+					"pull": "up",
+					"inverted": true,
+					"debounce_ms": 0,
+					"initial": null,
+					"shutdown": null,
+					"required": true
+				}
+			}
+		},
+		"emergency_stop": {
+			"enabled": true
+		}
+	},
+	"status": "idle",
+	"storage": {
+		"filename": "data/storage.json",
+		"bins": []
+	},
+	"sizes": {
+		"filename": "data/size.json"
+	},
+	"printer": {
+		"enabled": true,
+		"queue": null,
+		"feed_dots": 18
+	},
+	"scanner": {
+		"enabled": true
+	},
+	"tool_camera": {
+		"enabled": true,
+		"rtsp_url": "",
+		"recording_url": ""
+	},
+	"overhead_camera": {
+		"enabled": false,
+		"rtsp_url": "",
+		"recording_url": ""
+	},
+	"overview_one_camera": {
+		"enabled": true,
+		"rtsp_url": "",
+		"recording_url": ""
+	},
+	"overview_two_camera": {
+		"enabled": true,
+		"rtsp_url": "",
+		"recording_url": ""
+	},
+	"scale": {
+		"enabled": true
+	},
+	"auth": {
+		"enabled": true,
+		"require_auth": false,
+		"jwt_secret": "",
+		"jwt_algorithm": "HS256",
+		"jwt_expire_minutes": 30,
+		"jwt_refresh_expire_days": 7,
+		"audit_hmac_key": "",
+		"dev_mode": true,
+		"dev_auto_user": ""
+	},
+	"robot_app": {
+		"enabled": true,
+		"home_on_init": true
+	},
+	"demo": {
+		"cell_map_path": "data/demo.json"
+	}
+}

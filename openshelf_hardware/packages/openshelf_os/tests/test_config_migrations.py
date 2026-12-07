@@ -130,7 +130,7 @@ def test_migration_preserves_pose_geometry_and_unrelated_values(legacy_config):
     original = copy.deepcopy(legacy_config)
     migrated, changes = runner.migrate_config(legacy_config)
     assert legacy_config == original
-    assert migrated["schema_version"] == 11
+    assert migrated["schema_version"] == 12
     assert migrated["version"] == original["version"]
     assert migrated["auth"] == original["auth"]
     assert migrated["unknown_root_setting"] == original["unknown_root_setting"]
@@ -142,7 +142,7 @@ def test_migration_preserves_pose_geometry_and_unrelated_values(legacy_config):
     assert not set(SCAN_STYLE_KEYS) & migrated["robot"]["grid"]["scan"].keys()
     assert not set(ANGLE_CALIBRATION_SCAN_KEYS) & migrated["robot"]["grid"]["scan"].keys()
     assert migrated["robot"]["io"]["scale"] == {"enabled": True}
-    assert changes[-1] == "schema_version: 10 -> 11"
+    assert changes[-1] == "schema_version: 11 -> 12"
     config = RootConfig.model_validate(migrated)
     scan = config.robot.grid.scan
 
@@ -163,7 +163,8 @@ def test_migration_preserves_pose_geometry_and_unrelated_values(legacy_config):
             expected_xy
         )
         model = get_wall_depth_to_gripper_z_model(scan_config=scan, side=side)
-        assert 10 + model.intercept_mm + model.x_slope_mm_per_mm * 400 == pytest.approx(expected_z)
+        # The legacy reading 10 is 100 true mm; the migrated gain keeps the fitted z.
+        assert model.wall_depth_gain * 100 + model.intercept_mm + model.x_slope_mm_per_mm * 400 == pytest.approx(expected_z)
         # The pin survives the migration: the model is carried from the stage it was derived at.
         require_z_offset_model_matches_z_place(model=model, side=side, z_place_mm=160.5, tolerance_mm=0.2)
         assert z_offset_model_intercept_at_stage(
@@ -290,7 +291,7 @@ def v4_side_config():
 
 def test_v5_renames_module_side_scan_keys_and_bin_sides(v4_side_config):
     migrated, changes = runner.migrate_config(v4_side_config)
-    assert migrated["schema_version"] == 11
+    assert migrated["schema_version"] == 12
     scan = migrated["robot"]["grid"]["scan"]
     assert scan["front_shelf_scout_x_mm"] == 120.0
     assert scan["back_shelf_scout_x_mm"] == 45.0
@@ -358,7 +359,7 @@ def test_startup_rejects_unmigrated_config_without_writing(tmp_path, legacy_conf
     path = tmp_path / "config.json"
     raw = json.dumps(legacy_config).encode()
     path.write_bytes(raw)
-    with pytest.raises(ConfigValidationError, match="requires migration to 11"):
+    with pytest.raises(ConfigValidationError, match="requires migration to 12"):
         load_config_file(path)
     assert path.read_bytes() == raw
     assert list(tmp_path.iterdir()) == [path]

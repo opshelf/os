@@ -386,8 +386,8 @@ async def test_unmatched_reference_cell_fails_the_run_instead_of_using_the_confi
 
 
 MANUAL_Z_OFFSET_MM = 6.5
-MANUAL_WALL_DEPTH_MM = 9.62
-# What the hand-calibrated cell implies: z_offset = wall_depth + intercept + slope * x.
+MANUAL_WALL_DEPTH_MM = 96.2
+# What the hand-calibrated cell implies: z_offset = wall_depth + intercept + slope * x (gain 1).
 MANUAL_INTERCEPT_MM = round(MANUAL_Z_OFFSET_MM - MANUAL_WALL_DEPTH_MM, 3)
 
 
@@ -500,9 +500,10 @@ async def test_grip_edge_gives_every_cell_its_own_z_and_shelves_their_deepest() 
 	scan_config.z_stall_anchor_enabled = True
 	edges = _grip_edges(datum_target_mm=MANUAL_Z_OFFSET_MM + 0.4, upper_target_mm=MANUAL_Z_OFFSET_MM - 2.0)
 
-	intercept_mm, _, shelf_intercepts, cell_z_offsets = await _resolve_with_edges(manager, scan_config, edges)
+	intercept_mm, _, shelf_intercepts, cell_z_offsets, wall_depth_gain = await _resolve_with_edges(manager, scan_config, edges)
 
 	assert intercept_mm == pytest.approx(MANUAL_INTERCEPT_MM)
+	assert wall_depth_gain == 1.0
 	assert sorted(shelf_intercepts) == [
 		(pytest.approx(MANUAL_Y_MM), pytest.approx(MANUAL_INTERCEPT_MM + 0.4)),
 		(pytest.approx(SECOND_SHELF_MANUAL_Y_MM), pytest.approx(MANUAL_INTERCEPT_MM - 0.75)),
@@ -520,7 +521,7 @@ async def test_grip_edge_gives_every_cell_its_own_z_and_shelves_their_deepest() 
 
 	# A later datum run with grip-edge off must not shift the stored shelves on an unchanged machine.
 	scan_config.z_stall_anchor_enabled = False
-	_, _, rerun_shelves, _ = await _resolve_with_edges(manager, scan_config, edges)
+	_, _, rerun_shelves, _, _ = await _resolve_with_edges(manager, scan_config, edges)
 	assert sorted(rerun_shelves) == [(y_mm, pytest.approx(mm)) for y_mm, mm in sorted(shelf_intercepts)]
 
 

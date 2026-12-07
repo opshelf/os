@@ -13,9 +13,13 @@ on. See `docs/config-migrations.md`.
 
 from __future__ import annotations
 
+# Laser depths below are true millimetres (schema 12; before it the laser read 10x small).
 # Hole detection. The engagement holes are cut into the same shelf plates on every
 # cabinet, so the expected size and the tolerances around it are design constants.
-WALL_DEPTH_TOLERANCE_MM = 2.0
+# How far a reading may sit from the wall depth and still count as wall. 20mm is the 2.0 the fleet
+# ran on 10x-small readings, kept as is: a tray seen through a hole reads ~8mm behind the face and
+# falls inside it (lb4a-4 F0:0, 2026-11-23).
+WALL_LIKE_DEPTH_TOLERANCE_MM = 20.0
 EXPECTED_HOLE_WIDTH_MM = 26.0
 EXPECTED_HOLE_HEIGHT_MM = 30.0
 HOLE_WIDTH_TOLERANCE_MM = 10.0
@@ -58,6 +62,10 @@ Z_STALL_PROBE_TIMEOUT_S = 60.0
 # The automatic angle and stage-extension calibrations are removed (rotation and shelf extension
 # are set by hand with the reference cells). The constants below stay only because released
 # migration v004 compares promoted config values against them.
+
+# Promoted from robot.grid.scan.wall_depth_tolerance_mm in legacy laser units; replaced by
+# WALL_LIKE_DEPTH_TOLERANCE_MM.
+WALL_DEPTH_TOLERANCE_MM = 2.0
 
 # Former beam-angle sweep x positions.
 ANGLE_SWEEP_X_MIN_MM = 0.0
