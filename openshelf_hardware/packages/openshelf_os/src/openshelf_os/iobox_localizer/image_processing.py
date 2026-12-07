@@ -6,25 +6,34 @@ saved back to the YAML, and an annotated copy of the image is saved to
 ``processed_images/<image name>/calibration.png`` and shown in a window. A config that is already
 calibrated is left alone unless ``--recalibrate`` is given.
 
+Each input image named after the options is then compared with the
+calibration image and searched for an item outline (see ``image_alignment``).
+The result is saved to ``processed_images/<image name>/final.png``: the
+detected shape in green with its centroid in red, plus the calibrated baseplate
+rectangle in red and its centerline in yellow.
+
 Usage::
 
     python image_processing.py                         # calibrate from empty_box.jpg if needed
     python image_processing.py --recalibrate           # calibrate again even if calibrated
     python image_processing.py --image other.jpg --no-show
+    python image_processing.py bottle_small_center.jpg bottle_medium_off.jpg --no-show
 """
 
 from __future__ import annotations
 
 import argparse
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 import cv2
 import numpy as np
 
-from openshelf_os.iobox_localizer.calibration import calibrate
+from openshelf_os.iobox_localizer.calibration import CENTER_LINE_COLOR, RECTANGLE_COLOR, calibrate
 from openshelf_os.iobox_localizer.models import (
     DEFAULT_CONFIG_PATH,
+    UvcCamConfig,
     load_vision_config,
     save_vision_config,
 )
@@ -77,8 +86,67 @@ def show(title: str, image: np.ndarray) -> None:
         cv2.waitKey(1)  # let macOS process the close so the window actually disappears
 
 
+def draw_baseplate(image: np.ndarray, config: UvcCamConfig) -> np.ndarray:
+    """Return a copy of ``image`` with the calibrated baseplate rectangle in red and its centerline in yellow.
+
+    Raises ``ValueError`` when the config has no calibration measurements.
+    """
+    measured = config.calibration_config.measured
+    if config.calibration_config.is_calibrated is False or measured is None:
+        raise ValueError("the vision config is not calibrated")
+    left = round(measured.base_origin_px.x)
+    bottom = round(measured.base_origin_px.y)
+    right = round(measured.base_origin_px.x + measured.base_size_px.x)
+    top = round(measured.base_origin_px.y - measured.base_size_px.y)
+    center = round(measured.centerline_px)
+
+    annotated = image.copy() if image.ndim == 3 else cv2.cvtColor(image, cv2.COLOR_GRAY2BGR)
+    cv2.rectangle(annotated, (left, top), (right, bottom), RECTANGLE_COLOR, 2)
+    cv2.line(annotated, (center, top), (center, bottom), CENTER_LINE_COLOR, 2)
+    return annotated
+
+
+def localize(source: Path, calibration_image: np.ndarray, config: UvcCamConfig, *, ksize: int = 3) -> np.ndarray:
+    """Find the item outline in the test image ``source`` and save ``final.png`` for it.
+
+    The final image is the input with the calibrated baseplate rectangle and
+    centerline, and the detected shape outline and centroid over them. Returns it.
+    Raises ``FileNotFoundError`` for an unreadable image and ``ValueError`` for
+    an uncalibrated config.
+    """
+    # Imported here: image_alignment imports this module's helpers at load time.
+    from openshelf_os.iobox_localizer.image_alignment import (
+        compare_to_calibration,
+        find_shape,
+        overlay,
+    )
+
+    image = cv2.imread(str(source), cv2.IMREAD_COLOR)
+    if image is None:
+        raise FileNotFoundError(f"could not read {source}")
+
+    images = compare_to_calibration(image, calibration_image, config, ksize=ksize)
+    shape = find_shape(images, config)
+    # Baseplate first, so the shape outline and centroid dot stay visible on top of it.
+    final = overlay(replace(images, input=draw_baseplate(images.input, config)), shape)
+
+    output = output_dir(source) / "final.png"
+    cv2.imwrite(str(output), final)
+    if shape is None:
+        found = "no shape found"
+    else:
+        found = f"{shape.kind} at ({shape.center[0]:.1f}, {shape.center[1]:.1f}), support {shape.support:.2f}"
+    print(f"{source.name}: {found} -> {output}")
+    return final
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser.add_argument(
+        "images",
+        nargs="*",
+        help="input images inside test_images/ to localize and save final.png for",
+    )
     parser.add_argument(
         "--config",
         type=Path,
@@ -93,19 +161,19 @@ def main() -> int:
 
     config = load_vision_config(args.config)
 
+    source = TEST_IMAGES_DIR / args.image
+    image = cv2.imread(str(source), cv2.IMREAD_COLOR)
+    if image is None:
+        print(f"error: could not read {source}", file=sys.stderr)
+        return 1
+
     if config.calibration_config.is_calibrated and args.recalibrate is False:
         mm_per_px = config.calibration_config.mm_per_px
         print(
             f"{args.config} is already calibrated ({mm_per_px.x:.3f} x {mm_per_px.y:.3f} mm/px); "
             "skipping calibration (use --recalibrate to run it again)"
         )
-        return 0
-
-    source = TEST_IMAGES_DIR / args.image
-    image = cv2.imread(str(source), cv2.IMREAD_COLOR)
-    if image is None:
-        print(f"error: could not read {source}", file=sys.stderr)
-        return 1
+        return _localize_all(args, image, config)
 
     result = calibrate(image, config, ksize=args.ksize)
 
@@ -128,7 +196,24 @@ def main() -> int:
     if args.no_show is False:
         show(f"{source.name} - calibration (press any key)", result.annotated)
 
-    return 0 if result.succeeded else 1
+    if result.succeeded is False:
+        return 1
+    return _localize_all(args, image, config)
+
+
+def _localize_all(args: argparse.Namespace, calibration_image: np.ndarray, config: UvcCamConfig) -> int:
+    """Run :func:`localize` on every input image; return 1 if any could not be processed."""
+    status = 0
+    for name in args.images:
+        try:
+            final = localize(TEST_IMAGES_DIR / name, calibration_image, config, ksize=args.ksize)
+        except (FileNotFoundError, ValueError) as exc:
+            print(f"error: {name}: {exc}", file=sys.stderr)
+            status = 1
+            continue
+        if args.no_show is False:
+            show(f"{name} - final (press any key)", final)
+    return status
 
 
 if __name__ == "__main__":
