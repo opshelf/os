@@ -1137,3 +1137,57 @@ async def test_move_speed_is_development_only_and_within_the_configured_rpm(
 	else:
 		z_axis.move_to_position.assert_not_awaited()
 
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(("motor_name", "expected_status"), [("x_axis", 200), ("stage", 400)])
+async def test_provisional_home_trial_is_x_only(client: AsyncClient, motor_name: str, expected_status: int) -> None:
+	# The startup X recovery home skips the switch check; Stage 3 must reproduce it on demand.
+	from openshelf_os.operating_mode import OperatingMode
+
+	motor = _trial_motor(Ip=36)
+	mock_worker = _mock_worker({motor_name: motor})
+
+	with patch("openshelf_os_server.routers.robot.get_settings", return_value=_mock_settings()), \
+		patch("openshelf_os_server.routers.robot.get_robot_worker", return_value=mock_worker), \
+		patch("openshelf_os_server.routers.robot.get_operating_mode", return_value=OperatingMode("development")):
+		response = await client.post(f"/api/robot/debug/motors/{motor_name}/home?provisional=true&home_Ip=15")
+
+	assert response.status_code == expected_status
+	if expected_status == 200:
+		motor.home.assert_awaited_once_with(provisional=True)
+	else:
+		motor.home.assert_not_awaited()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(("mode", "expected_status"), [("development", 200), ("production", 403)])
+async def test_door_production_home_runs_under_a_development_trial(
+	client: AsyncClient, mode: str, expected_status: int
+) -> None:
+	from openshelf_os.operating_mode import OperatingMode
+
+	door = _trial_motor()
+	seen = {}
+	mock_worker = _mock_worker({"door": door})
+	io = MagicMock()
+
+	async def did_home_door():
+		seen["peak"] = door._home_trial.peak_current
+		door._home_trial.result = "ready"
+
+	io.home_door = AsyncMock(side_effect=did_home_door)
+	io._md = door
+	mock_worker._robot._io = io
+
+	with patch("openshelf_os_server.routers.robot.get_settings", return_value=_mock_settings()), \
+		patch("openshelf_os_server.routers.robot.get_robot_worker", return_value=mock_worker), \
+		patch("openshelf_os_server.routers.robot.get_operating_mode", return_value=OperatingMode(mode)):
+		response = await client.post("/api/robot/debug/door?action=home&home_Ip=8")
+
+	assert response.status_code == expected_status
+	if expected_status == 200:
+		assert seen == {"peak": 8}
+		assert response.json()["home"]["result"] == "ready"
+		assert door._home_trial is None
+	else:
+		io.home_door.assert_not_awaited()

@@ -169,6 +169,9 @@ class MotorRegistersResponse(BaseModel):
 class DoorOperationResponse(BaseModel):
     success: bool
     action: Literal["open", "close", "home"]
+    home: dict[str, Any] | None = Field(
+        default=None, description="Development homing trial: overrides, result and per-seek telemetry"
+    )
 
 
 class PowerRailStatus(BaseModel):
@@ -1956,6 +1959,7 @@ async def home_motor(
     home_rpm: int | None = None,
     home_fast_rpm: int | None = None,
     record: bool = False,
+    provisional: bool = False,
     worker: RobotWorker = Depends(get_robot_worker_or_error),
 ) -> dict:
     """Home one motor.
@@ -1967,13 +1971,20 @@ async def home_motor(
     Development mode only (`403` otherwise): `skip_pre_home_approach=true` on Y, rotate,
     stage, z_axis, door and x_axis, and on those five a homing trial: `home_Ip` (0.1 A, from
     the motor's datasheet minimum up to its `Ip`), `home_rpm` and `home_fast_rpm` for this
-    call only, and `record=true` to trial at the configured values. A trial returns its
+    call only, and `record=true` to trial at the configured values; `provisional=true` on
+    x_axis runs the startup recovery home (approach and switch check skipped). A trial returns its
     result and per-seek telemetry under `home`; a failed trial returns them in the error
     params. Nothing is saved; Pr5.00 returns to `Ip` on every exit.
     """
     is_trial = (
-        record is True or home_Ip is not None or home_rpm is not None or home_fast_rpm is not None
+        record is True
+        or home_Ip is not None
+        or home_rpm is not None
+        or home_fast_rpm is not None
+        or provisional is True
     )
+    if provisional is True and motor_name != "x_axis":
+        raise api_error(status.HTTP_400_BAD_REQUEST, "home_override_invalid")
     if skip_pre_home_approach is True or is_trial:
         if get_operating_mode() != OperatingMode.development:
             raise api_error(status.HTTP_403_FORBIDDEN, "development_mode_only", "")
@@ -2020,6 +2031,8 @@ async def home_motor(
             elif motor_name == "fridge_door":
                 # Homes against the end stop, then parks the door at its closed center.
                 await worker._robot._fridge.home_door()
+            elif provisional is True:
+                await motor.home(provisional=True)
             elif skip_pre_home_approach is True:
                 await motor.home(skip_pre_home_approach=True)
             else:
@@ -2523,21 +2536,38 @@ async def run_y_descent_trial(
 )
 async def control_door(
     action: Literal["open", "close", "home"],
+    home_Ip: int | None = None,
+    home_rpm: int | None = None,
+    record: bool = False,
     worker: RobotWorker = Depends(get_robot_worker_or_error),
 ) -> dict:
     """Operate the IO box door.
 
     Directly opens, closes, or homes the IO door using the `action` query parameter. Runs
     under the manual-motion guard, so it cannot interrupt a running command. Hardware
-    failures return `503`.
+    failures return `503`. Development mode only (`403` otherwise): `action=home` takes the
+    same homing trial as the debug motor home (`home_Ip`, `home_rpm`, `record=true`) on the
+    production door home path.
     """
+    trial_scope: Any = contextlib.nullcontext(None)
+    door_motor = None
+    if record is True or home_Ip is not None or home_rpm is not None:
+        if get_operating_mode() != OperatingMode.development:
+            raise api_error(status.HTTP_403_FORBIDDEN, "development_mode_only", "")
+        door_motor = getattr(worker._robot._io, "_md", None)
+        if action != "home" or door_motor is None:
+            raise api_error(status.HTTP_400_BAD_REQUEST, "home_override_invalid")
+        _validate_home_trial("door", door_motor._params, home_Ip, home_rpm, None)
+        trial_scope = door_motor.home_trial(peak_current=home_Ip, rpm=home_rpm)
+
+    trial = None
     try:
         async with manual_motion_guard(
             f"door:{action}",
             worker=worker,
             allow_tray_on_tool=True,
             allow_stopped_recovery=action == "home",
-        ):
+        ), trial_scope as trial:
             if action == "open":
                 await worker._robot._io.open_door()
             elif action == "close":
@@ -2545,11 +2575,19 @@ async def control_door(
             elif action == "home":
                 await worker._robot._io.home_door()
 
+            if trial is not None:
+                return {"success": True, "action": action, "home": trial.report()}
             return {"success": True, "action": action}
     except HTTPException:
         raise
     except Exception as exc:
         logger.error("Door %s failed: %s", action, exc, exc_info=exc)
+        if trial is not None:
+            status_code, code = classify_hardware_error(exc) or (
+                status.HTTP_503_SERVICE_UNAVAILABLE,
+                "door_control_failed",
+            )
+            raise api_error(status_code, code, "", _home_trial_error_params(door_motor, trial)) from exc
         raise hardware_api_error(
             exc,
             status.HTTP_503_SERVICE_UNAVAILABLE,
