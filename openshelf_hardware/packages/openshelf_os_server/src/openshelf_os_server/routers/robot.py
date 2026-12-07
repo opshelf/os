@@ -1927,6 +1927,7 @@ def _home_trial_error_params(motor: Any, trial: Any) -> dict[str, Any]:
         "end_pos_mm": seek.get("end_pos_mm"),
         "trip_s": seek.get("trip_s"),
         "trip_pos_mm": seek.get("trip_pos_mm"),
+        "trip_status_word": seek.get("trip_status_word"),
         "switch_first_engaged_s": seek.get("switch_first_engaged_s"),
         "switch_first_engaged_mm": seek.get("switch_first_engaged_mm"),
         "switch_at_trip": seek.get("switch_at_trip"),

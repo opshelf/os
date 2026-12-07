@@ -1720,7 +1720,7 @@ def _seek_loop_motor(mock_controller, positions, alarms, switch):
     motor.get_position = AsyncMock(side_effect=did_get_position)
     motor.get_param = AsyncMock(side_effect=did_get_param)
     motor._read_motion_snapshot = AsyncMock(
-        return_value=MotionSnapshot(status_word=0, is_complete=False, has_fault_bit=False)
+        return_value=MotionSnapshot(status_word=0x41, is_complete=False, has_fault_bit=False)
     )
     motor.clear_alarm = AsyncMock()
     motor._prepare_home_motion = AsyncMock()
@@ -1784,8 +1784,31 @@ async def test_trial_home_tells_a_mid_travel_stall_from_a_failed_switch_check(
         assert seek["switch_first_engaged_mm"] == 2.0
     else:
         assert seek["switch_first_engaged_s"] is None
+    assert seek["trip_status_word"] == 0x41
     assert motor.is_homed() is False
     assert motor._set_and_verify_peak_current.await_args_list == [call(8), call(22)]
+
+
+@pytest.mark.asyncio
+async def test_trial_home_dates_a_switch_first_seen_on_the_trip_poll_to_the_trip(mock_controller):
+    # A fast seek can reach the switch and trip alarm 32 between two polls; the trip poll returns
+    # before the overrun guard reads the switch, which left switch_to_stop blank.
+    switch = {"engaged": False, "after_zero": True}
+    motor = _seek_loop_motor(mock_controller, [20.0, 10.0, 0.1], alarms=[0, 0, 32], switch=switch)
+    real_stop = motor.stop
+
+    async def did_stop():
+        switch["engaged"] = True
+        return await real_stop()
+
+    motor.stop = AsyncMock(side_effect=did_stop)
+
+    async with motor.home_trial(skip_pre_home_approach=True) as trial:
+        await motor.home()
+
+    seek = trial.seeks[-1]
+    assert seek["switch_first_engaged_s"] == seek["trip_s"]
+    assert seek["switch_first_engaged_mm"] == 0.1
 
 
 @pytest.mark.asyncio

@@ -161,6 +161,7 @@ class MotionWaitState:
     trip_s: Optional[float] = None
     trip_pos_mm: Optional[float] = None
     trip_alarm_code: Optional[int] = None
+    trip_status_word: Optional[int] = None
 
     def reset(self, now: float) -> None:
         self.start_time = now
@@ -2241,12 +2242,18 @@ class Motor():
         state.trip_s = time.monotonic() - state.start_time
         state.trip_pos_mm = self._cur_pos
         state.trip_alarm_code = alarm_state.alarm_code
+        state.trip_status_word = snapshot.status_word
         await self._stop_and_clear_motion()
         status = self._status if self._status in TERMINAL_MOTOR_STATUSES else MotorStatus.STOPPED
         try:
             state.switch_at_trip = self.read_home_limit()
         except Exception:
             state.switch_at_trip = None
+        if state.switch_at_trip is True and state.switch_first_engaged_s is None:
+            # The trip poll returns before the overrun guard samples the switch, so a switch
+            # that engaged since the previous poll is first seen here: date it to the trip.
+            state.switch_first_engaged_s = state.trip_s
+            state.switch_first_engaged_mm = state.trip_pos_mm
         trace = self._home_trial_trace_tail()
 
         self._logger.warning(
@@ -3029,6 +3036,7 @@ class Motor():
                 trip_s=state.trip_s,
                 trip_pos_mm=state.trip_pos_mm,
                 trip_alarm_code=state.trip_alarm_code,
+                trip_status_word=state.trip_status_word,
             )
         if stop == MotorStatus.FAULT and self._home_guard_trip is None and self._last_fault_context is not None:
             context = self._last_fault_context
