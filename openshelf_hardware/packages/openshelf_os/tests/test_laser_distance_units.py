@@ -142,28 +142,33 @@ def test_lb4a4_datum_rederives_the_same_intercept(lb4a4) -> None:
 
 
 @pytest.mark.parametrize(
-	("scale", "expected"),
+	("scale", "intercept_mm", "expected"),
 	[
-		pytest.param(0.01, None, id="already_true_mm_is_not_converted_twice"),
-		pytest.param("absent", 0.1, id="absent_key_was_the_legacy_default"),
-		pytest.param(0.005, ValueError, id="unknown_scale_is_refused"),
+		# A scale hand-set to 0.01 over a legacy fit would put every cell ~88mm deep at gain 1.
+		pytest.param(0.01, None, 0.1, id="hand_set_scale_over_a_legacy_fit"),
+		pytest.param(0.01, -86.0, 1.0, id="true_mm_fit_is_not_converted_twice"),
+		pytest.param(0.01, -40.0, ValueError, id="fit_matching_neither_is_refused"),
+		pytest.param("absent", None, 0.1, id="absent_key_was_the_legacy_default"),
+		pytest.param(0.005, None, ValueError, id="unknown_scale_is_refused"),
 	],
 )
-def test_v12_converts_only_models_fitted_on_legacy_readings(lb4a4, scale, expected) -> None:
+def test_v12_gives_each_model_the_gain_it_was_fitted_at(lb4a4, scale, intercept_mm, expected) -> None:
 	legacy = copy.deepcopy(lb4a4[0])
 	laser = legacy["robot"]["tool"]["laser"]
 	if scale == "absent":
 		del laser["distance_scale_mm"]
 	else:
 		laser["distance_scale_mm"] = scale
+	if intercept_mm is not None:
+		legacy["robot"]["grid"]["scan"]["front_wall_depth_to_gripper_z_model"]["intercept_mm"] = intercept_mm
 
 	if expected is ValueError:
-		with pytest.raises(ValueError, match="distance_scale_mm"):
+		with pytest.raises(ValueError, match="distance_scale_mm|fits neither"):
 			runner.migrate_config(legacy)
 		return
 
 	config = RootConfig.model_validate(runner.migrate_config(legacy)[0])
 	assert config.robot.tool.laser.distance_scale_mm == 0.01
 	model = config.robot.grid.scan.front_wall_depth_to_gripper_z_model
-	assert model.wall_depth_gain == (1.0 if expected is None else expected)
+	assert model.wall_depth_gain == expected
 	assert model.intercept_mm == legacy["robot"]["grid"]["scan"]["front_wall_depth_to_gripper_z_model"]["intercept_mm"]

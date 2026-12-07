@@ -11,6 +11,9 @@ depths 2-10mm apart, so shifting the intercept to hold z at one depth would stil
 other cells by millimetres. Instead the model keeps the gain it was fitted with: 0.1mm of z
 per true mm of wall, which reproduces today's z for every cell at every depth. An operator
 moves a machine to the 1:1 model explicitly (see `LaserScanZOffsetModelConfig`).
+
+A config already at 0.01 (set by hand) is not trusted to hold true-mm models: each model gets
+the gain its intercept fits, and one that fits neither is refused.
 """
 
 from __future__ import annotations
@@ -24,10 +27,47 @@ DISTANCE_SCALE_MM = 0.01
 # z mm per true wall mm that a model fitted on legacy readings applied: 0.001 / 0.01.
 LEGACY_WALL_DEPTH_GAIN = 0.1
 Z_MODEL_KEYS = ("front_wall_depth_to_gripper_z_model", "back_wall_depth_to_gripper_z_model")
+# A config already at 0.01 may hold a model fitted on legacy readings (hand-edited scale). Legacy
+# intercepts sit near 3mm and true-mm ones near -86mm (shelf face ~99mm at the scan pose), so the
+# runtime plausibility window (+/-25mm about a legacy intercept) tells them apart. Frozen here.
+NOMINAL_WALL_DEPTH_MM = 99.0
+PLAUSIBLE_INTERCEPT_WINDOW_MM = 25.0
 
 
 def _child(node: Any, key: str) -> Any:
     return node.get(key) if isinstance(node, dict) else None
+
+
+def _fitted_gain(intercept_mm: float) -> float | None:
+    for gain in (LEGACY_WALL_DEPTH_GAIN, 1.0):
+        offset_mm = intercept_mm + (gain - LEGACY_WALL_DEPTH_GAIN) * NOMINAL_WALL_DEPTH_MM
+        if abs(offset_mm) <= PLAUSIBLE_INTERCEPT_WINDOW_MM:
+            return gain
+    return None
+
+
+def _classify_models(scan: Any) -> list[str]:
+    """Give each model under a 0.01 scale the gain its intercept was fitted at, or refuse."""
+    changes: list[str] = []
+    if not isinstance(scan, dict):
+        return changes
+    for key in Z_MODEL_KEYS:
+        model = scan.get(key)
+        if model is None or (isinstance(model, dict) and "wall_depth_gain" in model):
+            continue
+        intercept = model.get("intercept_mm") if isinstance(model, dict) else None
+        if isinstance(intercept, bool) or not isinstance(intercept, (int, float)):
+            raise ValueError(f"robot.grid.scan.{key}.intercept_mm must be a number; reconcile before migrating")
+        gain = _fitted_gain(float(intercept))
+        if gain is None:
+            raise ValueError(
+                f"robot.grid.scan.{key} fits neither legacy nor true-millimetre laser readings; "
+                "re-derive it or remove it before migrating"
+            )
+        if gain == LEGACY_WALL_DEPTH_GAIN:
+            model["wall_depth_gain"] = LEGACY_WALL_DEPTH_GAIN
+            changes.append(f"robot.grid.scan.{key}.wall_depth_gain set to 0.1 (fitted on legacy readings)")
+    return changes
 
 
 def migrate(config: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
@@ -41,8 +81,7 @@ def migrate(config: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
     if scale is not None and (isinstance(scale, bool) or not isinstance(scale, (int, float))):
         raise ValueError("robot.tool.laser.distance_scale_mm must be a number; reconcile before migrating")
     if scale is not None and math.isclose(float(scale), DISTANCE_SCALE_MM, rel_tol=1e-9):
-        # Already true millimetres, so any model was fitted on true readings.
-        return migrated, []
+        return migrated, _classify_models(_child(_child(robot, "grid"), "scan"))
     if scale is not None and not math.isclose(float(scale), LEGACY_DISTANCE_SCALE_MM, rel_tol=1e-9):
         raise ValueError(
             "robot.tool.laser.distance_scale_mm is neither the legacy nor the true-millimetre "

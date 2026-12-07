@@ -951,6 +951,22 @@ def z_delta_bound_offset_mm(*, intercept_mm: float, wall_depth_gain: float) -> f
 	return float(intercept_mm) + (float(wall_depth_gain) - Z_DELTA_LEGACY_WALL_DEPTH_GAIN) * Z_DELTA_NOMINAL_WALL_DEPTH_MM
 
 
+def require_plausible_z_model(*, model: Any, side: StorageModuleSide) -> None:
+	"""Refuse a configured model whose intercept does not fit its gain: a legacy intercept at gain 1
+	puts every cell ~89mm deep, a true-mm intercept at gain 0.1 ~89mm short."""
+	offset_mm = z_delta_bound_offset_mm(intercept_mm=float(model.intercept_mm), wall_depth_gain=float(model.wall_depth_gain))
+
+	if abs(offset_mm) <= Z_DELTA_MAX_ABS_MM:
+		return
+
+	prefix = "front" if side == StorageModuleSide.FRONT else "back"
+	raise ValueError(
+		f"robot.grid.scan.{prefix}_wall_depth_to_gripper_z_model has an intercept that does not fit its "
+		"wall_depth_gain, so every cell's z would be far off. Restore the gain it was fitted with, or "
+		"re-derive the model from the hand-calibrated reference cell"
+	)
+
+
 
 def disable_unreachable_cells(
 	*,

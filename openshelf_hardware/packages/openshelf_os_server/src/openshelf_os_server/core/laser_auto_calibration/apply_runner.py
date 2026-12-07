@@ -646,6 +646,7 @@ class ApplyRunnerMixin:
             z_place_mm=z_place_mm,
             tolerance_mm=float(Z_OFFSET_MODEL_PARAM_TOLERANCE_MM),
         )
+        laser_module.require_plausible_z_model(model=configured_model, side=side)
         laser_module.print_status(
             f"z_offset_model=config side={side_name} intercept_mm={configured_intercept_mm:.3f} "
             f"slope_per_mm={slope_per_mm:.6f} wall_depth_gain={wall_depth_gain:.3f} "

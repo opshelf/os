@@ -544,10 +544,11 @@ async def test_grip_edge_refuses_a_datum_edge_far_from_its_hand_set_z(datum_grip
 	assert scan_config.front_wall_depth_to_gripper_z_model is None
 
 
-def _configured_model(*, stage_mm: float = 47.0, z_place_mm: float = 160.5) -> SimpleNamespace:
+def _configured_model(*, stage_mm: float = 47.0, z_place_mm: float = 160.5, gain: float = 0.1) -> SimpleNamespace:
 	return SimpleNamespace(
 		intercept_mm=1.052,
 		x_slope_mm_per_mm=-4.5e-05,
+		wall_depth_gain=gain,
 		reference_stage_mm=stage_mm,
 		reference_z_place_mm=z_place_mm,
 	)
@@ -564,6 +565,8 @@ def _stamp_datum(grid: StorageGrid, stage_mm: float | None) -> StorageGrid:
 		pytest.param(None, None, False, "no z source", id="no_source"),
 		pytest.param(_configured_model(z_place_mm=158.0), None, False, "Z_EXTENSION_PLACE", id="place_moved"),
 		pytest.param(_configured_model(stage_mm=48.0), None, False, None, id="stage_drift_is_carried"),
+		# A legacy intercept at gain 1 (gain raised by hand without re-deriving) puts every cell ~89mm deep.
+		pytest.param(_configured_model(gain=1.0), None, False, "does not fit its wall_depth_gain", id="legacy_intercept_at_gain_1"),
 		pytest.param(None, 46.0, False, None, id="stamped_datum"),
 		pytest.param(None, None, True, None, id="probe"),
 		# The apply refuses a stamp this far from the configured 47mm stage, so the start does too,

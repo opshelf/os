@@ -300,6 +300,14 @@ class ScopeRunnerMixin:
                 )
                 continue
 
+            try:
+                laser_module.require_plausible_z_model(model=model, side=side)
+            except ValueError as exc:
+                # A stamped datum or the probe re-derives the intercept, so either is a way out.
+                missing_source = True
+                problems.append(str(exc).rstrip("."))
+                continue
+
             if z_place_value is not None:
                 try:
                     laser_module.require_z_offset_model_matches_z_place(
