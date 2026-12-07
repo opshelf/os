@@ -598,6 +598,13 @@ class IOBox:
         self, position_mm: float, door_limit: float, now: float
     ) -> Optional[float]:
         """Count an out-of-range reading; return a valid recovered position, else None."""
+        is_homing = getattr(self._md, "is_homing", None)
+        if callable(is_homing) and not asyncio.iscoroutinefunction(is_homing) and is_homing() is True:
+            # During a homing seek the drive's raw counter climbs past door_limit until it
+            # zeroes on the stop; ignore those transient readings instead of triggering recovery.
+            self._door_last_read_at = now
+            return None
+
         self._door_last_read_at = now
         self._door_bad_reading_count += 1
 

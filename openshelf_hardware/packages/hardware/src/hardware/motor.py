@@ -324,6 +324,7 @@ class Motor():
         self._on_move_complete: Optional[Callable[[float], None]] = None
         self._on_init_progress: Optional[Callable[[str, str, Optional[str]], None]] = None
         self._is_homed = False
+        self._is_homing = False
         self._is_home_provisional = False
         self._hard_stopped = False
         self._should_skip_pre_home_once = False
@@ -504,6 +505,9 @@ class Motor():
 
     def is_homed(self) -> bool:
         return self._is_homed
+
+    def is_homing(self) -> bool:
+        return self._is_homing
 
     def invalidate_position(self) -> None:
         """Drop the axis coordinates; it must home before it moves on them again."""
@@ -2719,6 +2723,11 @@ class Motor():
         if self._should_skip_pre_home_after_interrupted_homing() is True:
             return False
 
+        # An unhomed or provisionally homed drive cannot vouch for its coordinates, so a
+        # positional approach at ret_rpm and full Ip could drive into the hard stop.
+        if self._is_homed is False or self._is_home_provisional is True:
+            return False
+
         target_mm = self._get_home_approach_target_mm()
         current_position_mm = await self.get_position()
         should_move_near_home = self.should_move_near_home_before_homing()
@@ -2834,11 +2843,12 @@ class Motor():
         except Exception as e:
             raise MotorConfigError(f"Failed during pre-home approach: {str(e)}") from e
 
-    def _should_seek_home_fast_first(self, approach_moved: bool) -> bool:
+    def _should_seek_home_fast_first(self, approach_moved: bool, *, provisional: bool = False) -> bool:
         # No approach and the switch open: the axis may be anywhere (after a drive power cycle
         # the counter reads 0 wherever it stands), so the slow seek could cover the whole travel.
+        # Provisional homes may stop short on an obstruction and always seek at home_rpm.
         fast_rpm = getattr(self._params, "home_fast_rpm", None)
-        if fast_rpm is None or approach_moved is True:
+        if fast_rpm is None or approach_moved is True or provisional is True:
             return False
         try:
             return self.read_home_limit() is False
@@ -2998,6 +3008,7 @@ class Motor():
         zero_rewritten = False
 
         try:
+            self._is_homing = True
             self._emit_init("homing")
             await self._retry_failed_trial_restore()
             await self.clear_alarm()
@@ -3038,7 +3049,7 @@ class Motor():
                 )
                 await self._set_and_verify_peak_current(int(seek_peak_current))
 
-            if self._should_seek_home_fast_first(approach_moved) is True:
+            if self._should_seek_home_fast_first(approach_moved, provisional=provisional) is True:
                 # Find the switch at home_fast_rpm, back off to the approach target, then take
                 # the final stop at home_rpm like a routine home.
                 fast_rpm = int(self._params.home_fast_rpm)
@@ -3090,6 +3101,7 @@ class Motor():
                 raise MotorError(f"Unexpected error during homing: {str(e)}") from e
             raise
         finally:
+            self._is_homing = False
             await self._restore_after_home(
                 restore_following_error, restore_peak_current, home_failed, zero_rewritten
             )

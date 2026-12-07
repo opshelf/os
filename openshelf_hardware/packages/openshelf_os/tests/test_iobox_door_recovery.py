@@ -19,6 +19,7 @@ def make_iobox() -> IOBox:
     motor.get_position.return_value = 0.0
     motor.is_bus_busy = Mock(return_value=False)
     motor.is_homed = Mock(return_value=True)
+    motor.is_homing = Mock(return_value=False)
     motor.invalidate_position = Mock(side_effect=lambda: motor.is_homed.configure_mock(return_value=False))
 
     iobox = IOBox.__new__(IOBox)
@@ -277,3 +278,20 @@ async def test_unhomed_door_reads_open_until_homed() -> None:
 
     iobox._md.is_homed.return_value = True
     assert await iobox.refresh_door_state(force=True) is False
+
+
+@pytest.mark.asyncio
+async def test_out_of_range_readings_are_ignored_while_door_is_homing() -> None:
+    # A slow full-travel door home outside IOBox._door_motion_lock (e.g. debug/startup home)
+    # drives the raw counter past door.lim before zeroing; the poller must not count those
+    # transient readings or launch a concurrent recovery home.
+    iobox = make_iobox()
+    iobox._door_open = True
+    iobox._md.is_homing = Mock(return_value=True)
+    iobox._md.get_position.return_value = 104.0
+
+    for _ in range(6):
+        assert await iobox.refresh_door_state(force=True) is True
+
+    assert iobox._door_bad_reading_count == 0
+    iobox._md.home.assert_not_awaited()

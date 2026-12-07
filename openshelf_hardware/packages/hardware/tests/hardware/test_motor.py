@@ -1650,3 +1650,67 @@ async def test_homing_parked_on_a_blocked_interlock_stops_and_unhomes_when_cance
     assert motor._pending_motion is None
     pending_motion.assert_not_awaited()
     assert motor.stop.await_count >= 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("is_homed", "is_provisional", "expect_move"),
+    [
+        pytest.param(False, False, False, id="unhomed"),
+        pytest.param(True, True, False, id="provisional"),
+        pytest.param(True, False, True, id="verified-homed"),
+    ],
+)
+async def test_pre_home_approach_runs_only_when_verified_homed(
+    mock_controller, is_homed: bool, is_provisional: bool, expect_move: bool
+):
+    motor = Motor(
+        mock_controller,
+        make_motor_params(motor_name="x_axis", ret_rpm=180, lim=950.0, lower_lim=0.0),
+    )
+    motor._is_homed = is_homed
+    motor._is_home_provisional = is_provisional
+    motor.get_position = AsyncMock(return_value=450.0)
+    motor._move_to_position = AsyncMock()
+
+    moved = await motor._move_near_home(rpm=180)
+
+    assert moved is expect_move
+    if expect_move:
+        motor._move_to_position.assert_awaited_once_with(5.0, rpm=180, homing=False)
+    else:
+        motor._move_to_position.assert_not_awaited()
+        motor.get_position.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_provisional_home_skips_fast_seek(mock_controller):
+    motor, events = _two_speed_home_motor(mock_controller, approach_moved=False, switch_engaged=False)
+
+    await motor.home(provisional=True)
+
+    assert [e for e in events if e[0] in ("prepare", "move")] == [("prepare", 12)]
+
+
+@pytest.mark.asyncio
+async def test_is_homing_is_true_during_seek_and_clears_on_exit(mock_controller):
+    motor, _ = _stubbed_home_motor(mock_controller, Ip=22, home_Ip=6)
+    seen_during_seek: list[bool] = []
+
+    async def capture_wait(*args, **kwargs):
+        seen_during_seek.append(motor.is_homing())
+        return MotorStatus.STOPPED
+
+    motor.wait_for_move = capture_wait
+    assert motor.is_homing() is False
+
+    await motor.home()
+
+    assert seen_during_seek == [True]
+    assert motor.is_homing() is False
+
+    motor.wait_for_move = AsyncMock(return_value=MotorStatus.FAULT)
+    motor._raise_home_fault = Mock(side_effect=MotorError("alarm"))
+    with pytest.raises(MotorError):
+        await motor.home()
+    assert motor.is_homing() is False
