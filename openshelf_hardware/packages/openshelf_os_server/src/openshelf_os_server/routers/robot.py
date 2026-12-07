@@ -35,6 +35,7 @@ import logging
 from openshelf_os.robot.core import POWER_CYCLE_HOLD_S, V24_POWER_RAILS
 from openshelf_os.robot.y_descent_trial import run_descent_trial
 from hardware.exceptions import MotorConfigError
+from hardware import motor_helpers
 from hardware.motor import Motor, Y_MIN_TARGET_MM
 from openshelf_os.robot.worker import (
     SCALE_OCCUPIED_THRESHOLD_GRAMS,
@@ -154,6 +155,15 @@ class MotorOperationResponse(BaseModel):
     home: dict[str, Any] | None = Field(
         default=None, description="Development homing trial: overrides, result and per-seek telemetry"
     )
+
+
+class MotorRegistersResponse(BaseModel):
+    motor: str
+    registers: dict[str, int] = Field(description="Drive register values by parameter name; two-word values signed")
+    position_mm: float | None
+    home_limit_engaged: bool | None
+    is_homed: bool
+    configured: dict[str, Any] = Field(description="Configured homing parameters of this motor")
 
 
 class DoorOperationResponse(BaseModel):
@@ -2044,6 +2054,58 @@ async def home_motor(
             "motor_home_failed",
             "",
         ) from exc
+
+
+@router.get(
+    "/debug/motors/{motor_name}/registers",
+    dependencies=[Depends(get_current_user), Depends(check_robot_enabled)],
+    summary="Read one motor's drive registers",
+    responses=response_docs(model=MotorRegistersResponse, errors=(400, 401, 403, 404, 503)),
+)
+async def read_motor_registers(
+    motor_name: str,
+    names: list[str] | None = Query(default=None),
+    worker: RobotWorker = Depends(get_robot_worker_or_error),
+) -> MotorRegistersResponse:
+    """Read one motor's drive registers (development mode only).
+
+    Reads the homing-campaign snapshot (Pr0.00, Pr0.01, Pr0.05, Pr2.01-Pr2.04, Pr4.22, Pr4.27,
+    Pr5.00-Pr5.02, Pr5.10, Pr5.32, Pr5.33, Pr6.15, Pr6.16, motion status 0x1003, following
+    error 0x1010/0x1011, feedback velocity 0x1046/0x1047), or the subset named in `names`,
+    plus the axis position, home switch and configured homing values. Reads only: there is
+    no address input and nothing is written.
+    """
+    if get_operating_mode() != OperatingMode.development:
+        raise api_error(status.HTTP_403_FORBIDDEN, "development_mode_only", "")
+    known = {name for name, _address, _words in motor_helpers.HOMING_SNAPSHOT_REGISTERS}
+    if names is not None and not set(names) <= known:
+        raise api_error(status.HTTP_400_BAD_REQUEST, "request_invalid")
+    motor = worker._robot._get_motor_by_name(motor_name)
+    if not isinstance(motor, Motor):
+        raise api_error(status.HTTP_404_NOT_FOUND, "motor_not_configured", "")
+
+    try:
+        registers = await motor.read_snapshot_registers(names)
+        position_mm = await motor.get_position()
+        home_limit_engaged = motor.read_home_limit()
+    except Exception as exc:
+        logger.warning("Motor register read failed", exc_info=exc)
+        raise hardware_api_error(
+            exc, status.HTTP_503_SERVICE_UNAVAILABLE, "motor_registers_read_failed", ""
+        ) from exc
+
+    params = motor._params
+    return MotorRegistersResponse(
+        motor=motor_name,
+        registers=registers,
+        position_mm=position_mm,
+        home_limit_engaged=home_limit_engaged,
+        is_homed=motor.is_homed(),
+        configured={
+            key: getattr(params, key, None)
+            for key in ("Ip", "home_Ip", "home_rpm", "home_fast_rpm", "ret_rpm", "rpm", "lim", "lower_lim", "mpr")
+        },
+    )
 
 
 @router.get(

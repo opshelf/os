@@ -237,6 +237,7 @@
 	"motor_home_failed": "The robot could not be reset. Check the robot status before resetting it again.",
 	"motor_move_failed": "The robot could not move. Check the robot status before moving it again.",
 	"motor_not_configured": "That motor is not configured on this machine.",
+	"motor_registers_read_failed": "The drive registers could not be read. Check the motor bus.",
 	"motor_settings_restore_failed": "The motor settings were not restored after homing. Check the drive.",
 	"motor_stalled": "A motor stalled before reaching its target. Check for an obstruction, then reset the robot.",
 	"motor_timeout": "A motor did not reach its target in time. Check for an obstruction, then reset the robot.",

@@ -308,6 +308,7 @@ export const ZH_ERRORS: Record<string, string> = {
 	'motor_bus_connect_failed': '电机总线未连接。检查线缆和电源。',
 	'motor_bus_offline': '电机总线未连接。',
 	'motor_config_failed': '电机无法配置。检查驱动器和线缆。',
+	'motor_registers_read_failed': '无法读取驱动器寄存器。检查电机总线。',
 	'motor_settings_restore_failed': '回零后未恢复电机设置。检查驱动器。',
 	'name_required': '输入物品名称。',
 	'negative_value_invalid': '{field}不能为负。',

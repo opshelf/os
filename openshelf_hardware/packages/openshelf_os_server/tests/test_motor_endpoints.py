@@ -1058,3 +1058,30 @@ async def test_failed_home_trial_reports_its_classification_and_seek(client: Asy
 	assert detail["params"]["switch_engaged"] is False
 	assert motor._home_trial is None
 
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(("mode", "expected_status"), [("development", 200), ("production", 403)])
+async def test_register_route_only_reads_the_drive(client: AsyncClient, mode: str, expected_status: int) -> None:
+	from types import SimpleNamespace
+	from hardware.motor import Motor
+	from openshelf_os.operating_mode import OperatingMode
+
+	controller = AsyncMock()
+	controller.read_holding_register_block = AsyncMock(return_value=(0xFFFF, 0xFFF6))
+	params = SimpleNamespace(motor_id=3, motor_name="stage", Ip=22, rpm=100, ret_rpm=64, lim=75.0, mpr=50.0)
+	motor = Motor(controller, params)
+	motor.get_position = AsyncMock(return_value=12.0)
+	mock_worker = _mock_worker({"stage": motor})
+
+	with patch("openshelf_os_server.routers.robot.get_settings", return_value=_mock_settings()), \
+		patch("openshelf_os_server.routers.robot.get_robot_worker", return_value=mock_worker), \
+		patch("openshelf_os_server.routers.robot.get_operating_mode", return_value=OperatingMode(mode)):
+		response = await client.get("/api/robot/debug/motors/stage/registers")
+
+	assert response.status_code == expected_status
+	controller.write_single_register.assert_not_awaited()
+	if expected_status == 200:
+		registers = response.json()["registers"]
+		assert registers["Pr5.00"] == 0xFFFF
+		assert registers["feedback_velocity"] == -10
+		assert set(registers) >= {"Pr0.05", "Pr4.22", "Pr4.27", "Pr6.15", "motion_status", "following_error"}

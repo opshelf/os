@@ -417,6 +417,7 @@ CODE_MESSAGES: dict[str, str] = {
 	"motor_bus_connect_failed": "The motor bus did not connect. Check its cable and power.",
 	"motor_bus_offline": "The motor bus is not connected.",
 	"motor_config_failed": "The motor could not be configured. Check its drive and cable.",
+	"motor_registers_read_failed": "The drive registers could not be read. Check the motor bus.",
 	"motor_settings_restore_failed": "The motor settings were not restored after homing. Check the drive.",
 	"name_required": "Enter the item name.",
 	"negative_value_invalid": "The {field} cannot be negative.",
