@@ -4,10 +4,12 @@ from types import SimpleNamespace
 import pytest
 
 from openshelf_os.common import AxisCoordinate
+from openshelf_os.exceptions import GripVerificationError
 from openshelf_os.laser_calibration.grip_edge import (
 	find_grip_edge,
 	measure_hole_stop,
 	open_position_for_stop,
+	probe_grip_at,
 	run_grip_edge_sweep,
 )
 from openshelf_os.storage import StorageModuleSide
@@ -284,3 +286,40 @@ async def test_hole_stop_needs_two_splays_that_agree() -> None:
 	assert steady.stop_position == 14
 	assert open_position_for_stop(steady.stop_position) == 6
 	assert stray.stop_position is None
+
+
+class OpenFailsTool(FakeGripTool):
+	def __init__(self, release_error: Exception | None) -> None:
+		super().__init__(edge_mm=0.0)
+		self.release_error = release_error
+
+	async def _open(self):
+		self.events.append("open")
+		raise RuntimeError("bus error")
+
+	async def release(self, _phase: str) -> None:
+		self.events.append("release")
+		if self.release_error is not None:
+			raise self.release_error
+
+
+@pytest.mark.asyncio
+async def test_probe_retracts_after_a_failed_splay_once_the_release_is_confirmed() -> None:
+	tool = OpenFailsTool(release_error=None)
+	coordinate = AxisCoordinate(x=10.0, y=20.0, s=0, z_offset=0.0)
+
+	with pytest.raises(RuntimeError, match="bus error"):
+		await probe_grip_at(tool, coordinate, 5.0)
+
+	assert tool.events == ["extend", "open", "release", "retract"]
+
+
+@pytest.mark.asyncio
+async def test_probe_stays_put_after_a_failed_splay_when_the_release_fails() -> None:
+	tool = OpenFailsTool(release_error=GripVerificationError("still holding"))
+	coordinate = AxisCoordinate(x=10.0, y=20.0, s=0, z_offset=0.0)
+
+	with pytest.raises(RuntimeError, match="bus error"):
+		await probe_grip_at(tool, coordinate, 5.0)
+
+	assert tool.events == ["extend", "open", "release"]

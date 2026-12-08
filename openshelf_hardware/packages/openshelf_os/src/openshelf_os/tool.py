@@ -2047,7 +2047,7 @@ class Tool:
                 await self._straighten_rotate_before_x_home()
             if isolate is True:
                 if await self._home_step_isolated(
-                    motor, failed_config_motors, provisional=provisional
+                    motor, axis, failed_config_motors, provisional=provisional
                 ) is False:
                     failed_home_motors.append(motor)
             else:
@@ -2071,6 +2071,7 @@ class Tool:
             elif isolate is True:
                 await self._home_step_isolated(
                     self._my,
+                    "y_axis",
                     failed_config_motors,
                     pre_home_clearance_mm=y_pre_home_clearance_mm,
                 )
@@ -2091,6 +2092,7 @@ class Tool:
     async def _home_step_isolated(
         self,
         motor: Optional[Motor],
+        axis: str,
         failed_config_motors: List[Motor],
         pre_home_clearance_mm: Optional[float] = None,
         provisional: bool = False,
@@ -2109,13 +2111,14 @@ class Tool:
                     homing_peak_current=Y_STARTUP_HOME_PEAK_CURRENT,
                 )
             return True
-        except YAxisClearanceError as e:
-            if motor is self._my:
-                self._emit_init("y_axis", "failed", "home", code="z_stage_home_required")
-            self._logger.warning("init home step refused: %s", e, exc_info=e)
-            return False
         except Exception as e:
             self._logger.warning("init home step failed: %s", e, exc_info=e)
+            if isinstance(e, YAxisClearanceError) and motor is self._my:
+                self._emit_init(axis, "failed", "home", code="z_stage_home_required")
+            elif getattr(motor, "_init_failure_reported", False) is not True:
+                # The motion guard raised before home() reported anything; without a failed
+                # event startup would leave the axis owing no home and report ready.
+                self._emit_init(axis, "failed", "home", code="homing_failed")
             return False
 
     async def _home_rotate_isolated(

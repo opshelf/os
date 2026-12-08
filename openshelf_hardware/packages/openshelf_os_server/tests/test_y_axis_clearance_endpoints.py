@@ -209,6 +209,30 @@ async def test_iobox_y_jog_refuses_an_extended_tool_without_an_iobox_move(
 
 
 @pytest.mark.anyio
+async def test_iobox_y_jog_with_a_retracted_tool_does_not_need_a_readable_x(
+	client: AsyncClient, calibration_state
+) -> None:
+	# The session/X check only matters with the tool extended; a garbage X must not block a retracted jog.
+	tool = _tool_with_guarded_y(z_mm=1.0, stage_mm=3.0, y_mm=300.0)
+	tool._mx.get_position = AsyncMock(side_effect=RuntimeError("garbage x reading"))
+	worker = _calibration_worker(tool)
+	calibration._iobox_current = calibration.IOBoxPositionResponse(
+		pickup_low_x=100.0, pickup_low_y=300.0, pickup_high_x=100.0, pickup_high_y=400.0,
+		z_extension=50.0, stage_extension=120.0, multi_item_x=100.0, multi_item_y=300.0,
+		multi_item_z_extension=50.0, multi_item_stage_extension=120.0,
+	)
+	calibration._iobox_session_position = "low"
+
+	with patch("openshelf_os_server.routers.calibration.get_robot_worker", AsyncMock(return_value=worker)), \
+		patch("openshelf_os_server.routers.calibration._clear_motors_for_move", AsyncMock()):
+		response = await client.post("/api/calibration/iobox/jog", json={"position": "low", "axis": "y", "delta": 1.0})
+
+	assert response.status_code == 200
+	tool._mx.get_position.assert_not_awaited()
+	assert [c.args[0] for c in tool._my.move_to_position.await_args_list] == [301.0]
+
+
+@pytest.mark.anyio
 async def test_cell_move_waits_for_an_owed_home(client: AsyncClient) -> None:
 	tool = _tool_with_guarded_y(z_mm=1.0, stage_mm=3.0)
 	tool.move_facing = AsyncMock()

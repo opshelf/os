@@ -214,3 +214,76 @@ async def test_failed_configure_leaves_no_sibling_writing_registers():
 
     assert after_raise == ["x_path0", "x_velocity"]
     assert writes == after_raise
+
+
+def _real_y_motor(tool: Tool, emitted: list[tuple]):
+    from hardware.motor import Motor
+
+    y = Motor(AsyncMock(), SimpleNamespace(
+        motor_id=2, motor_name="y_axis", lim=1000.0, home_rpm=100, ret_rpm=200, rpm=300,
+        accel=100, Ip=60, dr=0, mpr=80.0, phys_at_zero=0.0, phys_at_max=1000.0,
+        status_reg=0x1003, status_fault_bit=0, status_complete_bit=5, ppr=10000,
+        max_following_error=4000,
+    ))
+    y._on_init_progress = lambda phase, detail, reason, code, params: emitted.append(
+        ("y_axis", phase, detail, code)
+    )
+    y.set_motion_guard(tool.assert_y_axis_clearance)
+    tool._my = y
+    return y
+
+
+def _retracted_tool_axes(tool: Tool) -> None:
+    tool._params = SimpleNamespace(parameters=SimpleNamespace(
+        Z_RETRACT_POSITION_MM=1.0, STAGE_RETRACT_POSITION_MM=3.0,
+        ROTATION_Z_MAX_EXTENSION_MM=5.0, ROTATION_STAGE_MAX_EXTENSION_MM=5.0,
+    ))
+    for motor in (tool._mg, tool._ms):
+        motor._is_homed = True
+        motor.get_position = AsyncMock(return_value=1.0)
+
+
+@pytest.mark.asyncio
+async def test_isolated_home_reports_y_failed_when_its_guard_cannot_read_the_stage():
+    """The guard raises before Motor.home reports anything; without a failed event startup reads Y as ready."""
+    from hardware.exceptions import MotorError as HardwareMotorError
+
+    tool = _make_tool()
+    emitted: list[tuple] = []
+    tool._emit_init = lambda *args, **kwargs: emitted.append((*args, kwargs.get("code")))
+    _retracted_tool_axes(tool)
+    tool._ms.get_position.side_effect = HardwareMotorError("Garbage position from motor 4 persists after retry")
+    y = _real_y_motor(tool, emitted)
+
+    await tool.home(isolate=True)
+
+    assert [event for event in emitted if event[0] == "y_axis"] == [("y_axis", "failed", "home", "homing_failed")]
+    assert y.is_homed() is False
+
+
+@pytest.mark.asyncio
+async def test_isolated_home_keeps_the_failure_code_motor_home_already_reported():
+    from hardware.exceptions import MotorSafetyStopError
+
+    tool = _make_tool()
+    emitted: list[tuple] = []
+    tool._emit_init = lambda *args, **kwargs: emitted.append((*args, kwargs.get("code")))
+    _retracted_tool_axes(tool)
+    y = _real_y_motor(tool, emitted)
+    y._retry_failed_trial_restore = AsyncMock()
+    y._restore_after_home = AsyncMock()
+    y.clear_alarm = AsyncMock(side_effect=MotorSafetyStopError("light curtain"))
+
+    await tool.home(isolate=True, axes=["y_axis"])
+
+    assert [event for event in emitted if event[0] == "y_axis"] == [
+        ("y_axis", "homing", "", None),
+        ("y_axis", "failed", "home", "homing_safety_stopped"),
+    ]
+
+    # The next home starts clean: a guard read failure then is reported, not taken as already reported.
+    tool._mg.get_position.side_effect = MotorError("bus read failed")
+    emitted.clear()
+    await tool.home(isolate=True, axes=["y_axis"])
+
+    assert emitted == [("y_axis", "failed", "home", "homing_failed")]

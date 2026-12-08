@@ -583,7 +583,9 @@ async def _raise_motor_error(
 	) from exc
 
 
-async def _calibration_y_jog_scope(tool, target_mm: float, *, iobox_context_ok: bool | None = None):
+async def _calibration_y_jog_scope(
+	tool, target_mm: float, *, check_iobox_context: Callable[[], Awaitable[bool]] | None = None
+):
 	"""The y-axis clearance scope for a calibration jog to `target_mm`.
 
 	Retracted: no scope, the guard passes. Extended (Z in a cell, the stage in the IO box): a
@@ -599,7 +601,7 @@ async def _calibration_y_jog_scope(tool, target_mm: float, *, iobox_context_ok: 
 		)
 	if not extended:
 		return contextlib.nullcontext()
-	if iobox_context_ok is False:
+	if check_iobox_context is not None and not await check_iobox_context():
 		raise HTTPException(
 			status_code=status.HTTP_409_CONFLICT,
 			detail=_build_error_detail("iobox_jog_session_required"),
@@ -2287,7 +2289,7 @@ async def jog_iobox_axis(request: IOBoxJogRequest) -> IOBoxPositionResponse:
 				with await _calibration_y_jog_scope(
 					tool,
 					new_value,
-					iobox_context_ok=await _is_at_iobox_session_position(tool, iobox_current, request.position),
+					check_iobox_context=lambda: _is_at_iobox_session_position(tool, iobox_current, request.position),
 				):
 					await tool._my.move_to_position(new_value)
 			elif request.axis == "z":

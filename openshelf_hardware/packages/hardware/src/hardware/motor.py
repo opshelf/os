@@ -130,6 +130,10 @@ Y_AXIS_RUNTIME_PROFILE = {
 logger = logging.getLogger(__name__)
 
 
+def _is_guard_refusal(exc: BaseException) -> bool:
+    return getattr(exc, "motion_guard_refusal", False) is True
+
+
 class MotorStatus(Enum):
     IDLE = 0
     MOVING = 1
@@ -323,6 +327,9 @@ class Motor():
         self._last_seen_raw_position: Optional[int] = None
         self._on_move_complete: Optional[Callable[[float], None]] = None
         self._on_init_progress: Optional[Callable[[str, str, Optional[str]], None]] = None
+        # Set once the motor reports its own init failure; home() clears it, so a caller can tell a
+        # guard refusal (raised before home() reports anything) from a failure already reported.
+        self._init_failure_reported = False
         self._is_homed = False
         self._is_homing = False
         self._is_home_provisional = False
@@ -385,6 +392,8 @@ class Motor():
         code: Optional[str] = None,
         params: Optional[dict[str, object]] = None,
     ) -> None:
+        if phase == "failed":
+            self._init_failure_reported = True
         reporter = getattr(self, "_on_init_progress", None)
         if reporter is None:
             return
@@ -1499,12 +1508,16 @@ class Motor():
         accel: Optional[int] = None,
         *,
         homing: bool = False,
+        recheck_guard: bool = True,
     ) -> None:
         try:
             self.ensure_not_faulted()
 
             if self._safety:
-                await self._wait_for_safety_clear("home_move" if homing else "move", target_mm=value)
+                waited = await self._wait_for_safety_clear("home_move" if homing else "move", target_mm=value)
+                if waited is True and recheck_guard is True:
+                    # Inside home() the guard ran as a home (no target), so recheck it the same way.
+                    await self._recheck_motion_guard(None if self._is_homing else value)
 
             t0 = time.monotonic()
             self._last_fault_context = None
@@ -1530,7 +1543,7 @@ class Motor():
             self._hard_stopped = False
 
         except Exception as e:
-            if not isinstance(e, MotorError):
+            if not isinstance(e, MotorError) and not _is_guard_refusal(e):
                 error = MotorError(
                     f"Failed to move motor {self._motor_id} to position {value}mm: {str(e)}"
                 )
@@ -1552,13 +1565,13 @@ class Motor():
             await self._motion_guard(value)
 
         try:
-            if self._safety:
-                await self._wait_for_safety_clear("move", target_mm=value)
+            if self._safety and await self._wait_for_safety_clear("move", target_mm=value) is True:
+                await self._recheck_motion_guard(value)
 
             return await self._start_absolute_move(value, rpm, accel)
 
         except Exception as e:
-            if not isinstance(e, (MotorError, MotorLimitError)):
+            if not isinstance(e, (MotorError, MotorLimitError)) and not _is_guard_refusal(e):
                 raise MotorError(f"Failed to start movement to {value}mm: {str(e)}") from e
             raise
 
@@ -1587,8 +1600,8 @@ class Motor():
             await self.set_param("Position High", pulse[0])
             await self.set_param("Position Low", pulse[1])
 
-            if self._safety:
-                await self._wait_for_safety_clear("jog")
+            if self._safety and await self._wait_for_safety_clear("jog") is True:
+                await self._recheck_motion_guard(None)
 
             self._safety_interrupted_move = False
             self._clear_pending_motion()
@@ -1629,7 +1642,7 @@ class Motor():
             return MotorStatus.STOPPED
 
         except Exception as e:
-            if not isinstance(e, (MotorError, MotorTimeoutError)):
+            if not isinstance(e, (MotorError, MotorTimeoutError)) and not _is_guard_refusal(e):
                 raise MotorError(f"Relative move failed: {str(e)}") from e
             raise
 
@@ -1979,13 +1992,25 @@ class Motor():
 
         return position_delta
 
-    async def _wait_for_safety_clear(self, operation: str, **fields: Any) -> None:
-        """wait_clear() has no timeout, so these lines are the only trace of a motion (and any lock
-        its caller holds) parked on a blocked interlock."""
+    async def _recheck_motion_guard(self, target_mm: Optional[float]) -> None:
+        """Rerun the guard after a start-of-motion safety wait: with the door open someone may
+        have pushed an axis out of clearance. The refusal propagates unwrapped, as before the wait."""
+        if self._motion_guard is None:
+            return
+        try:
+            await self._motion_guard(target_mm)
+        except Exception as refusal:
+            setattr(refusal, "motion_guard_refusal", True)
+            raise
+
+    async def _wait_for_safety_clear(self, operation: str, **fields: Any) -> bool:
+        """Return whether motion actually waited on a blocked interlock. wait_clear() has no
+        timeout, so these lines are the only trace of a motion (and any lock its caller holds)
+        parked on a blocked interlock."""
         safety = self._safety
         if not safety.blocked:
             await safety.wait_clear()
-            return
+            return False
 
         extra = {
             "motor_id": self._motor_id,
@@ -2008,6 +2033,7 @@ class Motor():
             "Motion resumed after the safety interlock cleared",
             extra={**extra, "waited_s": round(time.monotonic() - started, 3)},
         )
+        return True
 
     async def _pause_for_safety_if_needed(self, state: MotionWaitState, *, homing: bool = False) -> bool:
         if not self._safety or not self._safety.blocked:
@@ -2058,6 +2084,8 @@ class Motor():
                 except Exception as refusal:
                     self._clear_pending_motion()
                     self._status = MotorStatus.STOPPED
+                    # stop() kept the drive enabled for the resume that will not come.
+                    await self._park()
                     raise MotionGuardRefusedResume(
                         f"Motor {self._motor_id} did not resume after the safety pause: {refusal}"
                     ) from refusal
@@ -2814,7 +2842,7 @@ class Motor():
 
         return restore_errors
 
-    async def _settle_after_home(self) -> None:
+    async def _settle_after_home(self, recheck_guard: bool = True) -> None:
         """Lift Y off its home stop and leave it there.
 
         On lb4a-4 the first climb after a home tripped alarm 32 at 75-101 mm
@@ -2823,7 +2851,7 @@ class Motor():
         to 0 after the lift still stalled the next move, so Y stays lifted.
         """
         rpm = self._params.home_rpm or self._params.ret_rpm
-        await self._move_to_position(Y_HOME_SETTLE_LIFT_MM, rpm=rpm)
+        await self._move_to_position(Y_HOME_SETTLE_LIFT_MM, rpm=rpm, recheck_guard=recheck_guard)
 
     async def _verify_home_limit_engaged(self) -> None:
         if self._home_limit_input is None:
@@ -2870,6 +2898,8 @@ class Motor():
                 return False
             return await self._move_near_home(self._params.ret_rpm)
         except Exception as e:
+            if _is_guard_refusal(e):
+                raise
             raise MotorConfigError(f"Failed during pre-home approach: {str(e)}") from e
 
     def _should_seek_home_fast_first(self, approach_moved: bool, *, provisional: bool = False) -> bool:
@@ -2884,14 +2914,14 @@ class Motor():
         except Exception:
             return False
 
-    async def _seek_home_stop(self, rpm: int, home_dir: int) -> MotorStatus:
+    async def _seek_home_stop(self, rpm: int, home_dir: int, recheck_guard: bool = True) -> MotorStatus:
         try:
             await self._prepare_home_motion(rpm, home_dir)
         except Exception as e:
             raise MotorConfigError(f"Failed to configure homing parameters: {str(e)}") from e
 
-        if self._safety:
-            await self._wait_for_safety_clear("home_seek")
+        if self._safety and await self._wait_for_safety_clear("home_seek") is True and recheck_guard:
+            await self._recheck_motion_guard(None)
 
         self._safety_interrupted_move = False
         self._last_fault_was_hardware = False
@@ -3026,7 +3056,9 @@ class Motor():
         only while the axis is unhomed (no coordinates to trust); a homed axis still runs it. It
         seeks from where the axis stands: the pre-home approach is an ordinary move that faults
         on the very obstruction the seek may stop on."""
-        if self._motion_guard is not None and (provisional is False or self._is_homed is True):
+        self._init_failure_reported = False
+        guarded = provisional is False or self._is_homed is True
+        if self._motion_guard is not None and guarded:
             await self._motion_guard(None)
 
         self._simulated_fault = False
@@ -3055,8 +3087,8 @@ class Motor():
             )
 
             # Wait before the homing overrides go on, so a blocked axis does not sit on them.
-            if self._safety:
-                await self._wait_for_safety_clear("home")
+            if self._safety and await self._wait_for_safety_clear("home") is True and guarded:
+                await self._recheck_motion_guard(None)
 
             # A caller's current wins, then the configured home_Ip; otherwise the seek runs down
             # to the home stop, so a parked axis seeks at its descent current.
@@ -3086,12 +3118,12 @@ class Motor():
                     "Seeking home switch fast before the final seek",
                     extra={"motor_id": self._motor_id, "rpm": fast_rpm},
                 )
-                await self._seek_home_stop(fast_rpm, home_dir)
+                await self._seek_home_stop(fast_rpm, home_dir, recheck_guard=guarded)
                 zero_rewritten = True
                 await self._zero_at_home(is_y_axis, provisional)
                 await self._move_to_position(self._get_home_approach_target_mm(), rpm=fast_rpm, homing=False)
 
-            await self._seek_home_stop(home_rpm, home_dir)
+            await self._seek_home_stop(home_rpm, home_dir, recheck_guard=guarded)
             zero_rewritten = True
             await self._zero_at_home(is_y_axis, provisional)
 
@@ -3107,7 +3139,7 @@ class Motor():
                     raise MotorConfigError(
                         f"Failed to restore motor {self._motor_id} " + "; ".join(restore_errors)
                     )
-                await self._settle_after_home()
+                await self._settle_after_home(recheck_guard=guarded)
 
             await self._park()
 
@@ -3126,7 +3158,7 @@ class Motor():
         except Exception as e:
             home_failed = True
             self._report_home_failure(e, isinstance(e, MotorSafetyStopError))
-            if not isinstance(e, (MotorError, MotorConfigError, MotorTimeoutError)):
+            if not isinstance(e, (MotorError, MotorConfigError, MotorTimeoutError)) and not _is_guard_refusal(e):
                 raise MotorError(f"Unexpected error during homing: {str(e)}") from e
             raise
         finally:

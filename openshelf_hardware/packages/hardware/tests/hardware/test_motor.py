@@ -894,6 +894,61 @@ async def test_motion_guard_refuses_move_and_home_before_any_motion(mock_control
     mock_controller.write_single_register.assert_not_awaited()
 
 
+class _ClearanceRefused(Exception):
+    """Stands in for YAxisClearanceError / RotationClearanceError: not a hardware MotorError."""
+
+
+def _guarded_safety_motor(mock_controller, guard: AsyncMock, *, blocked: bool) -> Motor:
+    motor = _limit_checked_home_motor(mock_controller, guard)
+    motor._params.logical_to_physical_delta = lambda value: value
+    motor._safety = SimpleNamespace(blocked=blocked, wait_clear=AsyncMock())
+    motor._home_limit_input = SimpleNamespace(name="x_lim_min", read=lambda: True)
+    motor._apply_move_peak_current = AsyncMock()
+    motor._verify_brake_output_before_motion_trigger = AsyncMock()
+    motor._enable_for_motion = AsyncMock()
+    return motor
+
+
+_GUARDED_OPS = {
+    "move": (lambda m: m.move_to_position(10.0), 10.0),
+    "move_no_wait": (lambda m: m.move_to_position_no_wait(10.0), 10.0),
+    "jog": (lambda m: m.jog(5.0), None),
+    "home": (lambda m: m.home(), None),
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("op", list(_GUARDED_OPS))
+async def test_motion_started_on_a_blocked_interlock_rechecks_the_guard_after_the_wait(mock_controller, op):
+    # With the door open someone pushed the stage out while Y waited; Y must not start on the
+    # clearance it had before the wait, and the refusal must reach callers as the guard raised it.
+    run, target = _GUARDED_OPS[op]
+    guard = AsyncMock(side_effect=[None, _ClearanceRefused("stage extended")])
+    motor = _guarded_safety_motor(mock_controller, guard, blocked=True)
+
+    with pytest.raises(_ClearanceRefused, match="stage extended"):
+        await run(motor)
+
+    motor._safety.wait_clear.assert_awaited_once()
+    assert guard.await_args_list == [call(target), call(target)]
+    motor._start_absolute_move.assert_not_awaited()
+    motor._start_path_zero.assert_not_awaited()
+    motor._enable_for_motion.assert_not_awaited()
+    mock_controller.write_single_register.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("op", list(_GUARDED_OPS))
+async def test_motion_on_a_clear_interlock_runs_the_guard_once(mock_controller, op):
+    run, target = _GUARDED_OPS[op]
+    guard = AsyncMock()
+    motor = _guarded_safety_motor(mock_controller, guard, blocked=False)
+
+    await run(motor)
+
+    assert guard.await_args_list == [call(target)]
+
+
 @pytest.mark.asyncio
 async def test_safety_pause_does_not_resume_a_move_the_guard_now_refuses(mock_controller):
     # Y paused by the light curtain; the stage was extended meanwhile. Resuming blindly would
@@ -919,6 +974,33 @@ async def test_safety_pause_does_not_resume_a_move_the_guard_now_refuses(mock_co
     assert guard.await_args_list[-1] == call(40.0)
     resume.assert_not_awaited()
     assert motor._pending_motion is None
+    assert motor.is_homed() is True
+
+
+@pytest.mark.asyncio
+async def test_refused_safety_resume_parks_a_gravity_axis(mock_controller):
+    # stop() during the pause keeps the drive enabled; a refused resume must re-engage Y's brake.
+    guard = AsyncMock(side_effect=RuntimeError("stage extended"))
+    motor = Motor(
+        mock_controller,
+        make_motor_params(motor_name="y_axis"),
+        safety=SimpleNamespace(blocked=True, wait_clear=AsyncMock()),
+    )
+    motor.set_motion_guard(guard)
+    motor._is_homed = True
+    motor._target_pos = 40.0
+    motor._pending_motion = AsyncMock()
+    motor.stop = AsyncMock(return_value=MotorStatus.STOPPED)
+    motor.disable = AsyncMock()
+    motor._read_motion_snapshot = AsyncMock(
+        return_value=MotionSnapshot(status_word=0, is_complete=False, has_fault_bit=False)
+    )
+    motor._update_motion_progress = AsyncMock(return_value=None)
+
+    with pytest.raises(MotionGuardRefusedResume):
+        await motor.wait_for_move()
+
+    motor.disable.assert_awaited_once()
     assert motor.is_homed() is True
 
 

@@ -95,8 +95,13 @@ async def probe_grip_at(tool: Any, coordinate: Any, z_offset_mm: float) -> Any:
 		await tool._gs.close()
 		raise
 	except Exception:
-		await tool._gs.close()
-		await _retract_after_failed_probe(tool)
+		# The fingers may have splayed before the error: retract only once they are confirmed in.
+		try:
+			await tool.release("grip edge probe error release")
+		except Exception as release_error:
+			logger.warning("Release after a failed grip probe failed; leaving the tool extended", exc_info=release_error)
+		else:
+			await _retract_after_failed_probe(tool)
 		raise
 	# Release before the retract: splayed fingers would drag the tray out with the tool. A failed
 	# release leaves the tool where it is for the same reason.
