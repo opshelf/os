@@ -320,7 +320,13 @@ class RemoteStop:
 
 	def _on_message(self, message: dict[str, Any]) -> None:
 		kind = message.get("type")
-		if kind == "stopped":
+		if kind == "ready" and self.supervised and message.get("stopped") is True and not self.stopped.is_set():
+			# Reconnected while armed into a stopped robot: the dead-man fired on the dropped
+			# socket (or someone else stopped it) while the trip reply could not reach us.
+			self.stop_reason = f"remote stop (robot found stopped on reconnect: {message.get('stop_code')})"
+			self.stopped.set()
+			self.log(f"\nREMOTE STOP: the robot was stopped while the socket was down ({message.get('stop_code')})")
+		elif kind == "stopped":
 			source = message.get("source")
 			if source != "ws" or not self.stopped.is_set():
 				# A dead-man trip, or a stop from another client on this session.
