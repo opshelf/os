@@ -44,6 +44,14 @@ On a failure it aborts a running cycle test (so its inventory restore runs), rep
 robot state and stops. It never homes after a crash, emergency stop, tray on the tool or
 safety trip; a person checks the machine first. Ctrl-C does the same.
 
+Remote stop: once the device name is confirmed it opens the device's remote stop socket
+(scripts/remote_stop.py) and arms it before anything moves: Space or Esc stops all motion at once,
+and a dropped connection or a hung script stops the robot after --deadman-ms. It is a software
+stop for a supervisor watching remotely, not an emergency stop, and never replaces the person at
+the machine. After a remote stop the run ends without homing. The device must run an os with
+/api/robot/remote-stop/ws (with --deploy it is armed once the deploy lands); --no-remote-stop
+runs without it.
+
 Deploy (--deploy BRANCH[@SHA]): the branch must be pushed to origin. The device checkout
 (clean, or refused) is switched to origin/BRANCH, sync:dev runs, and the script waits for the
 API to come back on that commit (git HEAD on the device and release_sha from
@@ -80,6 +88,8 @@ import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Optional
+
+from remote_stop import RemoteStop, RemoteStopped
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SCRATCH = Path.home() / ".scratch" / "opshelf-e2e"
@@ -336,12 +346,16 @@ class Api:
     def __init__(self, base_url: str) -> None:
         self.base_url = base_url.rstrip("/")
         self.headers = {"Content-Type": "application/json"}
+        # Armed before motion: every request first checks it, so a remote stop ends any loop.
+        self.remote_stop: Optional[RemoteStop] = None
 
     def login(self, email: str, pin: str) -> None:
         token = self.request("POST", "/api/auth/login/json", {"email": email, "pin": pin})["access_token"]
         self.headers["Authorization"] = f"Bearer {token}"
 
     def request(self, method: str, path: str, body: Any = None, ok: tuple[int, ...] = (200, 201)) -> Any:
+        if self.remote_stop is not None:
+            self.remote_stop.check()
         data = None if body is None else json.dumps(body).encode()
         request = urllib.request.Request(self.base_url + path, data=data, method=method, headers=self.headers)
         deadline = time.monotonic() + GET_RETRY_S
@@ -385,6 +399,8 @@ class Api:
                 time.sleep(3)
 
     def _status(self, timeout_s: float) -> dict[str, Any]:
+        if self.remote_stop is not None:
+            self.remote_stop.check()
         request = urllib.request.Request(self.base_url + "/api/robot/status", headers=self.headers)
         deadline = time.monotonic() + timeout_s
         with urllib.request.urlopen(request, timeout=timeout_s) as response:
@@ -422,7 +438,8 @@ class Device:
 
     def run(self, command: str, timeout_s: float = 60.0) -> str:
         result = subprocess.run(
-            [str(self.remote), self.name, "-t", command], capture_output=True, text=True, timeout=timeout_s
+            [str(self.remote), self.name, "-t", command], capture_output=True, text=True, timeout=timeout_s,
+            stdin=subprocess.DEVNULL,
         )
         if result.returncode != 0:
             raise StepFailed(f"remote command failed ({result.returncode}): {result.stderr.strip()[-400:]}")
@@ -430,14 +447,17 @@ class Device:
 
     def predefined(self, name: str, timeout_s: float = 60.0) -> str:
         result = subprocess.run(
-            [str(self.remote), self.name, "-c", name], capture_output=True, text=True, timeout=timeout_s
+            [str(self.remote), self.name, "-c", name], capture_output=True, text=True, timeout=timeout_s,
+            stdin=subprocess.DEVNULL,
         )
         if result.returncode != 0:
             raise StepFailed(f"remote -c {name} failed: {result.stderr.strip()[-400:]}")
         return result.stdout
 
     def resolve(self) -> str:
-        result = subprocess.run([str(self.remote), "resolve", self.name], capture_output=True, text=True, timeout=60)
+        result = subprocess.run(
+            [str(self.remote), "resolve", self.name], capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL
+        )
         if result.returncode != 0 or not result.stdout.strip():
             raise Refused(f"cannot resolve device {self.name!r}: {result.stderr.strip()}")
         return result.stdout.strip()
@@ -448,7 +468,8 @@ class Device:
             port = probe.getsockname()[1]
         self.tunnel = subprocess.Popen(
             [str(self.remote), self.name, "-f", f"{port}:8000"],
-            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, start_new_session=True,
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, text=True,
+            start_new_session=True,
         )
         deadline = time.monotonic() + 45
         while time.monotonic() < deadline:
@@ -552,6 +573,7 @@ class Run:
         self.expected_sha: Optional[str] = None
         self.moved = False
         self.homed_after_failure = False
+        self.remote_stop: Optional[RemoteStop] = None
 
     # -- output
     def say(self, line: str) -> None:
@@ -752,6 +774,38 @@ class Run:
         typed = input(f"Type the device name ({self.args.device}) to continue: ").strip()
         if typed != self.args.device:
             raise Refused("confirmation did not match; nothing moved")
+
+    def arm_remote_stop(self, *, before_deploy: bool = False) -> None:
+        if self.args.no_remote_stop or self.remote_stop is not None or (self.local and self.mock):
+            return
+        assert self.api is not None
+        token = self.api.headers.get("Authorization", "").removeprefix("Bearer ") or None
+        guard = RemoteStop(self.api.base_url, token, deadman_ms=self.args.deadman_ms)
+        try:
+            guard.start()
+        except OSError as exc:
+            if before_deploy:
+                self.say(f"remote stop unavailable before the deploy ({exc}); arming it once the deploy lands")
+                return
+            raise Refused(
+                f"remote stop unavailable ({exc}); the device needs /api/robot/remote-stop/ws, or pass --no-remote-stop"
+            ) from exc
+        guard.arm()
+        self.remote_stop = guard
+        self.api.remote_stop = guard
+
+    def release_remote_stop(self) -> None:
+        guard = self.remote_stop
+        if guard is None:
+            return
+        if self.api is not None:
+            self.api.remote_stop = None
+        guard.close()
+        self.report["remote_stop"] = {
+            "stopped": guard.stop_reason,
+            "unsupervised_gaps_s": [round(gap, 1) for gap in guard.unsupervised_gaps],
+        }
+        self.remote_stop = None
 
     def deploy(self) -> None:
         assert self.device is not None and self.api is not None
@@ -1137,11 +1191,13 @@ class Run:
                 self.report["result"] = "preflight passed"
                 return 0
             self.confirm()
+            self.arm_remote_stop(before_deploy=bool(args.deploy))
             if args.deploy:
                 if self.device is None:
                     raise Refused("--deploy needs a device, not --api")
                 self.deploy()
                 self.preflight()
+                self.arm_remote_stop()
             for name, action in self.plan():
                 self.moved = True
                 self.run_step(name, action)
@@ -1150,6 +1206,14 @@ class Run:
             self.say(f"REFUSED: {exc}")
             self.report["result"] = f"refused: {exc}"
             code = 1 if self.moved else 3
+        except RemoteStopped as exc:
+            # Nothing may move now; only reads and the cycle test's inventory restore (no motion).
+            self.say(f"REMOTE STOPPED ({exc}): not homing; a person checks the machine before anything moves")
+            self.report["result"] = f"remote stopped: {exc}"
+            code = 1
+            if self.api is not None:
+                self.api.remote_stop = None
+            self.abort_cycle_test()
         except (StepFailed, ApiError, OSError, subprocess.TimeoutExpired, KeyboardInterrupt) as exc:
             reason = "interrupted" if isinstance(exc, KeyboardInterrupt) else str(exc)
             self.say(f"FAIL: {reason}")
@@ -1174,6 +1238,8 @@ class Run:
             if code == 0 and any(r["status"] == "regression" for r in rows):
                 code = 2
                 self.report["result"] = "passed with timing regression"
+            # Release supervision before the tunnel goes, or the dropped socket stops the robot.
+            self.release_remote_stop()
             self.report["finished_at"] = now_iso()
             self.write_report()
             if self.device is not None:
@@ -1233,6 +1299,8 @@ def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
     parser.add_argument("--no-device-checks", action="store_true", help="skip the ssh log and motion_faults checks per step")
     parser.add_argument("--remote", default=os.environ.get("OPSHELF_REMOTE") or default_remote(), help="provision remote helper")
     parser.add_argument("--out-dir", default=str(SCRATCH), help=f"baseline and report directory (default {SCRATCH})")
+    parser.add_argument("--no-remote-stop", action="store_true", help="run without the remote stop (devices without /api/robot/remote-stop/ws)")
+    parser.add_argument("--deadman-ms", type=int, default=1500, help="remote stop dead-man window: no heartbeat for this long stops the robot")
     parser.add_argument("--api", help="talk to this API URL directly instead of a device (local development or mock API)")
     parser.add_argument("--email", help="sign in as this user (needed by an authenticated API, e.g. mock mode)")
     parser.add_argument("--pin", default=os.environ.get("OPSHELF_PIN"), help="PIN for --email (or OPSHELF_PIN)")
