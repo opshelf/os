@@ -13,7 +13,7 @@ import re
 from datetime import datetime
 from typing import Any, AsyncGenerator, Callable, Iterable, List, Literal, NoReturn, Optional, cast
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, WebSocket, status
 from pydantic import BaseModel, Field, FiniteFloat, TypeAdapter
 from pydantic import ValidationError as PydanticValidationError
 from openshelf_os.common import ConfigError
@@ -106,8 +106,10 @@ from openshelf_os_server.errors import api_error, error_detail, hardware_api_err
 from openshelf_os_server.settings import get_settings, get_operating_mode
 from openshelf_os_server.database.session import get_db
 from openshelf_os_server.database.models import AccessLevel, Item, ItemLocation, StorageBinItem, User
+from openshelf_os_server.core.remote_stop import RemoteStopSession, RemoteStopUnavailable, trigger_remote_stop
 from .auth_deps import (
     get_current_user,
+    get_websocket_user,
     get_relay_or_current_user,
     get_relay_or_current_user_for_stream,
     ensure_permissions,
@@ -1339,6 +1341,66 @@ async def stop_robot(worker: RobotWorker = Depends(get_robot_worker_or_error)) -
     await _ensure_laser_auto_calibration_not_running()
     await worker.shutdown()
     return SuccessResponse()
+
+
+class RemoteStopResponse(BaseModel):
+    code: Literal["remote_stop"] = Field(description="Always `remote_stop`.")
+    message: str = Field(description="Operator sentence for the stopped state.")
+    already_stopped: bool = Field(description="The robot was already stopped; the press still stopped motion again.")
+    mode: str
+    robot_starting: bool = Field(
+        default=False,
+        description="The robot was still starting up; motion is parked until the API restarts.",
+    )
+
+
+@router.post(
+    "/remote-stop",
+    response_model=RemoteStopResponse,
+    summary="Remote stop: stop all robot motion now",
+    responses=response_docs(errors=(401, 403, 503)),
+)
+async def remote_stop(
+    current_user: User = Depends(require_permissions("robot:control")),
+) -> RemoteStopResponse:
+    """Remote stop: stop all robot motion now.
+
+    A software stop for a supervisor who is not at the machine. It is not an emergency stop and
+    does not replace the physical emergency stop or a person at the machine. It never waits in
+    the command queue: the motion interlock blocks (every moving axis stops at its next
+    supervision pass), the running command is cancelled, queued commands fail, manual motion and
+    calibration runs abort, and every axis needs a home. Always admitted for `robot:control`, and
+    idempotent: a repeat stops motion again (including a reset home in progress) and answers
+    `already_stopped: true`. Clear it like a released emergency stop, with a successful `home` or
+    `recover` command. In mock mode it fails the simulated running and queued commands and
+    latches nothing. `503` `robot_disabled` or `robot_not_initialized` means there is no robot
+    to stop. For the lowest latency keep `/api/robot/remote-stop/ws` open instead.
+    """
+    label = getattr(current_user, "email", None) or f"user {current_user.id}"
+    try:
+        result = await trigger_remote_stop(f"Remote stop pressed ({label})", source="http")
+    except RemoteStopUnavailable as exc:
+        raise api_error(status.HTTP_503_SERVICE_UNAVAILABLE, exc.code, "") from exc
+    return RemoteStopResponse(**result)
+
+
+@router.websocket("/remote-stop/ws")
+async def remote_stop_socket(websocket: WebSocket) -> None:
+    """Remote stop channel. Authenticate with `?token=` or a bearer header; needs `robot:control`
+    (close 4401 / 4403). Send `{"type":"stop"}` to stop, `{"type":"supervise","deadman_ms":1500}`
+    to arm the dead-man (heartbeats `{"type":"heartbeat","seq":n}` must then arrive within the
+    window, and a dropped socket stops the robot), and `{"type":"release"}` before a clean close."""
+    await websocket.accept()
+    user = await get_websocket_user(websocket)
+    if user is None:
+        await websocket.close(code=4401)
+        return
+    try:
+        ensure_permissions(user, "robot:control")
+    except HTTPException:
+        await websocket.close(code=4403)
+        return
+    await RemoteStopSession(websocket, user).run()
 
 
 @router.post(

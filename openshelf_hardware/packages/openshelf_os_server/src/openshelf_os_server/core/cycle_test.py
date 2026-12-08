@@ -221,8 +221,12 @@ def _describe_fault(status: dict[str, Any], ref: Optional[str] = None) -> Option
 	axes = status.get("needs_home_axes")
 	if status.get("is_emergency_stopped") is True:
 		reason = status.get("emergency_stop_reason")
-		# The worker's reason is always an operator sentence: pressed, or the input could not be read.
-		failure: Failure = ("emergency_stop", reason or CODE_MESSAGES["emergency_stop"])
+		if status.get("emergency_stop_code") == "remote_stop":
+			# The remote stop reason names the user who pressed it; the run reports the sentence.
+			failure: Failure = ("remote_stop", CODE_MESSAGES["remote_stop"])
+		else:
+			# The worker's reason is always an operator sentence: pressed, or the input could not be read.
+			failure = ("emergency_stop", reason or CODE_MESSAGES["emergency_stop"])
 	elif status.get("is_crashed") is True:
 		failure = ("robot_crashed", CODE_MESSAGES["robot_crashed"])
 		reason = status.get("crash_reason")

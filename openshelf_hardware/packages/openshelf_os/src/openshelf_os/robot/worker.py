@@ -139,6 +139,9 @@ ESTOP_POLL_INTERVAL_SECONDS = 0.05
 ESTOP_UNAVAILABLE_REASON = "The emergency stop could not be read. Check the robot before continuing."
 PHYSICAL_ESTOP_REASON = "The emergency stop was pressed. Release it, then reset the robot."
 EMERGENCY_STOP_CODE = "emergency_stop"
+# A software stop from a remote supervisor; it never replaces the physical e-stop.
+REMOTE_STOP_CODE = "remote_stop"
+REMOTE_STOP_MESSAGE = "The robot was stopped remotely. Check the robot, then reset it."
 TRAY_ON_TOOL_CODE = "tray_on_tool"
 TRAY_ON_TOOL_ERROR = "The gripper is still holding a tray or bin. Release it and take it off the tool."
 # Between commands the tool is always empty: every workflow that grips a tray places or releases
@@ -415,6 +418,7 @@ def _transform_worker_status_payload(payload: Dict[str, Any]) -> Dict[str, Any]:
     transformed["is_emergency_stopped"] = payload.get("is_emergency_stopped", False)
     transformed["is_emergency_stop_active"] = payload.get("is_emergency_stop_active", False)
     transformed["emergency_stop_reason"] = payload.get("emergency_stop_reason")
+    transformed["emergency_stop_code"] = payload.get("emergency_stop_code")
     transformed["needs_home"] = payload.get("needs_home", False)
     transformed["needs_home_reason"] = payload.get("needs_home_reason")
     transformed["needs_home_axes"] = payload.get("needs_home_axes", [])
@@ -561,6 +565,7 @@ class RobotWorker:
         self._crash_context: Optional[dict[str, Any]] = None
         self._is_emergency_stopped: bool = False
         self._emergency_stop_reason: Optional[str] = None
+        self._emergency_stop_code: Optional[str] = None
         self._is_estop_active: bool = False
         self._manual_recovery_active: bool = False
         self._emergency_stop_listeners: set[Callable[[], None]] = set()
@@ -1312,6 +1317,7 @@ class RobotWorker:
 
         self._is_emergency_stopped = False
         self._emergency_stop_reason = None
+        self._emergency_stop_code = None
         if self._safety_motion_blocked is False and self._is_crashed is False:
             self._robot.release_motion_safety()
 
@@ -1321,9 +1327,10 @@ class RobotWorker:
         self._emergency_stop_listeners.add(listener)
         return lambda: self._emergency_stop_listeners.discard(listener)
 
-    def set_emergency_stop_state(self, reason: str) -> None:
+    def set_emergency_stop_state(self, reason: str, code: str = EMERGENCY_STOP_CODE) -> None:
         self._is_emergency_stopped = True
         self._emergency_stop_reason = reason
+        self._emergency_stop_code = code
 
     def clear_needs_home(self) -> None:
         self._needs_home_axes.clear()
@@ -1375,9 +1382,9 @@ class RobotWorker:
 
         self._needs_home_reason = reason
 
-    async def emergency_stop(self, reason: str) -> None:
+    async def emergency_stop(self, reason: str, *, code: str = EMERGENCY_STOP_CODE) -> None:
         self._robot.block_motion_for_safety()
-        self.set_emergency_stop_state(reason)
+        self.set_emergency_stop_state(reason, code)
         # An interrupted move leaves position unknown until the operator homes.
         # Set this before publishing so recovery clients cannot resume bin motion
         # during the stop cleanup window.
@@ -1391,7 +1398,8 @@ class RobotWorker:
         logger.info("Emergency stop triggered: %s", reason)
 
         async def _cleanup_after_stop() -> None:
-            interruption_reason = f"Emergency stop: {reason}"
+            # The remote stop reason names the user; the command result carries operator copy.
+            interruption_reason = f"Emergency stop: {reason}" if code == EMERGENCY_STOP_CODE else REMOTE_STOP_MESSAGE
             interruption_boundary = await self._terminalize_current_command(
                 interruption_reason=interruption_reason,
             )
@@ -1404,6 +1412,20 @@ class RobotWorker:
             await self._publish_status()
 
         self._track_background_task(_cleanup_after_stop(), name="emergency-stop-cleanup")
+
+    async def remote_stop(self, reason: str) -> bool:
+        """Stop all motion for a remote supervisor through the e-stop path, never the queue.
+
+        Returns whether the robot was already stopped. A repeat still blocks and cancels: the
+        reset home runs while the stop flag is set, and a second press must stop it too. The
+        first cause keeps its reason, so a held physical e-stop still reads as one."""
+        was_stopped = self._is_emergency_stopped
+        code = REMOTE_STOP_CODE
+        if was_stopped is True and self._emergency_stop_reason is not None:
+            reason = self._emergency_stop_reason
+            code = self._emergency_stop_code or EMERGENCY_STOP_CODE
+        await self.emergency_stop(reason, code=code)
+        return was_stopped
 
     def _is_estop_monitor_enabled(self) -> bool:
         config = getattr(self._robot, "_config", None)
@@ -2047,6 +2069,7 @@ class RobotWorker:
             is_emergency_stopped=self._is_emergency_stopped,
             is_emergency_stop_active=self._is_estop_active,
             emergency_stop_reason=self._emergency_stop_reason,
+            emergency_stop_code=self._emergency_stop_code if self._is_emergency_stopped else None,
             needs_home=self.needs_home(),
             needs_home_reason=self._needs_home_reason,
             needs_home_axes=self.needs_home_axes(),

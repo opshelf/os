@@ -4,7 +4,7 @@ import hmac
 import os
 import time
 from typing import Optional, List, Callable
-from fastapi import Depends, HTTPException, status, Query, Request
+from fastapi import Depends, HTTPException, status, Query, Request, WebSocket
 from fastapi.security import OAuth2PasswordBearer
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
@@ -381,3 +381,45 @@ def can_user_retrieve_item(user: User, item: Item) -> bool:
 		return True
 
 	return False
+
+
+async def get_websocket_user(websocket: WebSocket) -> Optional[User]:
+	"""Token from the query string or the Authorization header, mirroring the
+	dependency-injected path for image/streaming clients."""
+	settings = get_settings()
+	token = websocket.query_params.get("token")
+
+	if token is None:
+		authorization = websocket.headers.get("Authorization", "")
+		scheme, separator, header_token = authorization.partition(" ")
+		if separator == " " and scheme.lower() == "bearer":
+			token = header_token
+
+	async with AsyncSessionLocal() as db:
+		if token is not None:
+			auth_service = AuthService(
+				settings.auth.jwt_secret or "",
+				settings.auth.jwt_algorithm,
+			)
+			payload = auth_service.decode_token(token)
+			if payload is not None and payload.get("type") == "access":
+				result = await db.execute(
+					select(User)
+					.options(selectinload(User.role), selectinload(User.access_level))
+					.filter_by(id=payload.get("user_id"), is_active=True)
+				)
+				user = result.scalar_one_or_none()
+				if user is not None:
+					return user
+
+		if settings.auth.dev_mode and settings.auth.dev_auto_user:
+			result = await db.execute(
+				select(User)
+				.options(selectinload(User.role), selectinload(User.access_level))
+				.filter_by(email=settings.auth.dev_auto_user, is_active=True)
+			)
+			user = result.scalar_one_or_none()
+			if user is not None:
+				return user
+
+	return None

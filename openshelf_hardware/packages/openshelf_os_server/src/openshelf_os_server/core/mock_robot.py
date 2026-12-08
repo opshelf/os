@@ -101,6 +101,8 @@ class MockRobotRuntime:
 		self._status_subscribers: list[asyncio.Queue[str]] = []
 		self._event_subscribers: list[asyncio.Queue[str]] = []
 		self._bin_io_box_occupied_override: bool | None = None
+		# Set by a remote stop for the command running when it came; replaced on every stop.
+		self._stop_event = asyncio.Event()
 
 	def is_bin_io_box_occupied(self) -> bool:
 		return self._bin_io_box_occupied_override is True
@@ -279,19 +281,25 @@ class MockRobotRuntime:
 	async def _run(self) -> None:
 		while True:
 			self._wake.clear()
-			row = await self._claim_next()
-			if row is None:
+			claimed = await self._claim_next()
+			if claimed is None:
 				await self._wake.wait()
 				continue
+			row, stop_event = claimed
 
 			if row.payload.get("command") == "store_item" and self._bin_io_box_occupied_override is True:
 				# The robot takes the stored item out of the IO box when the command starts.
 				self._bin_io_box_occupied_override = False
 			await self.publish_status()
 			try:
-				await asyncio.sleep(self.execution_seconds)
-				result = await self._execute(row.command_id, row.payload)
-				await self._finish(row.command_id, "succeeded", result)
+				try:
+					await asyncio.wait_for(stop_event.wait(), timeout=self.execution_seconds)
+				except asyncio.TimeoutError:
+					result = await self._execute(row.command_id, row.payload)
+					await self._finish(row.command_id, "succeeded", result)
+				else:
+					result = self._remote_stop_result(row)
+					await self._finish(row.command_id, "failed", result)
 			except asyncio.CancelledError:
 				raise
 			except Exception as exc:
@@ -313,7 +321,54 @@ class MockRobotRuntime:
 
 			await notify_command_result(row.request_id, {**result, "command_id": row.command_id}, self)
 
-	async def _claim_next(self) -> MockRobotCommand | None:
+	@staticmethod
+	def _remote_stop_result(row: MockRobotCommand) -> dict[str, Any]:
+		from openshelf_os.robot.worker import REMOTE_STOP_MESSAGE  # noqa: PLC0415
+
+		result = {
+			"message": "failed",
+			"command": row.payload.get("command"),
+			"command_id": row.command_id,
+			"request_id": row.request_id,
+			"error": REMOTE_STOP_MESSAGE,
+			"code": "command_interrupted",
+		}
+		if row.correlation_id is not None:
+			result["correlation_id"] = row.correlation_id
+		return result
+
+	async def remote_stop(self) -> None:
+		"""Fail the simulated running command and every queued one. Mock mode has no home command,
+		so nothing latches: the next command runs normally."""
+		async with self._lock:
+			stop_event, self._stop_event = self._stop_event, asyncio.Event()
+			stop_event.set()
+			async with AsyncSessionLocal() as session:
+				queued = (
+					await session.execute(
+						select(MockRobotCommand).where(
+							MockRobotCommand.runtime == "mock",
+							MockRobotCommand.status == "queued",
+						)
+					)
+				).scalars().all()
+				now = _utcnow()
+				results = []
+				for row in queued:
+					result = self._remote_stop_result(row)
+					row.status = "failed"
+					row.result = result
+					row.completed_at = now
+					results.append(result)
+				await session.commit()
+		from openshelf_os_server.core.import_jobs import notify_command_result  # noqa: PLC0415
+
+		for result in results:
+			await self.publish_event(result)
+			await notify_command_result(result["request_id"], result, self)
+		await self.publish_status()
+
+	async def _claim_next(self) -> tuple[MockRobotCommand, asyncio.Event] | None:
 		async with self._lock:
 			async with AsyncSessionLocal() as session:
 				result = await session.execute(
@@ -332,7 +387,7 @@ class MockRobotRuntime:
 				row.started_at = _utcnow()
 				await session.commit()
 				await session.refresh(row)
-				return row
+				return row, self._stop_event
 
 	async def _finish(self, command_id: str, status: str, result: dict[str, Any]) -> None:
 		async with AsyncSessionLocal() as session:

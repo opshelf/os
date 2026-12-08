@@ -28,7 +28,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from openshelf_os.config.exceptions import ConfigError
 from openshelf_os.exceptions import ConfigError as HardwareConfigError
 from openshelf_os.faults import FAULT_MESSAGES, fault_code
-from openshelf_os.robot.worker import IO_BOX_OCCUPIED_ERROR, PHYSICAL_ESTOP_REASON, SCALE_UNREADABLE_ERROR, TRAY_ON_TOOL_CODE, TRAY_ON_TOOL_ERROR
+from openshelf_os.robot.worker import IO_BOX_OCCUPIED_ERROR, PHYSICAL_ESTOP_REASON, REMOTE_STOP_MESSAGE, SCALE_UNREADABLE_ERROR, TRAY_ON_TOOL_CODE, TRAY_ON_TOOL_ERROR
 from openshelf_os_server.core.chemicals import ChemicalNotFound, ChemicalUnavailable
 from openshelf_os_server.core.command_lifecycle import (
 	CommandQueueFullError,
@@ -180,6 +180,7 @@ CODE_MESSAGES: dict[str, str] = {
 	"email_in_use": "That email already belongs to another operator.",
 	"enqueue_failed": "The robot could not queue the command. Try again.",
 	"emergency_stop": PHYSICAL_ESTOP_REASON,
+	"remote_stop": REMOTE_STOP_MESSAGE,
 	"error": "The machine could not complete the action. Check the machine status before trying again.",
 	"forbidden": "You do not have permission to do that.",
 	"frame_encode_failed": "The IO box camera image could not be read. Try again.",

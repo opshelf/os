@@ -296,7 +296,8 @@ async def manual_motion_guard(
 	except asyncio.CancelledError as exc:
 		did_fail = True
 		if aborted is True and task is not None and task.uncancel() == 0:
-			raise api_error(status.HTTP_409_CONFLICT, "emergency_stop", "") from exc
+			stop_code = getattr(worker, "_emergency_stop_code", None) or "emergency_stop"
+			raise api_error(status.HTTP_409_CONFLICT, stop_code, "") from exc
 		raise
 	except BaseException:
 		did_fail = True

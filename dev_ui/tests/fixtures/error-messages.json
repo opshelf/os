@@ -277,6 +277,7 @@
 	"reference_cell_missing": "That side has no hand-calibrated reference cell. Calibrate its bottom-left cell with keep manual ticked first.",
 	"refresh_token_invalid": "Your sign-in expired. Sign in again.",
 	"relay_identity_unavailable": "The relay service identity is not available.",
+	"remote_stop": "The robot was stopped remotely. Check the robot, then reset it.",
 	"request_invalid": "That request could not be sent. Reload and try again.",
 	"request_replay": "That request was already sent. Reload and try again.",
 	"reserved_bin_barcode": "That barcode belongs to a bin. Scan the item barcode instead.",

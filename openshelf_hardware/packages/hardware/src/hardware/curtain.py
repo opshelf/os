@@ -31,6 +31,12 @@ class MotionSafetyInterlock:
         self.blocked = False
         self._clear.set()
 
+    def blocked_for_s(self) -> Optional[float]:
+        """Time since the current block began, or None while clear."""
+        if self._blocked_since is None:
+            return None
+        return time.monotonic() - self._blocked_since
+
     def held_seconds(self) -> float:
         """Total time spent blocked, so motion deadlines can leave out time a guard held them."""
         if self._blocked_since is None:

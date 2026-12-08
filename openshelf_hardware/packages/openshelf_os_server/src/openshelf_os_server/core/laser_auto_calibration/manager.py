@@ -37,6 +37,9 @@ class LaserAutoCalibrationManager(
         # Set once abort()'s direct stop has returned; the abort home waits for it so that stop
         # can never land on the home.
         self._abort_stop_done: asyncio.Event | None = None
+        # Set by an e-stop or remote stop: the run ends without the abort home, which would park
+        # on the blocked interlock while holding the motion lock the reset needs.
+        self._stopped_by_emergency = False
         self._scans_dir = _build_default_scans_dir()
         self._motion_diagnostic_session_id: str | None = None
         self._motion_diagnostic_correlation_id: str | None = None
@@ -69,6 +72,7 @@ class LaserAutoCalibrationManager(
             self._active_worker = worker
             self._abort_requested = False
             self._abort_stop_done = None
+            self._stopped_by_emergency = False
             self._run_dir = None
             self._snapshot = LaserAutoCalibrationSnapshot(
                 state="starting",
@@ -167,10 +171,20 @@ class LaserAutoCalibrationManager(
             correlation_id=session_correlation_id,
         )
 
+        task = asyncio.current_task()
+
+        def did_emergency_stop() -> None:
+            if self._stopped_by_emergency is False and task is not None and task.done() is False:
+                self._stopped_by_emergency = True
+                task.cancel()
+
+        add_listener = getattr(worker, "add_emergency_stop_listener", None)
+        remove_listener = add_listener(did_emergency_stop) if callable(add_listener) else (lambda: None)
         try:
             # The abort's stop and home run inside the guard, so no manual move can start
             # between the cancelled step and the home.
-            # Its own cancellation handler runs the abort home, so an e-stop must not cancel it.
+            # Its own cancellation handler runs the abort home, so the guard must not cancel it;
+            # the listener above ends the run on an e-stop instead.
             async with manual_motion_guard(
                 "laser_auto_calibration", worker=worker, abort_on_emergency_stop=False
             ):
@@ -202,6 +216,7 @@ class LaserAutoCalibrationManager(
                 await _absorb_cancellation()
                 await self._set_terminal_state("failed", failure_detail(exc, "laser_calibration_failed")[1])
         finally:
+            remove_listener()
             self._set_motion_diagnostic_context(worker)
 
             self._motion_diagnostic_session_id = None
@@ -261,6 +276,17 @@ class LaserAutoCalibrationManager(
 
     async def _finish_abort(self, worker: RobotWorker) -> None:
         await _absorb_cancellation()
+        if self._stopped_by_emergency is True:
+            # The stop already blocked the interlock and owes a full home; homing here would park.
+            try:
+                await worker._robot.stop_motion()
+            except Exception:
+                logger.warning("laser_auto_calibration_stop_motion_failed", exc_info=True)
+            await self._set_terminal_state(
+                "failed",
+                "The laser calibration stopped because the robot was stopped. Reset the robot before continuing.",
+            )
+            return
         stop_done = self._abort_stop_done
         if stop_done is not None:
             await stop_done.wait()

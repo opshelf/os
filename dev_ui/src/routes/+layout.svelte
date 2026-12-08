@@ -20,6 +20,7 @@
 	import { t } from '$lib/i18n.svelte';
 	import { createToastSource, postToast } from '$lib/toasts';
 	import NeedsHomeToast from '$lib/components/NeedsHomeToast.svelte';
+	import RemoteStopButton from '$lib/components/RemoteStopButton.svelte';
 	import SafetyAckAlert from '$lib/components/SafetyAckAlert.svelte';
 	import ToastStack from '$lib/components/ToastStack.svelte';
 	import '../app.css';
@@ -265,3 +266,4 @@
 {/if}
 
 <ToastStack />
+<RemoteStopButton isReady={authReady} />

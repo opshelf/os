@@ -12,12 +12,9 @@ import base64
 import cv2
 import numpy as np
 
-from sqlalchemy import select
 from sse_starlette.sse import AppStatus
-from sqlalchemy.orm import selectinload
 
 from openshelf_os_server.documentation import response_docs, stream_docs
-from openshelf_os_server.core.auth import AuthService
 from openshelf_os_server.core.camera import (
 	CameraManager,
 	ToolCameraStreamManager,
@@ -29,11 +26,8 @@ from openshelf_os_server.core.camera import (
 	stop_nalu_stream_by_id,
 )
 from openshelf_os_server.core.logging_config import get_logger
-from openshelf_os_server.database.models import User
-from openshelf_os_server.database.session import AsyncSessionLocal
 from openshelf_os_server.errors import api_error
-from openshelf_os_server.settings import get_settings
-from .auth_deps import get_current_user, get_current_user_for_stream
+from .auth_deps import get_current_user, get_current_user_for_stream, get_websocket_user
 
 logger = get_logger(__name__)
 
@@ -233,48 +227,6 @@ async def stream_camera(
 		media_type="multipart/x-mixed-replace; boundary=frame",
 	)
 
-async def _websocket_current_user(websocket: WebSocket) -> Optional[User]:
-	"""Token from the query string or the Authorization header, mirroring the
-	dependency-injected path for image/streaming clients."""
-	settings = get_settings()
-	token = websocket.query_params.get("token")
-
-	if token is None:
-		authorization = websocket.headers.get("Authorization", "")
-		scheme, separator, header_token = authorization.partition(" ")
-		if separator == " " and scheme.lower() == "bearer":
-			token = header_token
-
-	async with AsyncSessionLocal() as db:
-		if token is not None:
-			auth_service = AuthService(
-				settings.auth.jwt_secret or "",
-				settings.auth.jwt_algorithm,
-			)
-			payload = auth_service.decode_token(token)
-			if payload is not None and payload.get("type") == "access":
-				result = await db.execute(
-					select(User)
-					.options(selectinload(User.role), selectinload(User.access_level))
-					.filter_by(id=payload.get("user_id"), is_active=True)
-				)
-				user = result.scalar_one_or_none()
-				if user is not None:
-					return user
-
-		if settings.auth.dev_mode and settings.auth.dev_auto_user:
-			result = await db.execute(
-				select(User)
-				.options(selectinload(User.role), selectinload(User.access_level))
-				.filter_by(email=settings.auth.dev_auto_user, is_active=True)
-			)
-			user = result.scalar_one_or_none()
-			if user is not None:
-				return user
-
-	return None
-
-
 async def _wait_for_nalu_header(manager: ToolCameraStreamManager, timeout: float) -> Optional[dict]:
 	deadline = asyncio.get_event_loop().time() + timeout
 
@@ -308,7 +260,7 @@ async def stream_camera_h264(websocket: WebSocket, camera_id: str) -> None:
 	cameras close with `4404`; unreachable cameras close with `4503`.
 	"""
 	await websocket.accept()
-	user = await _websocket_current_user(websocket)
+	user = await get_websocket_user(websocket)
 
 	if user is None:
 		logger.info("h264_stream_unauthenticated", camera_id=camera_id)

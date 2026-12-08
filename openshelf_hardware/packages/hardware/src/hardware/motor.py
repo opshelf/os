@@ -1781,6 +1781,7 @@ class Motor():
 
     async def stop(self) -> MotorStatus:
         priority = port_priority.set(True)
+        stop_started = time.monotonic()
         try:
             with bounded_transactions(self._bus_read_timeout_s) if self._bus_silent else contextlib.nullcontext():
                 await self._controller.write_single_register(
@@ -1789,6 +1790,7 @@ class Motor():
                     0x40
                 )
             self._bus_silent = False
+            self._log_stop_under_block(stop_started)
             if self._status in TERMINAL_MOTOR_STATUSES:
                 return self._status
 
@@ -1799,6 +1801,25 @@ class Motor():
             raise MotorError(f"Failed to stop motor {self._motor_id}: {str(e)}") from e
         finally:
             port_priority.reset(priority)
+
+    def _log_stop_under_block(self, stop_started: float) -> None:
+        """Interlock-block-to-stop-frame latency, for measuring an e-stop or remote stop. The wall
+        time lines up with the server's "Remote stop received" line; the stop frame comes from the
+        interlock pause or from the cancelled command, whichever reaches the port first."""
+        blocked_for = getattr(self._safety, "blocked_for_s", None)
+        blocked_for_s = blocked_for() if callable(blocked_for) else None
+        if not isinstance(blocked_for_s, float):
+            return
+        self._logger.info(
+            "Stop frame sent while the interlock is blocked",
+            extra={
+                "motor_id": self._motor_id,
+                "motor_name": getattr(self._params, "motor_name", None),
+                "wall_time": time.time(),
+                "since_block_ms": round(blocked_for_s * 1000, 1),
+                "stop_write_ms": round((time.monotonic() - stop_started) * 1000, 1),
+            },
+        )
 
     # ------------------------------------------------------------------ #
     #  Wait / monitor

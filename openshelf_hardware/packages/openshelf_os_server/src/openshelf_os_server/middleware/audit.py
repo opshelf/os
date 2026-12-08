@@ -277,105 +277,24 @@ class AuditMiddleware(BaseHTTPMiddleware):
 		duration_ms: int
 	) -> None:
 		"""Log request to database."""
-		async with _audit_chain_lock(), AsyncSessionLocal() as db:
-			try:
-				token = None
-				auth_header = request.headers.get("Authorization")
-				if auth_header and auth_header.startswith("Bearer "):
-					token = auth_header.split(" ")[1]
-				
-				user = await get_current_user_optional(token=token, db=db)
-
-				now = datetime.now(timezone.utc)
-				authenticated_user_id = getattr(
-					request.state, "authenticated_user_id", None
-				)
-				user_id = authenticated_user_id if authenticated_user_id is not None else (user.id if user else None)
-				method = request.method
-				endpoint = str(request.url.path)
-				command_records = command_records_context.get()
-				# Hash exactly what the row stores: verify recomputes the entry hash from the
-				# stored columns, and these two are stored as "" when the request has none.
-				ip_address = request.client.host if request.client else ""
-				user_agent = request.headers.get("user-agent") or ""
-				correlation_id = request.headers.get("X-Correlation-ID")
-
-				last_seq_no = None
-				last_entry_hash = None
-				result = await db.execute(
-					select(AuditLog.seq_no, AuditLog.entry_hash, AuditLog.id)
-					.where(AuditLog.entry_hash.isnot(None))
-					.order_by(AuditLog.seq_no.desc(), AuditLog.id.desc())
-					.limit(1)
-				)
-				row = result.first()
-				if row is not None and row[0] is not None and row[1] is not None:
-					last_seq_no = int(row[0])
-					last_entry_hash = str(row[1])
-				else:
-					max_seq = await db.scalar(select(func.max(AuditLog.seq_no)))
-					last_seq_no = int(max_seq) if max_seq is not None else 0
-					last_entry_hash = None
-
-				seq_no = (last_seq_no or 0) + 1
-				prev_hash = last_entry_hash if last_entry_hash else ("0" * 64)
-
-				payload = {
-					"timestamp": now.isoformat(),
-					"method": method,
-					"endpoint": endpoint,
-					"request_body": request_body,
-					"response_status": response_status,
-					"response_body": response_body,
-					LEGACY_COMMAND_RECORDS_FIELD: command_records,
-					"error_message": error_message,
-					"ip_address": ip_address,
-					"user_agent": user_agent,
-					"request_duration_ms": duration_ms,
-					"user_id": user_id,
-					"seq_no": seq_no,
-					"prev_hash": prev_hash,
-				}
-				if correlation_id is not None:
-					payload["correlation_id"] = correlation_id
-				payload_bytes = canonicalize_payload(payload)
-				entry_hash = sha256_hex(payload_bytes)
-				binding = build_binding_message(seq_no, prev_hash, entry_hash)
-				hmac_hex = hmac_sha256_hex(binding)
-				key_id = get_hmac_key_id()
-
-				audit_log = AuditLog(
-					user_id=user_id,  # type: ignore[arg-type]
-					timestamp=now,
-					method=method,
-					endpoint=endpoint,
-					request_body=request_body,
-					response_status=response_status,
-					response_body=response_body,
-					command_records=command_records,
-					error_message=error_message or "",
-					ip_address=ip_address,
-					user_agent=user_agent,
-					request_duration_ms=duration_ms,
-					correlation_id=correlation_id,
-					seq_no=seq_no,
-					prev_hash=prev_hash,
-					entry_hash=entry_hash,
-					hmac=hmac_hex,
-					hmac_key_id=key_id,
-				)
-
-				global _last_prune
-				if now.timestamp() - _last_prune >= AUDIT_PRUNE_INTERVAL_S:
-					await self._prune_retention(db, seq_no, now)
-					_last_prune = now.timestamp()
-				db.add(audit_log)
-				await db.commit()
-			except Exception as exc:
-				logger.error(
-					f"Audit entry not written for {request.method} {request.url.path}",
-					exc_info=exc,
-				)
+		token = None
+		auth_header = request.headers.get("Authorization")
+		if auth_header and auth_header.startswith("Bearer "):
+			token = auth_header.split(" ")[1]
+		await write_audit_entry(
+			method=request.method,
+			endpoint=str(request.url.path),
+			request_body=request_body,
+			response_status=response_status,
+			response_body=response_body,
+			error_message=error_message or "",
+			ip_address=request.client.host if request.client else "",
+			user_agent=request.headers.get("user-agent") or "",
+			duration_ms=duration_ms,
+			user_id=getattr(request.state, "authenticated_user_id", None),
+			token=token,
+			correlation_id=request.headers.get("X-Correlation-ID"),
+		)
 
 	@staticmethod
 	async def _prune_retention(db: AsyncSession, next_seq: int, now: datetime) -> None:
@@ -404,3 +323,106 @@ class AuditMiddleware(BaseHTTPMiddleware):
 			await db.commit()
 		except Exception as exc:
 			logger.error("Audit retention prune failed", exc_info=exc)
+
+
+async def write_audit_entry(
+	*,
+	method: str,
+	endpoint: str,
+	request_body: Optional[Any],
+	response_status: int,
+	response_body: Optional[Any],
+	error_message: str = "",
+	ip_address: str = "",
+	user_agent: str = "",
+	duration_ms: int = 0,
+	user_id: Optional[int] = None,
+	token: Optional[str] = None,
+	correlation_id: Optional[str] = None,
+) -> None:
+	"""Append one row to the audit chain. HTTP requests come through the middleware; actions on a
+	WebSocket (the remote stop) call this directly. Never raises."""
+	async with _audit_chain_lock(), AsyncSessionLocal() as db:
+		try:
+			if user_id is None:
+				user = await get_current_user_optional(token=token, db=db)
+				user_id = user.id if user else None
+
+			now = datetime.now(timezone.utc)
+			command_records = command_records_context.get()
+
+			last_seq_no = None
+			last_entry_hash = None
+			result = await db.execute(
+				select(AuditLog.seq_no, AuditLog.entry_hash, AuditLog.id)
+				.where(AuditLog.entry_hash.isnot(None))
+				.order_by(AuditLog.seq_no.desc(), AuditLog.id.desc())
+				.limit(1)
+			)
+			row = result.first()
+			if row is not None and row[0] is not None and row[1] is not None:
+				last_seq_no = int(row[0])
+				last_entry_hash = str(row[1])
+			else:
+				max_seq = await db.scalar(select(func.max(AuditLog.seq_no)))
+				last_seq_no = int(max_seq) if max_seq is not None else 0
+				last_entry_hash = None
+
+			seq_no = (last_seq_no or 0) + 1
+			prev_hash = last_entry_hash if last_entry_hash else ("0" * 64)
+
+			# Hash exactly what the row stores: verify recomputes the entry hash from the
+			# stored columns, and ip/user agent are stored as "" when the request has none.
+			payload = {
+				"timestamp": now.isoformat(),
+				"method": method,
+				"endpoint": endpoint,
+				"request_body": request_body,
+				"response_status": response_status,
+				"response_body": response_body,
+				LEGACY_COMMAND_RECORDS_FIELD: command_records,
+				"error_message": error_message,
+				"ip_address": ip_address,
+				"user_agent": user_agent,
+				"request_duration_ms": duration_ms,
+				"user_id": user_id,
+				"seq_no": seq_no,
+				"prev_hash": prev_hash,
+			}
+			if correlation_id is not None:
+				payload["correlation_id"] = correlation_id
+			payload_bytes = canonicalize_payload(payload)
+			entry_hash = sha256_hex(payload_bytes)
+			binding = build_binding_message(seq_no, prev_hash, entry_hash)
+			hmac_hex = hmac_sha256_hex(binding)
+			key_id = get_hmac_key_id()
+
+			audit_log = AuditLog(
+				user_id=user_id,  # type: ignore[arg-type]
+				timestamp=now,
+				method=method,
+				endpoint=endpoint,
+				request_body=request_body,
+				response_status=response_status,
+				response_body=response_body,
+				command_records=command_records,
+				error_message=error_message,
+				ip_address=ip_address,
+				user_agent=user_agent,
+				request_duration_ms=duration_ms,
+				correlation_id=correlation_id,
+				seq_no=seq_no,
+				prev_hash=prev_hash,
+				entry_hash=entry_hash,
+				hmac=hmac_hex,
+				hmac_key_id=key_id,
+			)
+
+			global _last_prune
+			if now.timestamp() - _last_prune >= AUDIT_PRUNE_INTERVAL_S:
+				await AuditMiddleware._prune_retention(db, seq_no, now)
+				_last_prune = now.timestamp()
+			db.add(audit_log)
+			await db.commit()
+		except Exception as exc:
+			logger.error(f"Audit entry not written for {method} {endpoint}", exc_info=exc)
