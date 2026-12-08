@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
 import pytest
 
@@ -180,11 +180,14 @@ async def test_saving_a_typed_z_stamps_the_shelf_stage_extension(client) -> None
 
 
 @pytest.mark.asyncio
-async def test_quick_test_without_grip_recovers_the_tool_without_homing(client) -> None:
-	"""A tray the gripper did not detect costs no position, so the test withdraws instead of homing."""
+async def test_quick_test_grip_fault_waits_for_the_operator_instead_of_recovering(client) -> None:
+	"""The tray may hang on the fingers, so the test leaves a grip crash for the operator's recover
+	instead of opening the fingers and withdrawing on its own."""
 	grid = build_grid(is_occupied=True)
 	worker = build_worker(grid)
 	worker._robot.recover = AsyncMock()
+	worker.record_grip_fault = Mock()
+	worker.refresh_tray_on_tool = AsyncMock(return_value=False)
 	worker._robot._tool.pick.side_effect = GripVerificationError(
 		'Pick operation failed: No grip on grip: obj=INNER', failure_code=GRIP_PICK_FAILED_CODE
 	)
@@ -198,5 +201,5 @@ async def test_quick_test_without_grip_recovers_the_tool_without_homing(client) 
 
 	assert response.status_code == 409
 	assert response.json()['detail']['code'] == GRIP_PICK_FAILED_CODE
-	worker._robot.recover.assert_awaited_once_with(None)
-	worker.set_needs_home.assert_not_called()
+	worker._robot.recover.assert_not_awaited()
+	worker.record_grip_fault.assert_called_once()

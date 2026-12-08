@@ -321,6 +321,7 @@ async def test_retract_fails_when_stage_home_recovery_leaves_stage_unsafe() -> N
     tool._mg = z_motor
     tool._handle_fault = AsyncMock()
     tool._logger = Mock()
+    tool.may_hold_tray = AsyncMock(return_value=False)
     tool.get_param = AsyncMock(side_effect=lambda name: {
         'Z_MOVE_RPM': 100.0,
         'Z_MOVE_ACCEL': 200.0,
@@ -357,6 +358,7 @@ async def test_retract_homes_stage_when_zero_move_stops_outside_clearance() -> N
     tool._mg = z_motor
     tool._handle_fault = AsyncMock()
     tool._logger = Mock()
+    tool.may_hold_tray = AsyncMock(return_value=False)
     tool.get_param = AsyncMock(side_effect=lambda name: {
         'Z_MOVE_RPM': 100,
         'Z_MOVE_ACCEL': 200,

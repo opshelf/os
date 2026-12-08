@@ -29,7 +29,7 @@ from openshelf_os.faults import (
 )
 from openshelf_os.exceptions import (
     ConfigError as CabinetConfigError, FridgeSafetyError, GRIP_DROPPED_CODE, GRIP_IO_BOX_FAILED_CODE,
-    MotorError, MovementError, ToolError,
+    MotorError, MovementError, ToolError, TrayOnToolError,
 )
 from openshelf_os.fridge import DemoFridge
 from openshelf_os.iobox import IOBox
@@ -165,6 +165,7 @@ class Robot:
             safety=self._motion_safety,
             gpio=self._gpio,
         )
+        self._io.set_tool_clearance_check(self._tool.tool_clearance_problems)
         self._cabinet = Cabinet(gpio=self._gpio)
         self._fridge: DemoFridge | None = None
         fridge_motor = self._config.demo.fridge.motor
@@ -1432,19 +1433,20 @@ class Robot:
         # for the whole step: the light curtain blocks motion during an opening door.
         self.set_operation_context(phase="io_place.open_door")
         await run_together(self._tool.move(AxisCoordinate(ppl[0], ppl[1])), self._io.open_door())
-        # A tray lost between shelf and IO box would otherwise surface only after the transfer,
-        # reported as left in the IO box.
-        await self._require_tray_held("io place arrival", GRIP_DROPPED_CODE)
-        self.set_operation_context(phase="io_place.extend_into_io", nudge_override=nudge_override)
-        await self._tool.extend_IO(nudge_override=nudge_override, loaded=True)
-        self.set_operation_context(phase="io_place.y_axis_transfer")
-        # The IO box transfer is the one robot move that runs Y with the tool extended.
-        await self._tool.io_box_y_transfer(pph[1], reason="io_place y-axis transfer", y_bounds=y_bounds)
-        self.set_operation_context(phase="io_place.retract")
-        # The item stays in the IO box, so the empty tray may leave on both axes at once.
-        await self._tool.retract(loaded=False)
-        # A tray left in the IO box would meet the closing door.
-        await self._require_tray_held("io place retract", GRIP_IO_BOX_FAILED_CODE)
+        async with self._io.door_held_for_tool():
+            # A tray lost between shelf and IO box would otherwise surface only after the transfer,
+            # reported as left in the IO box.
+            await self._require_tray_held("io place arrival", GRIP_DROPPED_CODE)
+            self.set_operation_context(phase="io_place.extend_into_io", nudge_override=nudge_override)
+            await self._tool.extend_IO(nudge_override=nudge_override, loaded=True)
+            self.set_operation_context(phase="io_place.y_axis_transfer")
+            # The IO box transfer is the one robot move that runs Y with the tool extended.
+            await self._tool.io_box_y_transfer(pph[1], reason="io_place y-axis transfer", y_bounds=y_bounds)
+            self.set_operation_context(phase="io_place.retract")
+            # The item stays in the IO box, so the empty tray may leave on both axes at once.
+            await self._tool.retract(loaded=False)
+            # A tray left in the IO box would meet the closing door.
+            await self._require_tray_held("io place retract", GRIP_IO_BOX_FAILED_CODE)
         # The tool is clear of the IO box, so the door closes while the gantry returns.
         self.set_operation_context(phase="io_place.close_door")
         await run_together(self._io.close_door(), self._tool.move(coord))
@@ -1481,14 +1483,15 @@ class Robot:
         await self._tool.rotate_to_position("front", restore_x=False)
         self.set_operation_context(phase="io_pick.open_door")
         await run_together(self._tool.move(AxisCoordinate(pph[0], pph[1])), self._io.open_door())
-        self.set_operation_context(phase="io_pick.extend_into_io")
-        await self._tool.extend(loaded=False)
-        self.set_operation_context(phase="io_pick.y_axis_transfer")
-        # The IO box transfer is the one robot move that runs Y with the tool extended.
-        await self._tool.io_box_y_transfer(ppl[1], reason="io_pick y-axis transfer", y_bounds=y_bounds)
-        self.set_operation_context(phase="io_pick.retract")
-        await self._tool.retract(loaded=True)
-        await self._require_tray_held("io pick retract", GRIP_IO_BOX_FAILED_CODE)
+        async with self._io.door_held_for_tool():
+            self.set_operation_context(phase="io_pick.extend_into_io")
+            await self._tool.extend(loaded=False)
+            self.set_operation_context(phase="io_pick.y_axis_transfer")
+            # The IO box transfer is the one robot move that runs Y with the tool extended.
+            await self._tool.io_box_y_transfer(ppl[1], reason="io_pick y-axis transfer", y_bounds=y_bounds)
+            self.set_operation_context(phase="io_pick.retract")
+            await self._tool.retract(loaded=True)
+            await self._require_tray_held("io pick retract", GRIP_IO_BOX_FAILED_CODE)
         self.set_operation_context(phase="io_pick.close_door")
         await run_together(self._io.close_door(), self._tool.move(coord))
         self.set_operation_context(phase="io_pick.place_back_at_shelf_coordinate")
@@ -1544,14 +1547,15 @@ class Robot:
         await self._require_tray_held("bin delivery", GRIP_DROPPED_CODE)
         self.set_operation_context(phase="deliver_tray.open_door")
         await self._io.open_door()
-        self.set_operation_context(phase="deliver_tray.extend_into_io")
-        # Use the same supported pose for delivery and collection. No item-transfer
-        # Y motion: the tray itself stays here instead of lifting off its contents.
-        await self._tool.extend_IO_multi_item(loaded=True)
-        self.set_operation_context(phase="deliver_tray.release")
-        await self._set_tray_grip(engaged=False)
-        self.set_operation_context(phase="deliver_tray.retract_empty")
-        await self._tool.retract_empty()
+        async with self._io.door_held_for_tool():
+            self.set_operation_context(phase="deliver_tray.extend_into_io")
+            # Use the same supported pose for delivery and collection. No item-transfer
+            # Y motion: the tray itself stays here instead of lifting off its contents.
+            await self._tool.extend_IO_multi_item(loaded=True)
+            self.set_operation_context(phase="deliver_tray.release")
+            await self._set_tray_grip(engaged=False)
+            self.set_operation_context(phase="deliver_tray.retract_empty")
+            await self._tool.retract_empty()
         self.set_operation_context(phase="deliver_tray.close_door")
         await self._io.close_door()
         self.set_operation_context(phase="deliver_tray.home_door")
@@ -1573,14 +1577,15 @@ class Robot:
         await self._tool.move(AxisCoordinate(position[0], position[1]))
         self.set_operation_context(phase="return_tray.open_door")
         await self._io.open_door()
-        self.set_operation_context(phase="return_tray.extend_into_io")
-        # The gripper is released, so the empty tool reaches the tray on both axes at once.
-        await self._tool.extend_IO_multi_item(loaded=False)
-        self.set_operation_context(phase="return_tray.grip")
-        await self._set_tray_grip(engaged=True)
-        self.set_operation_context(phase="return_tray.retract")
-        await self._tool.retract(loaded=True)
-        await self._require_tray_held("bin retract", GRIP_IO_BOX_FAILED_CODE)
+        async with self._io.door_held_for_tool():
+            self.set_operation_context(phase="return_tray.extend_into_io")
+            # The gripper is released, so the empty tool reaches the tray on both axes at once.
+            await self._tool.extend_IO_multi_item(loaded=False)
+            self.set_operation_context(phase="return_tray.grip")
+            await self._set_tray_grip(engaged=True)
+            self.set_operation_context(phase="return_tray.retract")
+            await self._tool.retract(loaded=True)
+            await self._require_tray_held("bin retract", GRIP_IO_BOX_FAILED_CODE)
         self.set_operation_context(phase="return_tray.close_door")
         await self._io.close_door()
         self.set_operation_context(phase="return_tray.place_at_home", target_coordinate=coord)
@@ -1961,7 +1966,7 @@ class Robot:
                 result = RobotCommandError(command=command_name, error="That robot command does not exist.")
             self.clear_operation_context()
             return result
-        except (FridgeSafetyError, MotorError, MovementError, ToolError):
+        except (FridgeSafetyError, MotorError, MovementError, ToolError, TrayOnToolError):
             raise
         except Exception as exc:
             self.clear_operation_context()
@@ -2090,7 +2095,12 @@ class Robot:
         withdrawing would drag it. The door closes through its home, as at the end of every IO
         cycle, only when it is open, its last home did not finish, or it is in `axes`. The other
         `axes` lost their position for another reason and home once the tool is out.
+
+        Refuses with TrayOnToolError, fingers untouched, while the tool may still hold a tray:
+        opening them would drop it wherever the tool stands.
         """
+        if await self._tool.may_hold_tray() is True:
+            raise TrayOnToolError("Recover refused: the tool may hold a tray")
         await self.release_gripper()
         await self._tool.retract_empty()
         if self._io.get_door_state() is True or (axes is not None and "door" in axes):

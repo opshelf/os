@@ -19,7 +19,7 @@ from pydantic import ValidationError as PydanticValidationError
 from openshelf_os.common import ConfigError
 from openshelf_os.config.settings import BARCODE_MAX_LENGTH
 import contextlib
-from openshelf_os.exceptions import FridgeSafetyError, RotationClearanceError, YAxisClearanceError
+from openshelf_os.exceptions import FridgeSafetyError, IODoorClearanceError, RotationClearanceError, YAxisClearanceError
 from openshelf_os.operating_mode import OperatingMode
 from openshelf_os.storage import CellItem, CellStatus, Dimensions, StorageModuleCellLocation
 from openshelf_os.robot.commands import (
@@ -2402,7 +2402,7 @@ async def run_y_descent_trial(
     "/debug/door",
     dependencies=[Depends(require_permissions("robot:control")), Depends(check_robot_enabled)],
     summary="Operate the IO box door",
-    responses=response_docs(model=DoorOperationResponse, errors=(401, 403, 503)),
+    responses=response_docs(model=DoorOperationResponse, errors=(401, 403, 409, 503)),
 )
 async def control_door(
     action: Literal["open", "close", "home"],
@@ -2435,6 +2435,10 @@ async def control_door(
             return {"success": True, "action": action}
     except HTTPException:
         raise
+    except IODoorClearanceError as exc:
+        # Refused before moving: the door keeps its position.
+        logger.warning("Door %s refused", action, exc_info=exc)
+        raise api_error(status.HTTP_409_CONFLICT, "io_door_tool_not_retracted", "") from exc
     except Exception as exc:
         logger.error("Door %s failed: %s", action, exc, exc_info=exc)
         await _mark_debug_fault_needs_home(worker, exc, ["door"])

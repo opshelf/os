@@ -1,6 +1,7 @@
 """Y must not travel past an extended, unhomed or unreadable stage or Z unless a deliberate move says so."""
 from __future__ import annotations
 
+import contextlib
 import asyncio
 import copy
 import json
@@ -169,11 +170,25 @@ async def test_gantry_move_checks_a_lone_tool_axis_and_refuses_an_unhomed_one() 
 async def test_retract_of_an_unhomed_axis_homes_it_instead_of_moving_on_its_coordinates() -> None:
     stage = _axis(0.0, homed=False)
     tool = _tool(z=_axis(1.0), stage=stage)
+    tool.may_hold_tray = AsyncMock(return_value=False)
 
     await tool._move_axis_to_retracted_position(stage, axis_name="stage", target_mm=3.0, maximum_mm=5.0)
 
     stage.move_to_position.assert_not_awaited()
     stage.home.assert_awaited_once()
+
+
+async def test_failed_retract_never_homes_while_the_tool_may_hold_a_tray() -> None:
+    # A tray snagged in the IO box: the recovery home would drag it along.
+    stage = _axis(40.0)
+    stage.move_to_position = AsyncMock(side_effect=MotorError("Movement failed for motor 4 (status=FAULT)"))
+    tool = _tool(z=_axis(1.0), stage=stage)
+    tool.may_hold_tray = AsyncMock(return_value=True)
+
+    with pytest.raises(MovementError, match="tray possibly held"):
+        await tool._move_axis_to_retracted_position(stage, axis_name="stage", target_mm=3.0, maximum_mm=5.0)
+
+    stage.home.assert_not_awaited()
 
 
 async def test_failed_rotation_home_retracts_the_stage_it_extended() -> None:
@@ -294,7 +309,7 @@ async def test_io_box_transfer_moves_y_with_the_stage_out_and_nothing_else_does(
     robot._tool = tool
     robot._io = SimpleNamespace(**{name: AsyncMock() for name in (
         "ensure_door_homed", "open_door", "close_door", "home_door_after_cycle",
-    )})
+    )}, door_held_for_tool=contextlib.nullcontext)
     robot._fridge = None
     robot._access_storage_cell = AsyncMock()
     robot._require_tray_held = AsyncMock()
@@ -337,7 +352,7 @@ async def test_io_box_transfer_rejects_invalid_pickup_window_before_moving(
     robot._tool = tool
     robot._io = SimpleNamespace(**{name: AsyncMock() for name in (
         "ensure_door_homed", "open_door", "close_door", "home_door_after_cycle",
-    )})
+    )}, door_held_for_tool=contextlib.nullcontext)
     robot._fridge = None
     robot._access_storage_cell = AsyncMock()
     robot._require_tray_held = AsyncMock()

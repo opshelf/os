@@ -56,6 +56,15 @@ from openshelf_os_server.settings import get_settings
 
 
 @pytest.fixture(autouse=True)
+def reset_interrupted_mid_motion(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Startup state recover_interrupted_commands records; one test's running row must not skip
+    another's boot home."""
+    from openshelf_os_server.core import command_lifecycle
+
+    monkeypatch.setattr(command_lifecycle, "_interrupted_mid_motion", False)
+
+
+@pytest.fixture(autouse=True)
 def reset_login_backoff() -> None:
     """Login backoff is process-wide; one test must not throttle the next."""
     login_backoff.reset()

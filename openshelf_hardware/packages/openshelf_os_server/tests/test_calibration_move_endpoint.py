@@ -243,7 +243,7 @@ async def test_iobox_move_retracts_an_extended_tool_before_rotating() -> None:
 
 	with patch("openshelf_os_server.routers.calibration.get_robot_worker", return_value=worker):
 		with patch("openshelf_os_server.routers.calibration.ensure_laser_auto_calibration_not_running", new=AsyncMock()):
-			with patch("openshelf_os_server.routers.calibration._clear_motors_for_move", new=AsyncMock()):
+			with patch("openshelf_os_server.routers.calibration._clear_motors_for_move", new=AsyncMock()), patch("openshelf_os_server.routers.calibration._refuse_latched_alarms", new=AsyncMock()):
 				with patch.object(calibration, "_iobox_current", None):
 					with patch.object(calibration, "_load_iobox_calibration") as load:
 						load.return_value = calibration.IOBoxPositionResponse(

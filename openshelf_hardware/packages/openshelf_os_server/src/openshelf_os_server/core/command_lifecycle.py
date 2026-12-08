@@ -31,6 +31,13 @@ class CommandTargetInFlightError(Exception):
 
 
 _admission_lock = asyncio.Lock()
+# Set by recover_interrupted_commands: a command was running when the service stopped, so the
+# robot may have stopped mid-motion and its startup home must wait for the operator.
+_interrupted_mid_motion = False
+
+
+def interrupted_mid_motion() -> bool:
+	return _interrupted_mid_motion
 
 
 def utcnow() -> datetime:
@@ -51,6 +58,7 @@ async def prune_expired() -> None:
 
 async def recover_interrupted_commands() -> int:
 	"""Fail commands that cannot safely be replayed after a process restart."""
+	global _interrupted_mid_motion
 	async with AsyncSessionLocal() as session:
 		rows = (
 			await session.execute(
@@ -61,6 +69,7 @@ async def recover_interrupted_commands() -> int:
 			)
 		).scalars().all()
 		now = utcnow()
+		_interrupted_mid_motion = any(row.status == "running" for row in rows)
 		for row in rows:
 			row.status = "failed"
 			row.result = {

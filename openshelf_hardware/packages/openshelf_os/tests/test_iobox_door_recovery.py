@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 from hardware.exceptions import MotorError as HardwareMotorError
 
-from openshelf_os.exceptions import MotorError
+from openshelf_os.exceptions import IODoorClearanceError, MotorError
 from openshelf_os.iobox import IOBox, IOBoxStatus
 
 
@@ -75,6 +75,40 @@ async def test_bad_reading_recovery_is_deferred_during_door_motion() -> None:
 
     iobox._md.home.assert_awaited_once()
     assert iobox._door_bad_reading_count == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("action", ["open_door", "close_door", "home_door"])
+async def test_door_never_moves_onto_an_extended_tool(action: str) -> None:
+    iobox = make_iobox()
+    iobox.set_tool_clearance_check(AsyncMock(return_value=([], ["stage=120.000mm exceeds 5.000mm"])))
+
+    with pytest.raises(IODoorClearanceError):
+        await getattr(iobox, action)()
+
+    iobox._md.move_to_position.assert_not_awaited()
+    iobox._md.home.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_bad_reading_recovery_waits_out_the_tool_in_the_io_box() -> None:
+    # The background poll must not home (close) the door while a transfer holds it open, and
+    # after the hold it refuses to home onto a tool still reported extended.
+    iobox = make_iobox()
+    iobox._door_bad_reading_count = 4
+    iobox._md.get_position.return_value = -1.0
+    extended = AsyncMock(return_value=([], ["z_axis=80.000mm exceeds 5.000mm"]))
+    iobox.set_tool_clearance_check(extended)
+
+    async with iobox.door_held_for_tool():
+        await iobox.refresh_door_state(force=True)
+    iobox._md.home.assert_not_awaited()
+    extended.assert_not_awaited()
+
+    await iobox.refresh_door_state(force=True)
+    extended.assert_awaited_once()
+    iobox._md.home.assert_not_awaited()
+    assert iobox.get_door_state() is True
 
 
 @pytest.mark.asyncio

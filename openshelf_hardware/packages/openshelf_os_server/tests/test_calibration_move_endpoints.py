@@ -7,6 +7,7 @@ from hardware.servo import GripState
 from openshelf_os.exceptions import MotorError, MovementError
 
 from openshelf_os_server.routers import calibration
+from openshelf_os.exceptions import GRIP_DROPPED_CODE
 
 
 def _with_move_facing(tool):
@@ -127,6 +128,7 @@ def _mock_multi_item_worker(grip_state):
 		set_needs_home=lambda *args, **kwargs: None,
 		get_status_snapshot=AsyncMock(),
 		refresh_tray_on_tool=AsyncMock(return_value=False),
+		record_grip_fault=Mock(),
 	)
 	return worker, operations
 
@@ -159,13 +161,15 @@ async def test_iobox_multi_item_test_stops_when_no_tray_is_gripped(monkeypatch) 
 	monkeypatch.setattr(calibration, "_iobox_current", _multi_item_position())
 	monkeypatch.setattr(calibration, "ensure_laser_auto_calibration_not_running", AsyncMock())
 	monkeypatch.setattr(calibration, "get_robot_worker", AsyncMock(return_value=worker))
-	monkeypatch.setattr(calibration, "_clear_motors_for_move", AsyncMock())
+	monkeypatch.setattr(calibration, "_refuse_latched_alarms", AsyncMock())
 
 	with pytest.raises(HTTPException) as raised:
 		await calibration.test_iobox_multi_item_cycle()
 
 	assert raised.value.status_code == 409
-	assert raised.value.detail["needs_home"] is True
+	assert raised.value.detail["code"] == GRIP_DROPPED_CODE
+	# The fault waits for the operator's recover: nothing opens the fingers on its own.
+	worker.record_grip_fault.assert_called_once()
 	# Only the safety retract the route runs before it rotates; the transfer itself has to
 	# stop at the failed tray grip without retracting onto the tray.
 	assert retract_call_count == 1

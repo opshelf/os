@@ -26,6 +26,11 @@ class ToolError(OpenshelfError):
     pass
 
 
+class TrayOnToolError(OpenshelfError):
+    """Refused before moving: the tool may hold a tray, so opening the fingers or withdrawing
+    could drop or drag it. Not a fault; the operator takes the tray off and releases by hand."""
+
+
 class FridgeSafetyError(OpenshelfError):
     """Door motion rejected because the tool position is not known to be safe."""
     pass
@@ -61,9 +66,35 @@ class YAxisClearanceError(MovementError):
     """The y-axis guard refused to move or home Y with the stage or Z extended, unhomed or unread;
     it raises before Y moves (or, on a safety resume, with Y stopped and its position kept)."""
 
+class MotionInvariantError(ToolError):
+    """A physical state that must hold while the tool moves did not: the moving axes stopped.
+
+    `code` is the fault code; `axes` lists only the axes whose position is no longer trusted (a
+    commanded stop keeps the frame); `samples` are the readings that tripped it, for the log.
+    """
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        code: str,
+        axes: tuple[str, ...] = (),
+        samples: tuple[object, ...] = (),
+    ) -> None:
+        super().__init__(message)
+        self.code = code
+        self.axes = tuple(axes)
+        self.samples = tuple(samples)
+
+
 class IOBoxError(OpenshelfError):
     """Exception raised for IO box-related errors."""
     pass
+
+
+class IODoorClearanceError(IOBoxError):
+    """The IO door refused to move or home: stage or Z was not verified retracted, so the door
+    could close onto the tool. Raised before the door moves."""
 
 
 class OperationTimeoutError(OpenshelfError):

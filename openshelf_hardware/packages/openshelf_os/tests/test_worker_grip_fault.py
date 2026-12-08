@@ -23,7 +23,7 @@ from openshelf_os.exceptions import (
 from openshelf_os.robot.commands import HomeCommand, RecoverCommand, RetrieveItemCommand, RobotCommands
 from openshelf_os.robot.core import Robot
 from openshelf_os.robot.status import RobotCommandSuccessful
-from openshelf_os.robot.worker import PHYSICAL_ESTOP_REASON, RobotWorker
+from openshelf_os.robot.worker import PHYSICAL_ESTOP_REASON, TRAY_ON_TOOL_CODE, RobotWorker
 
 LOCATION = {"side": "front_module", "shelf_idx": 0, "cell_idx": 0}
 COMMAND_ID = "00000000-0000-4000-8000-000000000001"
@@ -102,6 +102,7 @@ async def test_recover_opens_the_gripper_before_the_tool_withdraws_and_homes_onl
     robot._operation_context = {}
     robot._tool = SimpleNamespace(
         _gs=SimpleNamespace(close=AsyncMock(side_effect=lambda: order.append("open fingers"))),
+        may_hold_tray=AsyncMock(return_value=False),
         retract_empty=AsyncMock(side_effect=lambda: order.append("retract")),
         home=AsyncMock(side_effect=lambda **kwargs: order.append(f"home {kwargs['axes']}")),
     )
@@ -114,6 +115,31 @@ async def test_recover_opens_the_gripper_before_the_tool_withdraws_and_homes_onl
     await robot.handle_command(RecoverCommand(axes=["y_axis"]))
 
     assert order == ["open fingers", "retract", "close door", "home ['y_axis']"]
+
+
+async def test_recover_refuses_without_touching_the_fingers_while_the_tool_may_hold_a_tray():
+    """Opening the fingers would drop the tray wherever the tool stands; the crash stays for the operator."""
+    tool = SimpleNamespace(
+        _gs=SimpleNamespace(close=AsyncMock()),
+        may_hold_tray=AsyncMock(return_value=True),
+        retract_empty=AsyncMock(),
+    )
+
+    class RecoverRobot(PickRobot):
+        async def handle_command(self, command):
+            if command.command == "recover":
+                return await Robot.recover(SimpleNamespace(_tool=tool), command.axes)
+            return await super().handle_command(command)
+
+    async with _crashed_by_grip_fault(GRIP_IO_BOX_FAILED_CODE) as (worker, events, _failure):
+        worker._robot = RecoverRobot(None)
+        await worker.enqueue_command(RecoverCommand())
+        refused = await _next_event(events, lambda e: e.get("command") == "recover")
+
+        assert refused["code"] == TRAY_ON_TOOL_CODE
+        assert worker._is_crashed is True
+        tool._gs.close.assert_not_awaited()
+        tool.retract_empty.assert_not_awaited()
 
 
 @pytest.mark.parametrize("failure_code", [GRIP_PICK_FAILED_CODE, GRIP_IO_BOX_FAILED_CODE])

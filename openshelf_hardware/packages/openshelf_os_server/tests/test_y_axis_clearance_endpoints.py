@@ -201,7 +201,7 @@ async def test_cell_calibration_y_jog_allows_small_steps_with_z_in_the_cell_but_
 	calibration._current_position = calibration.PositionResponse(x=100.0, y=300.0, z_offset=0.0, slide_extension=3.0)
 
 	with patch("openshelf_os_server.routers.calibration.get_robot_worker", AsyncMock(return_value=worker)), \
-		patch("openshelf_os_server.routers.calibration._clear_motors_for_move", AsyncMock()):
+		patch("openshelf_os_server.routers.calibration._clear_motors_for_move", AsyncMock()), patch("openshelf_os_server.routers.calibration._refuse_latched_alarms", AsyncMock()):
 		step = await client.post("/api/calibration/jog", json={"axis": "y", "delta": 20.0})
 		tool._my.get_position.return_value = 319.98
 		jump = await client.post("/api/calibration/jog", json={"axis": "y", "delta": 50.0})
@@ -230,7 +230,7 @@ async def test_iobox_move_ends_the_cell_session_so_cell_jogs_cannot_drive_y_in_t
 	)
 
 	with patch("openshelf_os_server.routers.calibration.get_robot_worker", AsyncMock(return_value=worker)), \
-		patch("openshelf_os_server.routers.calibration._clear_motors_for_move", AsyncMock()), \
+		patch("openshelf_os_server.routers.calibration._clear_motors_for_move", AsyncMock()), patch("openshelf_os_server.routers.calibration._refuse_latched_alarms", AsyncMock()), \
 		patch("openshelf_os_server.routers.calibration._retract_tool_for_move", AsyncMock()):
 		moved = await client.post("/api/calibration/iobox/move", params={"position": "high"})
 		tool._ms._cur_pos = 120.0
@@ -259,7 +259,7 @@ async def test_iobox_y_jog_refuses_an_extended_tool_without_an_iobox_move(
 	calibration._iobox_session_position = None
 
 	with patch("openshelf_os_server.routers.calibration.get_robot_worker", AsyncMock(return_value=worker)), \
-		patch("openshelf_os_server.routers.calibration._clear_motors_for_move", AsyncMock()):
+		patch("openshelf_os_server.routers.calibration._clear_motors_for_move", AsyncMock()), patch("openshelf_os_server.routers.calibration._refuse_latched_alarms", AsyncMock()):
 		refused = await client.post("/api/calibration/iobox/jog", json={"position": "low", "axis": "y", "delta": 1.0})
 		calibration._iobox_session_position = "low"
 		allowed = await client.post("/api/calibration/iobox/jog", json={"position": "low", "axis": "y", "delta": 1.0})
@@ -286,7 +286,7 @@ async def test_iobox_y_jog_with_a_retracted_tool_does_not_need_a_readable_x(
 	calibration._iobox_session_position = "low"
 
 	with patch("openshelf_os_server.routers.calibration.get_robot_worker", AsyncMock(return_value=worker)), \
-		patch("openshelf_os_server.routers.calibration._clear_motors_for_move", AsyncMock()):
+		patch("openshelf_os_server.routers.calibration._clear_motors_for_move", AsyncMock()), patch("openshelf_os_server.routers.calibration._refuse_latched_alarms", AsyncMock()):
 		response = await client.post("/api/calibration/iobox/jog", json={"position": "low", "axis": "y", "delta": 1.0})
 
 	assert response.status_code == 200
@@ -323,7 +323,7 @@ async def test_iobox_y_jog_caps_cumulative_extended_drift_outside_pickup_window(
 	calibration._iobox_session_position = "high"
 
 	with patch("openshelf_os_server.routers.calibration.get_robot_worker", AsyncMock(return_value=worker)), \
-		patch("openshelf_os_server.routers.calibration._clear_motors_for_move", AsyncMock()):
+		patch("openshelf_os_server.routers.calibration._clear_motors_for_move", AsyncMock()), patch("openshelf_os_server.routers.calibration._refuse_latched_alarms", AsyncMock()):
 		# Fine-tuning up to the +20 mm margin (420 mm) passes.
 		at_margin = await client.post("/api/calibration/iobox/jog", json={"position": "high", "axis": "y", "delta": 20.0})
 		tool._my.get_position.return_value = 420.0
@@ -360,7 +360,7 @@ async def test_uncalibrated_iobox_y_jog_anchors_extended_steps_to_last_retracted
 	calibration._iobox_retracted_y_anchor = 0.0
 
 	with patch("openshelf_os_server.routers.calibration.get_robot_worker", AsyncMock(return_value=worker)), \
-		patch("openshelf_os_server.routers.calibration._clear_motors_for_move", AsyncMock()):
+		patch("openshelf_os_server.routers.calibration._clear_motors_for_move", AsyncMock()), patch("openshelf_os_server.routers.calibration._refuse_latched_alarms", AsyncMock()):
 		# Move retracted to the IO box height during first-time setup.
 		setup_move = await client.post("/api/calibration/iobox/jog", json={"position": "low", "axis": "y", "delta": 467.0})
 		tool._my.get_position.return_value = 467.0
@@ -393,7 +393,7 @@ async def test_half_calibrated_iobox_y_jog_anchors_to_last_retracted_move_not_a_
 	calibration._iobox_retracted_y_anchor = 380.0
 
 	with patch("openshelf_os_server.routers.calibration.get_robot_worker", AsyncMock(return_value=worker)), \
-		patch("openshelf_os_server.routers.calibration._clear_motors_for_move", AsyncMock()):
+		patch("openshelf_os_server.routers.calibration._clear_motors_for_move", AsyncMock()), patch("openshelf_os_server.routers.calibration._refuse_latched_alarms", AsyncMock()):
 		fine_tune = await client.post("/api/calibration/iobox/jog", json={"position": "high", "axis": "y", "delta": -20.0})
 		tool._my.get_position.return_value = 360.0
 		drift = await client.post("/api/calibration/iobox/jog", json={"position": "high", "axis": "y", "delta": -5.0})
@@ -425,7 +425,7 @@ async def test_cell_calibration_y_jog_scope_binds_the_hard_guard_not_an_unbounde
 	tool._my.move_to_position = AsyncMock(side_effect=move_checking_scope)
 
 	with patch("openshelf_os_server.routers.calibration.get_robot_worker", AsyncMock(return_value=worker)), \
-		patch("openshelf_os_server.routers.calibration._clear_motors_for_move", AsyncMock()):
+		patch("openshelf_os_server.routers.calibration._clear_motors_for_move", AsyncMock()), patch("openshelf_os_server.routers.calibration._refuse_latched_alarms", AsyncMock()):
 		response = await client.post("/api/calibration/jog", json={"axis": "y", "delta": 10.0})
 
 	assert response.status_code == 200
@@ -516,7 +516,7 @@ async def test_iobox_test_lifts_y_inside_bounded_scope_without_retracting_first(
 	)
 
 	with patch("openshelf_os_server.routers.calibration.get_robot_worker", AsyncMock(return_value=worker)), \
-		patch("openshelf_os_server.routers.calibration._clear_motors_for_move", AsyncMock()):
+		patch("openshelf_os_server.routers.calibration._clear_motors_for_move", AsyncMock()), patch("openshelf_os_server.routers.calibration._refuse_latched_alarms", AsyncMock()):
 		response = await client.post("/api/calibration/iobox/test")
 
 	assert response.status_code == 200
@@ -565,7 +565,7 @@ async def test_iobox_test_refuses_an_uncalibrated_pickup_low_before_moving(
 	)
 
 	with patch("openshelf_os_server.routers.calibration.get_robot_worker", AsyncMock(return_value=worker)), \
-		patch("openshelf_os_server.routers.calibration._clear_motors_for_move", AsyncMock()):
+		patch("openshelf_os_server.routers.calibration._clear_motors_for_move", AsyncMock()), patch("openshelf_os_server.routers.calibration._refuse_latched_alarms", AsyncMock()):
 		response = await client.post("/api/calibration/iobox/test")
 
 	assert response.status_code == 400

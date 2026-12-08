@@ -1,12 +1,13 @@
 import asyncio
-from typing import Awaitable, Callable, Optional
+import contextlib
+from typing import AsyncIterator, Awaitable, Callable, Optional
 
 from hardware.controller import SharedModbusController as Controller
 from hardware.exceptions import MotorError as HardwareMotorError
 from hardware.motor import Motor
 from hardware.curtain import CurtainSensor, CurtainMonitor
 from openshelf_os.exceptions import (
-    IOBoxError, MotorError, ConfigError
+    IOBoxError, IODoorClearanceError, MotorError, ConfigError
 )
 import openshelf_os.common as c
 from openshelf_os.common import load_config_file
@@ -108,6 +109,8 @@ class IOBox:
         self._door_home_verify_tolerance_mm: float = DOOR_HOME_VERIFY_TOLERANCE_MM
         self._door_zero_position_tolerance_mm: float = DOOR_ZERO_POSITION_TOLERANCE_MM
         self._door_motion_lock = asyncio.Lock()
+        # (unhomed axes, extended axes) of the tool axes the door must clear; None skips the check.
+        self._tool_clearance_problems: Optional[Callable[[], Awaitable[tuple[list[str], list[str]]]]] = None
         # Set when the end-of-cycle door home fails, so the next cycle homes before it moves an item.
         self._door_home_pending = False
 
@@ -289,6 +292,33 @@ class IOBox:
     def set_light_curtain_bypassed(self, enabled: bool) -> None:
         self._light_curtain_bypassed = enabled
 
+    def set_tool_clearance_check(
+        self, problems: Optional[Callable[[], Awaitable[tuple[list[str], list[str]]]]]
+    ) -> None:
+        self._tool_clearance_problems = problems
+
+    async def _require_tool_clear(self, operation: str) -> None:
+        """Refuse door motion unless stage and Z are verified retracted, as the fridge door does:
+        the door could close onto an extended tool. A failed read refuses too."""
+        problems_check = getattr(self, "_tool_clearance_problems", None)
+        if problems_check is None:
+            return
+        try:
+            unhomed, extended = await problems_check()
+        except Exception as exc:
+            raise IODoorClearanceError(f"IO door {operation} refused: tool position unread") from exc
+        problems = [f"{axis} is not homed" for axis in unhomed] + extended
+        if problems:
+            raise IODoorClearanceError(f"IO door {operation} refused: " + "; ".join(problems))
+
+    @contextlib.asynccontextmanager
+    async def door_held_for_tool(self) -> AsyncIterator[None]:
+        """Hold the door motion lock while the tool works inside the IO box, so the poller's
+        bad-reading recovery defers instead of homing (closing) the door onto it. close_door and
+        home_door take the same lock, so the hold ends before either runs, faults included."""
+        async with self._door_motion_lock:
+            yield
+
     def _is_door_motion_safety_explicitly_clear(self) -> bool:
         if self._curtain_state is not False or self._md is None:
             return False
@@ -397,6 +427,7 @@ class IOBox:
 
         try:
             async with self._door_motion_lock:
+                await self._require_tool_clear("open")
                 while (
                     self._curtain_state
                     and self._safety_guard_bypassed is False
@@ -424,6 +455,7 @@ class IOBox:
 
         try:
             async with self._door_motion_lock:
+                await self._require_tool_clear("close")
                 door_cfg = self._params.motors.by_name("door")
                 await self._home_door_if_unhomed()
                 await self._move_door_with_retry(
@@ -461,6 +493,7 @@ class IOBox:
         self._door_home_pending = True
         try:
             async with self._door_motion_lock:
+                await self._require_tool_clear("home")
                 # An unhomed drive counts from wherever power-up found the door, so a
                 # positional close could drive it into the open end stop instead.
                 if not self._curtain_state and self._md.is_homed() is True:
@@ -667,6 +700,9 @@ class IOBox:
                 # the next door move homes it first.
                 self._md.invalidate_position()
                 self._cache_door_open_while_unhomed()
+                # Homing closes the door; never onto a tool that is not verified out of the box.
+                # Refused, the door stays unhomed and reads open until the next door move homes it.
+                await self._require_tool_clear("recovery home")
                 await self._home_door_and_cache_closed()
                 self._logger.info("Door motor homed successfully after bad readings")
         except Exception as home_exc:

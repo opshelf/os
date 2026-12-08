@@ -77,11 +77,11 @@ async def test_lifespan_recovers_workflows_before_hardware_init_failure(monkeypa
 
 @pytest.mark.anyio
 @pytest.mark.parametrize(
-    ("has_active_bin_workflow", "expected_home_on_init"),
-    [(False, True), (True, False)],
+    ("has_active_bin_workflow", "restarted_mid_motion", "expected_home_on_init"),
+    [(False, False, True), (True, False, False), (False, True, False)],
 )
 async def test_robot_initialization_checks_recovered_bin_workflows_before_configuring_motion(
-    monkeypatch, has_active_bin_workflow, expected_home_on_init,
+    monkeypatch, has_active_bin_workflow, restarted_mid_motion, expected_home_on_init,
 ):
     events: list[str] = []
     robot = MagicMock()
@@ -114,6 +114,8 @@ async def test_robot_initialization_checks_recovered_bin_workflows_before_config
     monkeypatch.setattr(robot_module, "_barcode_enabled", lambda: False)
     monkeypatch.setattr(robot_module, "_printer_enabled", lambda: False)
     monkeypatch.setattr(robot_module, "_home_on_init_enabled", lambda: True)
+    monkeypatch.setattr(robot_module, "interrupted_mid_motion", lambda: restarted_mid_motion)
+    monkeypatch.setattr(robot_module, "_interrupted_bin_crash_reason", AsyncMock(return_value=None))
     monkeypatch.setattr(robot_module, "robot_worker", None)
     monkeypatch.setattr(robot_module, "robot_instance", None)
     monkeypatch.setattr(robot_module, "event_listener", None)
@@ -137,8 +139,17 @@ async def test_robot_initialization_checks_recovered_bin_workflows_before_config
             "Automatic homing disabled on initialization",
             axes=sorted(robot_module.CRITICAL_MOTOR_COMPONENTS),
         )
+        worker.set_crash_state.assert_not_called()
+    elif restarted_mid_motion:
+        # The operator resets a robot that stopped mid-command; nothing homes on its own.
+        worker.set_needs_home.assert_called_once_with(
+            robot_module.SERVICE_RESTARTED_MID_MOTION_REASON,
+            axes=sorted(robot_module.CRITICAL_MOTOR_COMPONENTS),
+        )
+        worker.set_crash_state.assert_called_once_with(robot_module.SERVICE_RESTARTED_MID_MOTION_REASON)
     else:
         worker.set_needs_home.assert_not_called()
+        worker.set_crash_state.assert_not_called()
 
 
 @pytest.mark.anyio

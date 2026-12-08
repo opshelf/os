@@ -20,7 +20,7 @@ from openshelf_os.common import Parameters
 from openshelf_os.config.settings import DemoFridgeDoorPositionsSettings
 from openshelf_os.exceptions import FridgeSafetyError
 from openshelf_os.tool import TOOL_AXES, require_grip
-from openshelf_os.robot.worker import axis_named_in, fault_needs_home_axes, is_rotation_clearance_refusal
+from openshelf_os.robot.worker import axis_named_in, fault_needs_home_axes, grip_fault_in, is_rotation_clearance_refusal
 from openshelf_os.storage import (
 	CalibrationCoordinate,
 	Cell,
@@ -37,6 +37,7 @@ from openshelf_os.exceptions import (
 	ConfigError,
 	GripVerificationError,
 	IOBoxError,
+	IODoorClearanceError,
 	MotorError,
 	MovementError,
 	RotationClearanceError,
@@ -484,6 +485,34 @@ async def _clear_motors_for_move(
 		await _clear_motor_alarm(tool._mr)
 
 
+async def _refuse_latched_alarms(tool) -> None:
+	"""Refuse a sequence while a tool drive holds an alarm: clearing it here would hide the fault
+	that latched it and move on an axis whose position nobody has checked."""
+	for motor in (tool._mx, tool._my, tool._mg, tool._ms, tool._mr):
+		if motor is None:
+			continue
+		try:
+			motor.ensure_not_faulted()
+			alarm_code = await motor.get_param("Current alarm")
+		except Exception as exc:
+			logger.warning("Calibration refused: motor %s fault or alarm read failed", getattr(motor, "_motor_id", None), exc_info=exc)
+			raise api_error(status.HTTP_409_CONFLICT, "motor_alarm_latched") from exc
+		if alarm_code:
+			logger.warning("Calibration refused: motor %s alarm %s", getattr(motor, "_motor_id", None), alarm_code)
+			raise api_error(status.HTTP_409_CONFLICT, "motor_alarm_latched")
+
+
+async def _open_iobox_door_or_raise(worker, io, action_code: str) -> None:
+	"""Open the IO door before the tool goes in; a door that did not open stops the sequence."""
+	try:
+		await io.open_door()
+	except IODoorClearanceError as e:
+		logger.warning("IO door open refused", exc_info=e)
+		raise api_error(status.HTTP_409_CONFLICT, "io_door_tool_not_retracted") from e
+	except (IOBoxError, MotorError, HardwareMotorError) as e:
+		await _raise_motor_error(worker, action_code, e, axes=["door"])
+
+
 async def _retract_tool_for_move(
 	tool,
 	worker,
@@ -540,16 +569,16 @@ async def _raise_motor_error(
 	renders the pair in its own language. The exception itself reaches the log."""
 	composed = {"action_code": action_code, **(params or {})}
 	if axes is None:
-		if isinstance(exc, GripVerificationError):
-			# A grip miss keeps every position: open the fingers and withdraw instead of homing.
-			try:
-				await worker._robot.recover(fault_needs_home_axes(worker._robot, exc) or None)
-			except Exception as recover_error:
-				logger.warning(action_code, exc_info=exc)
-				await _raise_motor_error(worker, "tool_recover_failed", recover_error)
+		grip_fault = grip_fault_in(exc)
+		if grip_fault is not None:
+			# The tray may hang on the fingers: nothing moves until the operator has looked and
+			# recovers the tool, exactly as after a grip fault in a queued command.
+			worker.record_grip_fault(grip_fault)
+			await worker.refresh_tray_on_tool()
+			await worker.get_status_snapshot(force_refresh=True)
 			raise HTTPException(
 				status_code=status.HTTP_409_CONFLICT,
-				detail=_build_error_detail(exc.failure_code, params=composed),
+				detail=_build_error_detail(grip_fault.failure_code, params=composed),
 			) from exc
 		if is_rotation_clearance_refusal(exc):
 			# Nothing moved; only a sibling motor the run cancelled has to home.
@@ -2364,16 +2393,13 @@ async def move_to_iobox_position(position: IOBoxPositionName) -> IOBoxPositionRe
 	_current_position = None
 	async with manual_motion_guard("calibration_iobox_move", worker=worker):
 		try:
-			await _clear_motors_for_move(tool, gantry=True, gripper=True, stage=True, rotation=True)
+			await _refuse_latched_alarms(tool)
 			await _retract_tool_for_move(tool, worker)
 			await tool.rotate_to_position("front", restore_x=False)
 		except (MotorError, HardwareMotorError) as e:
 			await _raise_motor_error(worker, "robot_move_to_iobox_failed", e, axes=["rotate"])
 
-		try:
-			await io.open_door()
-		except (IOBoxError, MotorError, HardwareMotorError) as e:
-			logger.warning(f"Door open failed (continuing): {e}", exc_info=e)
+		await _open_iobox_door_or_raise(worker, io, "robot_move_to_iobox_failed")
 
 		try:
 			await tool.move(AxisCoordinate(x, y))
@@ -2537,16 +2563,13 @@ async def test_iobox_sequence(with_gripper: bool = False):
 
 	async with manual_motion_guard("calibration_iobox_test", worker=worker):
 		try:
-			await _clear_motors_for_move(tool, gantry=True, gripper=True, stage=True, rotation=True)
+			await _refuse_latched_alarms(tool)
 			await _retract_tool_for_move(tool, worker)
 			await tool.rotate_to_position("front", restore_x=False)
 		except (MotorError, HardwareMotorError) as e:
 			await _raise_motor_error(worker, "iobox_test_failed", e)
 
-		try:
-			await io.open_door()
-		except (IOBoxError, MotorError, HardwareMotorError) as e:
-			logger.warning(f"Door open failed (continuing): {e}", exc_info=e)
+		await _open_iobox_door_or_raise(worker, io, "iobox_test_failed")
 
 		try:
 			await tool.move(AxisCoordinate(iobox_current.pickup_low_x, iobox_current.pickup_low_y))
@@ -2616,16 +2639,13 @@ async def test_iobox_multi_item_cycle():
 
 	async with manual_motion_guard("calibration_iobox_multi_item_test", worker=worker):
 		try:
-			await _clear_motors_for_move(tool, gantry=True, gripper=True, stage=True, rotation=True)
+			await _refuse_latched_alarms(tool)
 			await _retract_tool_for_move(tool, worker)
 			await tool.rotate_to_position("front", restore_x=False)
 		except (MotorError, HardwareMotorError) as e:
 			await _raise_motor_error(worker, "iobox_multi_item_test_failed", e)
 
-		try:
-			await io.open_door()
-		except (IOBoxError, MotorError, HardwareMotorError) as e:
-			logger.warning(f"Door open failed (continuing): {e}", exc_info=e)
+		await _open_iobox_door_or_raise(worker, io, "iobox_multi_item_test_failed")
 
 		try:
 			await tool.release("multi-item test start release")

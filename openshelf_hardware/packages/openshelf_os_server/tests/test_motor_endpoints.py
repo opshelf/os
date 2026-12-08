@@ -584,6 +584,9 @@ class _InterlockRobot:
 	async def read_tray_held(self) -> bool:
 		return False
 
+	async def release_gripper(self) -> None:
+		self.released = True
+
 	async def get_status(self) -> None:
 		return None
 
@@ -670,6 +673,55 @@ async def test_crashed_blocked_interlock_rejects_move_immediately_and_allows_rec
 			assert robot._motors["x_axis"].homed is True
 			assert worker._is_crashed is False
 			assert safety.blocked is False
+	finally:
+		RobotWorker._instance = None
+
+
+@pytest.mark.anyio
+async def test_crash_refuses_manual_motion_unless_confirmed_and_keeps_recovery_reachable(
+	client: AsyncClient,
+) -> None:
+	"""A crash does not block the interlock, so before it refused nothing: debug moves ran on a
+	robot the code no longer trusts. Now they need the operator's confirmation, while release and
+	home stay open; a confirmed move that faults leaves its axis needing a home."""
+	from hardware.curtain import MotionSafetyInterlock
+	from openshelf_os.robot.worker import RobotWorker
+
+	safety = MotionSafetyInterlock()
+	robot = _InterlockRobot(safety)
+	RobotWorker._instance = None
+	worker = RobotWorker(robot)
+	try:
+		worker.set_crash_state("Movement failed for motor 1 (status=FAULT)")
+		assert safety.blocked is False
+
+		with patch("openshelf_os_server.routers.robot.get_settings", return_value=_mock_settings()), \
+			patch("openshelf_os_server.routers.robot.get_robot_worker", return_value=worker):
+			refused = await client.post("/api/robot/debug/motors/x_axis/move", json={"position_mm": 120.0})
+			assert refused.status_code == 409
+			assert refused.json()["detail"]["code"] == "robot_crashed"
+
+			confirmed = await client.post(
+				"/api/robot/debug/motors/x_axis/move", json={"position_mm": 120.0, "allow_crashed": True}
+			)
+			assert confirmed.status_code == 200
+
+			robot._motors["x_axis"].move_to_position = AsyncMock(
+				side_effect=MotorError("Movement failed for motor 1 (status=FAULT)")
+			)
+			faulted = await client.post(
+				"/api/robot/debug/motors/x_axis/move", json={"position_mm": 130.0, "allow_crashed": True}
+			)
+			assert faulted.status_code == 503
+			assert worker.needs_home_axes() == ["x_axis"]
+
+			released = await client.post("/api/robot/gripper?state=release")
+			assert released.status_code == 200
+			assert robot.released is True
+
+			home = await client.post("/api/robot/debug/motors/x_axis/home")
+			assert home.status_code == 200
+			assert worker._is_crashed is False
 	finally:
 		RobotWorker._instance = None
 

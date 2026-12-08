@@ -1,3 +1,4 @@
+import contextlib
 import asyncio
 import logging
 from types import SimpleNamespace
@@ -104,6 +105,8 @@ async def test_io_cycle_homes_the_door_first_and_survives_a_failed_final_home(cy
             return step
 
     class Io:
+        door_held_for_tool = staticmethod(contextlib.nullcontext)
+
         async def ensure_door_homed(self) -> None:
             calls.append("ensure_door_homed")
 

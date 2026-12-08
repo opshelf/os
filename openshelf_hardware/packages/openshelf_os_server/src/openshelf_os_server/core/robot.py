@@ -29,7 +29,7 @@ from openshelf_os_server.core.printer_status import PrinterStatusProbeError, pro
 from openshelf_os_server.core.robot_events import RobotEventListener
 from openshelf_os_server.core.storage import StorageService
 from openshelf_os_server.core.bin_storage import BinStorageService, reserved_bin_locations
-from openshelf_os_server.core.command_lifecycle import handle_worker_lifecycle
+from openshelf_os_server.core.command_lifecycle import handle_worker_lifecycle, interrupted_mid_motion
 from openshelf_os_server.core.manual_motion import get_manual_motion_operation
 from openshelf_os_server.database.session import AsyncSessionLocal
 from openshelf_os_server.settings import check_config_requirements, get_root_config
@@ -43,6 +43,9 @@ robot_initialization_error: Optional[str] = None
 robot_initialization_error_type: Optional[str] = None
 CRITICAL_MOTOR_COMPONENTS = {"x_axis", "y_axis", "z_axis", "stage", "rotate", "door"}
 BARCODE_CONNECT_TIMEOUT_S = 5.0
+SERVICE_RESTARTED_MID_MOTION_REASON = (
+    "The service restarted while the robot was running a command. Check the robot, then reset it."
+)
 
 
 def _barcode_enabled() -> bool:
@@ -243,9 +246,14 @@ async def init_robot_worker() -> None:
         _capture_init_exception(e)
         return
 
-    home_on_init = _home_on_init_enabled() and not has_active_bin_workflow
+    # A restart in the middle of a command left the tool wherever it stopped, possibly extended
+    # into the IO box or holding a tray: no axis moves until the operator has looked and reset.
+    restarted_mid_motion = interrupted_mid_motion()
+    home_on_init = _home_on_init_enabled() and not has_active_bin_workflow and not restarted_mid_motion
     try:
         startup_home_skip_reason = await robot.configure(isolate=True, home_on_init=home_on_init)
+        if restarted_mid_motion is True and startup_home_skip_reason is None:
+            startup_home_skip_reason = SERVICE_RESTARTED_MID_MOTION_REASON
         if startup_home_skip_reason is not None:
             home_on_init = False
         logger.info("Built Robot")
@@ -284,6 +292,8 @@ async def init_robot_worker() -> None:
             logger.warning("interrupted_bin_query_failed: %s", e, exc_info=True)
         if interrupted_reason is not None:
             worker.set_crash_state(interrupted_reason)
+        elif restarted_mid_motion is True:
+            worker.set_crash_state(SERVICE_RESTARTED_MID_MOTION_REASON)
         logger.info("Got Instance")
         await worker.connect()
         logger.info("Robot worker connected")

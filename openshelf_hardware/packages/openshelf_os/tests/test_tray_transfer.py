@@ -1,4 +1,5 @@
 """A tray return must hold the tray at grip and after retract."""
+import contextlib
 import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, call
@@ -28,6 +29,7 @@ def build_robot():
         open=AsyncMock(return_value=gripped), close=AsyncMock(), read_state=AsyncMock(return_value=gripped),
     )
     io = SimpleNamespace(**{name: AsyncMock() for name in ('open_door', 'close_door', 'home_door', 'ensure_door_homed')})
+    io.door_held_for_tool = contextlib.nullcontext
     for name, method in vars(tool).items():
         if isinstance(method, AsyncMock):
             operations.attach_mock(method, name)

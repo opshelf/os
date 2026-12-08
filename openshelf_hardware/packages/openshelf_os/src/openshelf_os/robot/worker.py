@@ -54,6 +54,7 @@ from openshelf_os.exceptions import (
     RotationClearanceError,
     YAxisClearanceError,
     ToolError,
+    TrayOnToolError,
 )
 
 logger = logging.getLogger(__name__)
@@ -198,6 +199,17 @@ def _is_caused_by(err: BaseException, cls: type[BaseException]) -> bool:
             return True
         current = current.__cause__
     return False
+
+
+def grip_fault_in(err: BaseException) -> Optional[GripVerificationError]:
+    """The grip fault in err's cause chain, if any: a grip lost during a move reaches the caller
+    wrapped as the move's MovementError."""
+    current: Optional[BaseException] = err
+    while current is not None:
+        if isinstance(current, GripVerificationError):
+            return current
+        current = current.__cause__
+    return None
 
 
 def is_rotation_clearance_refusal(err: BaseException) -> bool:
@@ -1680,6 +1692,11 @@ class RobotWorker:
         except Exception as err:
             logger.warning("Command execution error: %s", err, exc_info=err)
 
+            if isinstance(err, TrayOnToolError):
+                # Refused before moving, like the admission check: no fault, no crash.
+                await self._publish_command_failure(command, TRAY_ON_TOOL_ERROR, operation, code=TRAY_ON_TOOL_CODE)
+                return
+
             # Gripper feedback that did not confirm its object is a failed pick, not a broken
             # machine: the gantry never lost position, so only the tool (plus the IO box door when
             # the tray was in the IO box) has to home before the operator can resume.
@@ -1804,6 +1821,12 @@ class RobotWorker:
         if is_hardware_fault:
             return "HardwareFault"
         return "CommandExecutionError"
+
+    def record_grip_fault(self, err: GripVerificationError) -> None:
+        """A grip fault outside the queue (calibration) leaves the state a queued one does: crash
+        with the grip code and needs-home only for what lost position, so the operator recovers."""
+        self._set_fault_needs_home(err, is_grip_fault=True, is_hardware_fault=True)
+        self.set_crash_state(str(err), code=err.failure_code if self._needs_home_unknown is False else None)
 
     def _set_fault_needs_home(self, err: Exception, *, is_grip_fault: bool, is_hardware_fault: bool) -> None:
         if is_grip_fault:

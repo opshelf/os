@@ -19,8 +19,8 @@ from hardware.servo import GripState, Servo
 from openshelf_os.common import load_config_file
 from openshelf_os.exceptions import (
     MotorError, ConfigError,
-    GripperError, GripVerificationError, MovementError, MotorWaitTimeoutError, RotationClearanceError,
-    YAxisClearanceError,
+    GripperError, GripVerificationError, MotionInvariantError, MovementError, MotorWaitTimeoutError,
+    RotationClearanceError, YAxisClearanceError,
     FridgeSafetyError,
     GRIP_DROPPED_CODE, GRIP_PICK_FAILED_CODE, GRIP_RELEASE_FAILED_CODE
 )
@@ -577,6 +577,24 @@ class Tool:
                 if state.activated is True:
                     self._gs.holding = state.holding
         return self._gs.holding is True
+
+    async def may_hold_tray(self) -> bool:
+        """Whether the tool may hold a tray: the last grip command opened the fingers, a read shows
+        contact, or the gripper cannot be read. Motion that would drag a held tray (a recovery home,
+        a release) stops on True. With object detection off the last grip command alone decides."""
+        if self._params.gripper.enabled is False:
+            return False
+        if self._gs.holding is True:
+            return True
+        if self.is_grip_detection_enabled is False:
+            return False
+        try:
+            state = await self._gs.read_state()
+        except Exception as e:
+            self._logger.warning("Gripper read failed; the tool may hold a tray", exc_info=e)
+            return True
+        # Until activated (e.g. after a power loss) gOBJ means nothing, so it proves no empty tool.
+        return state.activated is False or state.holding
 
     async def _found_tray_on_tool(self) -> bool:
         is_held = await self.read_tray_held()
@@ -2030,6 +2048,9 @@ class Tool:
                     await motor.move_to_position(target_mm)
                 else:
                     await motor.move_to_position(target_mm, rpm=rpm, accel=accel)
+            except (GripVerificationError, MotionInvariantError):
+                # An invariant trip stopped the tool on purpose; homing now would drag the tray.
+                raise
             except Exception as error:
                 move_error = error
 
@@ -2041,6 +2062,12 @@ class Tool:
                 f"{axis_name} retract stopped outside rotation clearance "
                 f"({position_mm:.3f} > {maximum_mm:.3f})"
             )
+
+        if await self.may_hold_tray() is True:
+            # A snagged tray is exactly the case a recovery home would drag along.
+            raise MovementError(
+                f"{axis_name} retract failed with a tray possibly held; not homing: {move_error}"
+            ) from move_error
 
         self._logger.warning(
             "%s retract failed clearance verification; homing as recovery",
