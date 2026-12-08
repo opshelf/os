@@ -1,7 +1,9 @@
 import asyncio
 import contextlib
 import contextvars
+from dataclasses import dataclass
 import logging
+import math
 import time
 
 import openshelf_os.common as c
@@ -42,11 +44,17 @@ DEFAULT_ROTATION_Z_MAX_EXTENSION_MM = 5.0
 Y_STARTUP_HOME_CLEARANCE_MM = 10.0
 Y_STARTUP_HOME_PEAK_CURRENT = 30
 
+@dataclass(frozen=True)
+class _ExtendedYMotionScope:
+    reason: str
+    y_bounds: Optional[tuple[float, float]] = None
+
+
 # Set only by the moves that run Y with the tool deliberately extended (IO box transfer, laser
 # scan mode, bounded calibration jogs, developer-confirmed overrides). Tasks created inside the
 # scope inherit it, so it must cover the whole move including its wait.
-_extended_y_motion_reason: contextvars.ContextVar[Optional[str]] = contextvars.ContextVar(
-    "extended_y_motion_reason", default=None
+_extended_y_motion_scope: contextvars.ContextVar[Optional[_ExtendedYMotionScope]] = contextvars.ContextVar(
+    "extended_y_motion_scope", default=None
 )
 
 
@@ -1145,18 +1153,97 @@ class Tool:
                 axes.append(axis)
         return axes
 
+    @staticmethod
+    def _validate_y_bounds(y_bounds: tuple[float, float]) -> tuple[float, float]:
+        if isinstance(y_bounds, (tuple, list)) is False or len(y_bounds) != 2:
+            raise ValueError("Extended Y-axis motion bounds must be a (min_y, max_y) pair")
+        low_raw, high_raw = y_bounds
+        if isinstance(low_raw, bool) or isinstance(high_raw, bool):
+            raise ValueError("Extended Y-axis motion bounds must be finite numbers")
+        try:
+            min_y = float(low_raw)
+            max_y = float(high_raw)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("Extended Y-axis motion bounds must be finite numbers") from exc
+        if not math.isfinite(min_y) or not math.isfinite(max_y):
+            raise ValueError("Extended Y-axis motion bounds must be finite numbers")
+        if min_y > max_y:
+            raise ValueError(
+                f"Extended Y-axis motion bounds are inverted: {min_y:.3f}mm > {max_y:.3f}mm"
+            )
+        return (min_y, max_y)
+
     @contextlib.contextmanager
-    def allow_extended_y_motion(self, reason: str):
-        """Let Y move with the stage or Z extended inside this scope; the guard still runs elsewhere."""
-        token = _extended_y_motion_reason.set(reason)
-        self._logger.info("Y-axis tool clearance guard bypassed: %s", reason)
+    def allow_extended_y_motion(
+        self,
+        reason: str,
+        *,
+        y_bounds: Optional[tuple[float, float]] = None,
+    ):
+        """Let Y move with the stage or Z extended inside this scope; the guard still runs elsewhere.
+
+        When `y_bounds=(min_y, max_y)` is set, `assert_y_axis_clearance` accepts only finite
+        absolute targets inside `[min_y, max_y]` and refuses unbounded moves such as `jog()` or
+        `home()`. A nested scope can narrow an outer bounded window, never widen or drop it.
+        """
+        validated_bounds = None if y_bounds is None else self._validate_y_bounds(y_bounds)
+        parent = _extended_y_motion_scope.get()
+        effective_bounds = validated_bounds
+        if parent is not None and parent.y_bounds is not None:
+            if validated_bounds is None:
+                effective_bounds = parent.y_bounds
+            else:
+                low = max(parent.y_bounds[0], validated_bounds[0])
+                high = min(parent.y_bounds[1], validated_bounds[1])
+                if low > high:
+                    raise ValueError(
+                        f"Nested extended Y-axis motion bounds [{validated_bounds[0]:.3f}, {validated_bounds[1]:.3f}]mm "
+                        f"do not overlap active bounds [{parent.y_bounds[0]:.3f}, {parent.y_bounds[1]:.3f}]mm"
+                    )
+                effective_bounds = (low, high)
+        token = _extended_y_motion_scope.set(_ExtendedYMotionScope(reason=reason, y_bounds=effective_bounds))
+        if effective_bounds is None:
+            self._logger.info("Y-axis tool clearance guard bypassed: %s", reason)
+        else:
+            self._logger.info(
+                "Y-axis tool clearance guard bounded to [%.3f, %.3f]mm: %s",
+                effective_bounds[0],
+                effective_bounds[1],
+                reason,
+            )
         try:
             yield
         finally:
-            _extended_y_motion_reason.reset(token)
+            _extended_y_motion_scope.reset(token)
 
     async def assert_y_axis_clearance(self, target_mm: Optional[float] = None) -> None:
-        if _extended_y_motion_reason.get() is not None:
+        scope = _extended_y_motion_scope.get()
+        if scope is not None:
+            if scope.y_bounds is None:
+                return
+            min_y, max_y = scope.y_bounds
+            if target_mm is None:
+                raise YAxisClearanceError(
+                    f"Unsafe y_axis motion ({scope.reason}): unbounded motion (jog/home) is not allowed "
+                    f"while y_axis is restricted to [{min_y:.3f}, {max_y:.3f}]mm"
+                )
+            if isinstance(target_mm, bool):
+                raise YAxisClearanceError(
+                    f"Unsafe y_axis motion ({scope.reason}): invalid target {target_mm!r} "
+                    f"outside allowed window [{min_y:.3f}, {max_y:.3f}]mm"
+                )
+            try:
+                target = float(target_mm)
+            except (TypeError, ValueError) as exc:
+                raise YAxisClearanceError(
+                    f"Unsafe y_axis motion ({scope.reason}): invalid target {target_mm!r} "
+                    f"outside allowed window [{min_y:.3f}, {max_y:.3f}]mm"
+                ) from exc
+            if not math.isfinite(target) or target < min_y or target > max_y:
+                raise YAxisClearanceError(
+                    f"Unsafe y_axis target {target_mm!r} ({scope.reason}): "
+                    f"outside allowed window [{min_y:.3f}, {max_y:.3f}]mm"
+                )
             return
         unhomed, extended = await self.tool_clearance_problems()
         problems = [f"{axis} is not homed" for axis in unhomed] + extended

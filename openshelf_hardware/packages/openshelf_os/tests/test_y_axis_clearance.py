@@ -2,15 +2,19 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 import json
 import logging
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 
+from openshelf_os.common import AxisCoordinate, ConfigError
+from openshelf_os.config import RootConfig
+from openshelf_os.config_migrations.runner import migrate_config
 from openshelf_os.exceptions import MotorError, MovementError, YAxisClearanceError
-from openshelf_os.common import AxisCoordinate
 from openshelf_os.robot.commands import RetrieveItemCommand
 from openshelf_os.robot.core import Robot
 from openshelf_os.robot.status import RobotCommandSuccessful
@@ -67,13 +71,72 @@ async def test_y_guard_bypass_holds_only_inside_its_scope_and_reads_nothing() ->
     stage = _axis(120.0)
     tool = _tool(z=_axis(1.0), stage=stage)
 
-    with tool.allow_extended_y_motion("io transfer"):
-        # Tasks started inside the scope (the gantry wait) inherit it.
+    with tool.allow_extended_y_motion("laser scan mode"):
+        # Unbounded scopes allow arbitrary targets and unbounded moves (home/jog) without bus reads.
         await asyncio.create_task(tool.assert_y_axis_clearance(400.0))
+        await asyncio.create_task(tool.assert_y_axis_clearance(None))
     stage.get_position.assert_not_awaited()
 
     with pytest.raises(YAxisClearanceError):
         await tool.assert_y_axis_clearance(400.0)
+
+
+async def test_bounded_extended_y_scope_enforces_window_and_refuses_unbounded_moves() -> None:
+    stage = _axis(120.0)
+    tool = _tool(z=_axis(60.0), stage=stage)
+
+    with tool.allow_extended_y_motion("io transfer", y_bounds=(467.0, 700.0)):
+        # Endpoints and interior targets pass (including in child tasks) without reading the bus.
+        await asyncio.create_task(tool.assert_y_axis_clearance(467.0))
+        await tool.assert_y_axis_clearance(580.0)
+        await tool.assert_y_axis_clearance(700.0)
+
+        for bad_target in (466.9, 700.1, float("nan"), float("inf"), None, True):
+            with pytest.raises(YAxisClearanceError):
+                await tool.assert_y_axis_clearance(bad_target)  # type: ignore[arg-type]
+
+        # Nested scopes may narrow the active window, never widen or drop it.
+        with tool.allow_extended_y_motion("inner narrow", y_bounds=(500.0, 600.0)):
+            await tool.assert_y_axis_clearance(550.0)
+            with pytest.raises(YAxisClearanceError):
+                await tool.assert_y_axis_clearance(470.0)
+
+        with tool.allow_extended_y_motion("attempt drop"):
+            await tool.assert_y_axis_clearance(500.0)
+            with pytest.raises(YAxisClearanceError):
+                await tool.assert_y_axis_clearance(800.0)
+            with pytest.raises(YAxisClearanceError):
+                await tool.assert_y_axis_clearance(None)
+
+        with tool.allow_extended_y_motion("attempt widen", y_bounds=(400.0, 800.0)):
+            with pytest.raises(YAxisClearanceError):
+                await tool.assert_y_axis_clearance(450.0)
+            with pytest.raises(YAxisClearanceError):
+                await tool.assert_y_axis_clearance(750.0)
+
+        with pytest.raises(ValueError, match="do not overlap"):
+            with tool.allow_extended_y_motion("disjoint", y_bounds=(800.0, 900.0)):
+                pass
+
+    stage.get_position.assert_not_awaited()
+    with pytest.raises(YAxisClearanceError):
+        await tool.assert_y_axis_clearance(580.0)
+
+
+@pytest.mark.parametrize(
+    "bad_bounds",
+    [
+        (700.0, 467.0),
+        (float("nan"), 700.0),
+        (467.0, float("inf")),
+        (False, 700.0),
+    ],
+)
+def test_allow_extended_y_motion_rejects_invalid_bounds(bad_bounds: tuple[object, object]) -> None:
+    tool = _tool(z=_axis(1.0), stage=_axis(3.0))
+    with pytest.raises(ValueError):
+        with tool.allow_extended_y_motion("bad", y_bounds=bad_bounds):  # type: ignore[arg-type]
+            pass
 
 
 async def test_y_guard_fails_closed_on_an_unreadable_position() -> None:
@@ -205,9 +268,20 @@ async def test_io_box_transfer_moves_y_with_the_stage_out_and_nothing_else_does(
     stage = _axis(180.0)
     tool = _tool(z=_axis(60.0), stage=stage)
     y = _axis(500.0)
+    y._params = SimpleNamespace(lower_lim=0.0, lim=1165.0)
+    checked_outside = False
 
     async def guarded_move(mm: float, **_: object) -> None:
+        nonlocal checked_outside
         await tool.assert_y_axis_clearance(mm)
+        # Even inside the active IO-box transfer scope, anything outside [400, 430] or unbounded fails.
+        with pytest.raises(YAxisClearanceError):
+            await tool.assert_y_axis_clearance(399.0)
+        with pytest.raises(YAxisClearanceError):
+            await tool.assert_y_axis_clearance(431.0)
+        with pytest.raises(YAxisClearanceError):
+            await tool.assert_y_axis_clearance(None)
+        checked_outside = True
 
     y.move_to_position = AsyncMock(side_effect=guarded_move)
     tool._my = y
@@ -227,9 +301,91 @@ async def test_io_box_transfer_moves_y_with_the_stage_out_and_nothing_else_does(
 
     await getattr(robot, cycle)(AxisCoordinate(x=10, y=20, s=0, z_offset=1))
 
+    assert checked_outside is True
     y.move_to_position.assert_awaited_once()
     with pytest.raises(YAxisClearanceError):
-        await y.move_to_position(450.0)
+        await y.move_to_position(415.0)
+
+
+@pytest.mark.parametrize("cycle", ["io_place", "io_pick"])
+@pytest.mark.parametrize(
+    ("ppl", "pph", "match"),
+    [
+        ((100.0, 700.0), (100.0, 467.0), "inverted"),
+        ((100.0, 467.0), (100.0, 1300.0), "exceeds y_axis lim"),
+        ((100.0, -5.0), (100.0, 467.0), "must be >= 0"),
+        ((0, 0), (100, 467), "not calibrated"),
+        ((100, 467), (0, 0), "not calibrated"),
+    ],
+)
+async def test_io_box_transfer_rejects_invalid_pickup_window_before_moving(
+    cycle: str,
+    ppl: tuple[float, float],
+    pph: tuple[float, float],
+    match: str,
+) -> None:
+    tool = _tool(z=_axis(1.0), stage=_axis(3.0))
+    y = _axis(100.0)
+    y._params = SimpleNamespace(lower_lim=0.0, lim=1165.0)
+    tool._my = y
+    for name in ("rotate_to_position", "move", "extend", "extend_IO", "retract", "clear_alarms"):
+        setattr(tool, name, AsyncMock())
+    tool.get_param = AsyncMock(side_effect=lambda name: ppl if name == "PICKUP_POSITION_L" else pph)
+    robot = Robot.__new__(Robot)
+    robot._logger = logging.getLogger("test_y_axis_clearance")
+    robot._operation_context = {}
+    robot._tool = tool
+    robot._io = SimpleNamespace(**{name: AsyncMock() for name in (
+        "ensure_door_homed", "open_door", "close_door", "home_door_after_cycle",
+    )})
+    robot._fridge = None
+    robot._access_storage_cell = AsyncMock()
+    robot._require_tray_held = AsyncMock()
+
+    with pytest.raises(ConfigError, match=match):
+        await getattr(robot, cycle)(AxisCoordinate(x=10, y=20, s=0, z_offset=1))
+
+    robot._io.ensure_door_homed.assert_not_awaited()
+    robot._access_storage_cell.assert_not_awaited()
+    tool.extend_IO.assert_not_awaited()
+    tool.extend.assert_not_awaited()
+
+
+def test_pickup_position_config_validation_enforces_ordering_and_motor_travel() -> None:
+    fixture_path = Path(__file__).resolve().parent / "fixtures" / "lb4a-4-config.json"
+    base, _ = migrate_config(json.loads(fixture_path.read_text(encoding="utf-8")))
+    # Real machine config and uncalibrated [0, 0] template both validate cleanly.
+    RootConfig.model_validate(base)
+    uncalibrated = copy.deepcopy(base)
+    uncalibrated["robot"]["tool"]["parameters"]["PICKUP_POSITION_L"] = [0, 0]
+    uncalibrated["robot"]["tool"]["parameters"]["PICKUP_POSITION_H"] = [0, 0]
+    uncalibrated["robot"]["tool"]["parameters"]["PICKUP_POSITION_MULTI_ITEM"] = [0, 0]
+    RootConfig.model_validate(uncalibrated)
+    # Low calibrated with high still [0, 0] was a valid saved config before ordering checks existed.
+    half_calibrated = copy.deepcopy(base)
+    half_calibrated["robot"]["tool"]["parameters"]["PICKUP_POSITION_H"] = [0, 0]
+    RootConfig.model_validate(half_calibrated)
+
+    inverted = copy.deepcopy(base)
+    inverted["robot"]["tool"]["parameters"]["PICKUP_POSITION_L"] = [22, 700]
+    inverted["robot"]["tool"]["parameters"]["PICKUP_POSITION_H"] = [22, 467]
+    with pytest.raises(ValueError, match="cannot exceed PICKUP_POSITION_H"):
+        RootConfig.model_validate(inverted)
+
+    negative = copy.deepcopy(base)
+    negative["robot"]["tool"]["parameters"]["PICKUP_POSITION_L"] = [22, -1]
+    with pytest.raises(ValueError, match="must be >= 0"):
+        RootConfig.model_validate(negative)
+
+    past_y_lim = copy.deepcopy(base)
+    past_y_lim["robot"]["tool"]["parameters"]["PICKUP_POSITION_H"] = [22, 1200]
+    with pytest.raises(ValueError, match="within y_axis travel"):
+        RootConfig.model_validate(past_y_lim)
+
+    past_x_lim = copy.deepcopy(base)
+    past_x_lim["robot"]["tool"]["parameters"]["PICKUP_POSITION_L"] = [9999, 467]
+    with pytest.raises(ValueError, match="within x_axis travel"):
+        RootConfig.model_validate(past_x_lim)
 
 
 def test_scan_pose_outside_the_axis_travel_is_refused_before_any_motion() -> None:

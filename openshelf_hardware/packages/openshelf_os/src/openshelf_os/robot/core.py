@@ -1382,6 +1382,30 @@ class Robot:
                 )
             raise
 
+    def _io_box_y_bounds(self, ppl: Any, pph: Any) -> tuple[float, float]:
+        """Validate and return the [low_y, high_y] window for extended Y travel in the IO box."""
+        if tuple(ppl) == (0, 0) or tuple(pph) == (0, 0):
+            raise ConfigError("PICKUP_POSITION_L and PICKUP_POSITION_H are not calibrated")
+        try:
+            low_y, high_y = Tool._validate_y_bounds((ppl[1], pph[1]))
+        except ValueError as exc:
+            raise ConfigError(f"Invalid PICKUP_POSITION_L[1]..PICKUP_POSITION_H[1] window: {exc}") from exc
+        if low_y < 0:
+            raise ConfigError(f"PICKUP_POSITION_L[1] ({low_y:.3f}mm) must be >= 0")
+        y_params = getattr(self._tool._my, "_params", None)
+        if y_params is not None:
+            lower_lim = getattr(y_params, "lower_lim", 0.0)
+            upper_lim = getattr(y_params, "lim", None)
+            if isinstance(lower_lim, (int, float)) and not isinstance(lower_lim, bool) and low_y < float(lower_lim):
+                raise ConfigError(
+                    f"PICKUP_POSITION_L[1] ({low_y:.3f}mm) is below y_axis lower_lim ({float(lower_lim):.3f}mm)"
+                )
+            if isinstance(upper_lim, (int, float)) and not isinstance(upper_lim, bool) and high_y > float(upper_lim):
+                raise ConfigError(
+                    f"PICKUP_POSITION_H[1] ({high_y:.3f}mm) exceeds y_axis lim ({float(upper_lim):.3f}mm)"
+                )
+        return (low_y, high_y)
+
     async def io_place(
         self,
         coord: AxisCoordinate,
@@ -1395,6 +1419,8 @@ class Robot:
 
         if self._tool._my is None:
             raise ConfigError("Y-axis motor not configured")
+
+        y_bounds = self._io_box_y_bounds(ppl, pph)
 
         self.set_operation_context(phase="io_place.ensure_door_homed")
         await self._io.ensure_door_homed()
@@ -1413,7 +1439,7 @@ class Robot:
         await self._tool.extend_IO(nudge_override=nudge_override, loaded=True)
         self.set_operation_context(phase="io_place.y_axis_transfer")
         # The IO box transfer is the one robot move that runs Y with the tool extended.
-        with self._tool.allow_extended_y_motion("io_place y-axis transfer"):
+        with self._tool.allow_extended_y_motion("io_place y-axis transfer", y_bounds=y_bounds):
             await self._tool._my.move_to_position(pph[1])
         self.set_operation_context(phase="io_place.retract")
         # The item stays in the IO box, so the empty tray may leave on both axes at once.
@@ -1445,6 +1471,8 @@ class Robot:
         if self._tool._my is None:
             raise ConfigError("Y-axis motor not configured")
 
+        y_bounds = self._io_box_y_bounds(ppl, pph)
+
         self.set_operation_context(phase="io_pick.ensure_door_homed")
         await self._io.ensure_door_homed()
         self.set_operation_context(phase="io_pick.pick_from_shelf_cell", target_coordinate=coord)
@@ -1458,7 +1486,7 @@ class Robot:
         await self._tool.extend(loaded=False)
         self.set_operation_context(phase="io_pick.y_axis_transfer")
         # The IO box transfer is the one robot move that runs Y with the tool extended.
-        with self._tool.allow_extended_y_motion("io_pick y-axis transfer"):
+        with self._tool.allow_extended_y_motion("io_pick y-axis transfer", y_bounds=y_bounds):
             await self._tool._my.move_to_position(ppl[1])
         self.set_operation_context(phase="io_pick.retract")
         await self._tool.retract(loaded=True)

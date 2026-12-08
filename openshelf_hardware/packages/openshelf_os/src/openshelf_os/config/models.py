@@ -640,6 +640,24 @@ class Parameters(BaseModel):
             )
         return self
 
+    @model_validator(mode="after")
+    def _validate_pickup_positions(self) -> "Parameters":
+        for name in ("PICKUP_POSITION_L", "PICKUP_POSITION_H", "PICKUP_POSITION_MULTI_ITEM"):
+            x, y = getattr(self, name)
+            if x < 0 or y < 0:
+                raise ValueError(f"{name} coordinates must be >= 0, got ({x}, {y})")
+        # (0, 0) is an uncalibrated position, so ordering only binds two calibrated ones.
+        if (
+            self.PICKUP_POSITION_L != (0, 0)
+            and self.PICKUP_POSITION_H != (0, 0)
+            and self.PICKUP_POSITION_L[1] > self.PICKUP_POSITION_H[1]
+        ):
+            raise ValueError(
+                f"PICKUP_POSITION_L[1] ({self.PICKUP_POSITION_L[1]}) cannot exceed "
+                f"PICKUP_POSITION_H[1] ({self.PICKUP_POSITION_H[1]})"
+            )
+        return self
+
     @field_validator(
         "IDLE_POSITION",
         "PICKUP_POSITION_L",
@@ -678,6 +696,25 @@ class Tool(BaseModel):
     poe_camera: PoeCamera = Field(default_factory=PoeCamera)
     gripper: Gripper = Field(default_factory=Gripper)
     laser: LaserConfig = Field(default_factory=LaserConfig)  # type: ignore[arg-type]
+
+    @model_validator(mode="after")
+    def _validate_pickup_positions_within_motor_limits(self) -> "Tool":
+        for motor_name, coord_idx in (("x_axis", 0), ("y_axis", 1)):
+            try:
+                motor = self.motors.by_name(motor_name)
+            except KeyError:
+                continue
+            for param_name in ("PICKUP_POSITION_L", "PICKUP_POSITION_H", "PICKUP_POSITION_MULTI_ITEM"):
+                pos = getattr(self.parameters, param_name)
+                if pos == (0, 0):
+                    continue
+                coord = pos[coord_idx]
+                if coord < motor.lower_lim or coord > motor.lim:
+                    raise ValueError(
+                        f"{param_name}[{coord_idx}] ({coord}) must be within {motor_name} travel "
+                        f"[{motor.lower_lim}, {motor.lim}]"
+                    )
+        return self
 
 
 class IOBlock(BaseModel):

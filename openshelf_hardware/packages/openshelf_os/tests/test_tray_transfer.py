@@ -23,7 +23,7 @@ def build_robot():
         'retract_empty', 'retract', 'clear_alarms', 'release',
     )})
     tool.get_param = AsyncMock(return_value=(100, 200))
-    tool.allow_extended_y_motion = lambda _reason: contextlib.nullcontext()
+    tool.allow_extended_y_motion = lambda _reason, **_kwargs: contextlib.nullcontext()
     tool.is_grip_detection_enabled = True
     gripped = GripState(0x71, 0x9000, 0x90, 0x40)
     tool._gs = SimpleNamespace(

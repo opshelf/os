@@ -345,8 +345,13 @@ _current_position: Optional[PositionResponse] = None
 # steps, or a target far from where Y actually stands, have to retract first. The tolerance covers
 # the encoder settling a few hundredths off the last target.
 MAX_EXTENDED_CALIBRATION_Y_JOG_MM = 20.0
+IOBOX_CALIBRATION_Y_MARGIN_MM = 20.0
 Y_JOG_POSITION_TOLERANCE_MM = 0.5
 IOBOX_SESSION_X_TOLERANCE_MM = 1.0
+
+
+def _format_mm(value: float) -> str:
+	return f"{value:.2f}".rstrip("0").rstrip(".")
 
 
 def _build_error_detail(
@@ -584,13 +589,18 @@ async def _raise_motor_error(
 
 
 async def _calibration_y_jog_scope(
-	tool, target_mm: float, *, check_iobox_context: Callable[[], Awaitable[bool]] | None = None
+	tool,
+	target_mm: float,
+	*,
+	check_iobox_context: Callable[[], Awaitable[bool]] | None = None,
+	get_window_y_bounds: Callable[[], tuple[float, float] | None] | None = None,
 ):
 	"""The y-axis clearance scope for a calibration jog to `target_mm`.
 
 	Retracted: no scope, the guard passes. Extended (Z in a cell, the stage in the IO box): a
-	bounded step from where Y actually stands, in the context it was calibrated for. Anything
-	else returns `409`; an unhomed stage or Z always does.
+	bounded step from where Y actually stands, in the context it was calibrated for, and within
+	the IO box Y window when provided. Anything else returns `409`; an unhomed stage or Z always
+	does.
 	"""
 	unhomed, extended = await tool.tool_clearance_problems()
 	if unhomed:
@@ -606,8 +616,26 @@ async def _calibration_y_jog_scope(
 			status_code=status.HTTP_409_CONFLICT,
 			detail=_build_error_detail("iobox_jog_session_required"),
 		)
+	window_bounds: tuple[float, float] | None = None
+	if get_window_y_bounds is not None:
+		window_bounds = get_window_y_bounds()
+		if window_bounds is None:
+			raise HTTPException(
+				status_code=status.HTTP_409_CONFLICT,
+				detail=_build_error_detail("iobox_jog_session_required"),
+			)
+		win_min, win_max = window_bounds
+		if target_mm < win_min or target_mm > win_max:
+			raise HTTPException(
+				status_code=status.HTTP_409_CONFLICT,
+				detail=_build_error_detail(
+					"y_jog_outside_iobox_window",
+					params={"min_mm": _format_mm(win_min), "max_mm": _format_mm(win_max)},
+				),
+			)
 	current_y_mm = float(await tool._my.get_position(strict=True))
-	if abs(target_mm - current_y_mm) > MAX_EXTENDED_CALIBRATION_Y_JOG_MM + Y_JOG_POSITION_TOLERANCE_MM:
+	max_step = MAX_EXTENDED_CALIBRATION_Y_JOG_MM + Y_JOG_POSITION_TOLERANCE_MM
+	if abs(target_mm - current_y_mm) > max_step:
 		raise HTTPException(
 			status_code=status.HTTP_409_CONFLICT,
 			detail=_build_error_detail(
@@ -615,7 +643,15 @@ async def _calibration_y_jog_scope(
 				params={"max_mm": f"{MAX_EXTENDED_CALIBRATION_Y_JOG_MM:.0f}"},
 			),
 		)
-	return tool.allow_extended_y_motion("calibration y jog")
+	step_min = current_y_mm - max_step
+	step_max = current_y_mm + max_step
+	if window_bounds is not None:
+		effective_bounds = (max(step_min, window_bounds[0]), min(step_max, window_bounds[1]))
+		reason = "calibration iobox y jog"
+	else:
+		effective_bounds = (step_min, step_max)
+		reason = "calibration y jog"
+	return tool.allow_extended_y_motion(reason, y_bounds=effective_bounds)
 
 
 def _side_to_s(side: StorageModuleSide) -> int:
@@ -756,8 +792,9 @@ async def _move_tool_to_coordinate(
 	global _current_position
 
 	tool = worker._robot._tool
-	global _iobox_session_position
+	global _iobox_session_position, _iobox_retracted_y_anchor
 	_iobox_session_position = None
+	_iobox_retracted_y_anchor = None
 
 	try:
 		async with manual_motion_guard("calibration_move", worker=worker):
@@ -1994,6 +2031,9 @@ class IOBoxDoorMoveRequest(IOBoxDoorPositionRequest):
 _iobox_current: Optional[IOBoxPositionResponse] = None
 # The IO box position the tool last moved to through /iobox/move; any other calibration move ends it.
 _iobox_session_position: Optional[IOBoxPositionName] = None
+# Last Y position reached while retracted in the current IO box calibration session. Used to anchor
+# extended Y jogs only while a saved pickup position is still uncalibrated (0, 0).
+_iobox_retracted_y_anchor: Optional[float] = None
 
 
 async def _is_at_iobox_session_position(tool, iobox_current: IOBoxPositionResponse, position: IOBoxPositionName) -> bool:
@@ -2002,6 +2042,109 @@ async def _is_at_iobox_session_position(tool, iobox_current: IOBoxPositionRespon
 	x_field = IOBOX_POSITION_FIELDS[position]["x"]
 	x_mm = float(await tool._mx.get_position(strict=True))
 	return abs(x_mm - float(getattr(iobox_current, x_field))) <= IOBOX_SESSION_X_TOLERANCE_MM
+
+
+def _get_iobox_extended_y_bounds(
+	tool, position: IOBoxPositionName
+) -> tuple[float, float] | None:
+	"""Allowed [min_y, max_y] window for an extended IO box calibration Y jog.
+
+	Anchored to the persisted PICKUP_POSITION_L[1]..PICKUP_POSITION_H[1] window (expanded by
+	IOBOX_CALIBRATION_Y_MARGIN_MM so operators can fine-tune low/high/multi-item while extended
+	without accumulating unbounded drift). Unless both pickup positions are calibrated, anchors
+	to the multi-item Y or the last retracted Y move in this session instead.
+	"""
+	params = tool._params.parameters
+	ppl = params.PICKUP_POSITION_L
+	pph = params.PICKUP_POSITION_H
+	multi = params.PICKUP_POSITION_MULTI_ITEM
+	multi_calibrated = position == "multi_item" and not _is_uncalibrated_pickup(*multi)
+	if _is_uncalibrated_pickup(*ppl) or _is_uncalibrated_pickup(*pph):
+		if multi_calibrated:
+			low_y = high_y = float(multi[1])
+		elif _iobox_retracted_y_anchor is not None:
+			low_y = high_y = float(_iobox_retracted_y_anchor)
+		else:
+			return None
+	else:
+		low_y = float(ppl[1])
+		high_y = float(pph[1])
+		if multi_calibrated:
+			low_y = min(low_y, float(multi[1]))
+			high_y = max(high_y, float(multi[1]))
+	y_params = tool._my._params
+	bound_min = max(float(y_params.lower_lim), low_y - IOBOX_CALIBRATION_Y_MARGIN_MM)
+	bound_max = min(float(y_params.lim), high_y + IOBOX_CALIBRATION_Y_MARGIN_MM)
+	if bound_min > bound_max:
+		return None
+	return (bound_min, bound_max)
+
+
+def _is_uncalibrated_pickup(x: float, y: float) -> bool:
+	"""A pickup position saved as (0, 0) is uncalibrated; save stores int() of each coordinate."""
+	return int(x) == 0 and int(y) == 0
+
+
+def _get_tool_motor_limits(tool, config, motor_name: Literal["x_axis", "y_axis"]) -> tuple[float, float] | None:
+	motor = getattr(tool, "_mx" if motor_name == "x_axis" else "_my", None)
+	params = getattr(motor, "_params", None)
+	if params is not None and hasattr(params, "lim"):
+		return (float(getattr(params, "lower_lim", 0.0)), float(params.lim))
+	if config is not None:
+		try:
+			cfg_motor = config.robot.tool.motors.by_name(motor_name)
+		except KeyError:
+			return None
+		return (float(cfg_motor.lower_lim), float(cfg_motor.lim))
+	return None
+
+
+def _validate_iobox_coord(
+	value: float,
+	limits: tuple[float, float] | None,
+	label: str,
+	*,
+	uncalibrated_zero: bool = False,
+) -> None:
+	if limits is not None:
+		lower_limit, upper_limit = limits
+		if value < 0 or value > upper_limit or (not uncalibrated_zero and value < lower_limit):
+			raise api_error(
+				status.HTTP_400_BAD_REQUEST,
+				"value_out_of_range",
+				"",
+				{"field": label, "limit": upper_limit, "value": value},
+			)
+	elif value < 0:
+		raise api_error(status.HTTP_400_BAD_REQUEST, "negative_value_invalid", "", {"field": label})
+
+
+def _validate_iobox_pickup_positions(
+	tool,
+	config,
+	*,
+	pickup_low_x: float,
+	pickup_low_y: float,
+	pickup_high_x: float,
+	pickup_high_y: float,
+	multi_item_x: float | None = None,
+	multi_item_y: float | None = None,
+) -> None:
+	x_limits = _get_tool_motor_limits(tool, config, "x_axis")
+	y_limits = _get_tool_motor_limits(tool, config, "y_axis")
+
+	low_zero = _is_uncalibrated_pickup(pickup_low_x, pickup_low_y)
+	high_zero = _is_uncalibrated_pickup(pickup_high_x, pickup_high_y)
+	_validate_iobox_coord(pickup_low_x, x_limits, "IO box pickup low X", uncalibrated_zero=low_zero)
+	_validate_iobox_coord(pickup_low_y, y_limits, "IO box pickup low Y", uncalibrated_zero=low_zero)
+	_validate_iobox_coord(pickup_high_x, x_limits, "IO box pickup high X", uncalibrated_zero=high_zero)
+	_validate_iobox_coord(pickup_high_y, y_limits, "IO box pickup high Y", uncalibrated_zero=high_zero)
+	if not low_zero and not high_zero and pickup_low_y > pickup_high_y:
+		raise api_error(status.HTTP_400_BAD_REQUEST, "iobox_pickup_y_invalid")
+	if multi_item_x is not None and multi_item_y is not None:
+		multi_zero = _is_uncalibrated_pickup(multi_item_x, multi_item_y)
+		_validate_iobox_coord(multi_item_x, x_limits, "multi-item IO box X", uncalibrated_zero=multi_zero)
+		_validate_iobox_coord(multi_item_y, y_limits, "multi-item IO box Y", uncalibrated_zero=multi_zero)
 
 
 def _get_iobox_door_config(config):
@@ -2214,8 +2357,11 @@ async def move_to_iobox_position(position: IOBoxPositionName) -> IOBoxPositionRe
 	x = getattr(iobox_current, fields["x"])
 	y = getattr(iobox_current, fields["y"])
 
-	global _iobox_session_position
+	global _iobox_session_position, _iobox_retracted_y_anchor, _current_position
 	_iobox_session_position = None
+	_iobox_retracted_y_anchor = None
+	# The cell jog has no IO box Y window, so it must not drive the tool once it is in the IO box.
+	_current_position = None
 	async with manual_motion_guard("calibration_iobox_move", worker=worker):
 		try:
 			await _clear_motors_for_move(tool, gantry=True, gripper=True, stage=True, rotation=True)
@@ -2234,6 +2380,7 @@ async def move_to_iobox_position(position: IOBoxPositionName) -> IOBoxPositionRe
 		except (MotorError, HardwareMotorError, ToolError) as e:
 			await _raise_motor_error(worker, "robot_move_to_iobox_failed", e)
 	_iobox_session_position = position
+	_iobox_retracted_y_anchor = float(y)
 	iobox_current.warnings = None
 
 	return iobox_current
@@ -2254,6 +2401,8 @@ async def jog_iobox_axis(request: IOBoxJogRequest) -> IOBoxPositionResponse:
 	low and high share one Z and stage extension; the multi-item pose has its own. Updates
 	in-memory calibration; call the IO save endpoint to persist changes.
 	"""
+	global _iobox_retracted_y_anchor
+
 	await ensure_laser_auto_calibration_not_running()
 
 	iobox_current = await _get_iobox_current_or_error()
@@ -2286,12 +2435,16 @@ async def jog_iobox_axis(request: IOBoxJogRequest) -> IOBoxPositionResponse:
 				new_value = _round_iobox_calibration_value(new_value)
 				# Without a move to this IO box position, current_value is a config default and the
 				# tool may be extended into a shelf cell instead.
-				with await _calibration_y_jog_scope(
+				scope = await _calibration_y_jog_scope(
 					tool,
 					new_value,
 					check_iobox_context=lambda: _is_at_iobox_session_position(tool, iobox_current, request.position),
-				):
+					get_window_y_bounds=lambda: _get_iobox_extended_y_bounds(tool, request.position),
+				)
+				with scope:
 					await tool._my.move_to_position(new_value)
+				if isinstance(scope, contextlib.nullcontext):
+					_iobox_retracted_y_anchor = float(new_value)
 			elif request.axis == "z":
 				if tool._mg is None:
 					raise api_error(status.HTTP_503_SERVICE_UNAVAILABLE, "motor_not_configured", "")
@@ -2353,6 +2506,35 @@ async def test_iobox_sequence(with_gripper: bool = False):
 	tool = worker._robot._tool
 	io = worker._robot._io
 
+	if tool._ms is None or tool._mg is None or tool._my is None:
+		raise api_error(status.HTTP_503_SERVICE_UNAVAILABLE, "motor_not_configured", "")
+
+	stage_ext = iobox_current.stage_extension
+	grip_ext = iobox_current.z_extension
+	grip_rpm = await tool.get_param("Z_MOVE_RPM")
+	grip_accel = await tool.get_param("Z_MOVE_ACCEL")
+	stage_nudge = await tool.get_param("STAGE_NUDGE")
+
+	if stage_nudge is None:
+		raise api_error(status.HTTP_500_INTERNAL_SERVER_ERROR, "stage_nudge_distance_missing")
+
+	# An uncalibrated end would extend the tool at (0, 0) or lift Y to it while extended.
+	if _is_uncalibrated_pickup(iobox_current.pickup_low_x, iobox_current.pickup_low_y) or _is_uncalibrated_pickup(
+		iobox_current.pickup_high_x, iobox_current.pickup_high_y
+	):
+		raise api_error(status.HTTP_400_BAD_REQUEST, "iobox_pickup_not_calibrated")
+	_validate_iobox_pickup_positions(
+		tool,
+		None,
+		pickup_low_x=iobox_current.pickup_low_x,
+		pickup_low_y=iobox_current.pickup_low_y,
+		pickup_high_x=iobox_current.pickup_high_x,
+		pickup_high_y=iobox_current.pickup_high_y,
+	)
+	stage_limit = _get_stage_limit(tool)
+	_validate_stage_target(stage_ext, stage_limit, "IO box stage extension")
+	_validate_stage_target(stage_ext + stage_nudge, stage_limit, "IO box stage extension plus nudge")
+
 	async with manual_motion_guard("calibration_iobox_test", worker=worker):
 		try:
 			await _clear_motors_for_move(tool, gantry=True, gripper=True, stage=True, rotation=True)
@@ -2368,24 +2550,8 @@ async def test_iobox_sequence(with_gripper: bool = False):
 
 		try:
 			await tool.move(AxisCoordinate(iobox_current.pickup_low_x, iobox_current.pickup_low_y))
-		except (MotorError, HardwareMotorError) as e:
+		except (MotorError, HardwareMotorError, ToolError) as e:
 			await _raise_motor_error(worker, "iobox_test_failed", e)
-
-		stage_ext = iobox_current.stage_extension
-		grip_ext = iobox_current.z_extension
-		grip_rpm = await tool.get_param("Z_MOVE_RPM")
-		grip_accel = await tool.get_param("Z_MOVE_ACCEL")
-		stage_nudge = await tool.get_param("STAGE_NUDGE")
-
-		if tool._ms is None or tool._mg is None:
-			raise api_error(status.HTTP_503_SERVICE_UNAVAILABLE, "motor_not_configured", "")
-
-		if stage_nudge is None:
-			raise api_error(status.HTTP_500_INTERNAL_SERVER_ERROR, "stage_nudge_distance_missing")
-
-		stage_limit = _get_stage_limit(tool)
-		_validate_stage_target(stage_ext, stage_limit, "IO box stage extension")
-		_validate_stage_target(stage_ext + stage_nudge, stage_limit, "IO box stage extension plus nudge")
 
 		try:
 			await tool._ms.move_to_position(stage_ext)
@@ -2395,7 +2561,12 @@ async def test_iobox_sequence(with_gripper: bool = False):
 			if with_gripper is True:
 				require_grip(await tool._gs.open(), "io test grip", is_enabled=tool.is_grip_detection_enabled)
 
-			await tool.move(AxisCoordinate(iobox_current.pickup_high_x, iobox_current.pickup_high_y))
+			# Match Robot.io_place: lift Y inside the bounded IO box pickup window before retracting.
+			with tool.allow_extended_y_motion(
+				"calibration iobox test y transfer",
+				y_bounds=(float(iobox_current.pickup_low_y), float(iobox_current.pickup_high_y)),
+			):
+				await tool._my.move_to_position(iobox_current.pickup_high_y)
 			await tool.retract()
 
 			if with_gripper is True:
@@ -2485,7 +2656,7 @@ async def save_iobox_calibration(request: IOBoxSaveRequest):
 	door. This save operation also moves hardware; a homing failure can occur after
 	configuration has been written.
 	"""
-	global _iobox_current
+	global _iobox_current, _iobox_session_position, _iobox_retracted_y_anchor
 
 	await ensure_laser_auto_calibration_not_running()
 
@@ -2494,6 +2665,16 @@ async def save_iobox_calibration(request: IOBoxSaveRequest):
 	stage_limit = _get_stage_limit(worker._robot._tool)
 	config = get_root_config().model_copy(deep=True)
 	stage_nudge = config.robot.tool.parameters.STAGE_NUDGE
+	_validate_iobox_pickup_positions(
+		worker._robot._tool,
+		config,
+		pickup_low_x=request.pickup_low_x,
+		pickup_low_y=request.pickup_low_y,
+		pickup_high_x=request.pickup_high_x,
+		pickup_high_y=request.pickup_high_y,
+		multi_item_x=request.multi_item_x,
+		multi_item_y=request.multi_item_y,
+	)
 	_validate_stage_target(request.stage_extension, stage_limit, "IO box stage extension")
 	_validate_stage_target(request.stage_extension + stage_nudge, stage_limit, "IO box stage extension plus nudge")
 	_validate_stage_target(request.multi_item_stage_extension, stage_limit, "multi-item IO box stage extension")
@@ -2513,6 +2694,8 @@ async def save_iobox_calibration(request: IOBoxSaveRequest):
 		config.robot.tool.parameters = Parameters.model_validate(params_dict)
 		save_root_config(config)
 		worker._robot.reload_parameters()
+		_iobox_session_position = None
+		_iobox_retracted_y_anchor = None
 
 		try:
 			await worker._robot._tool.release("save home release")
