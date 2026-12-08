@@ -40,6 +40,7 @@ from openshelf_os.robot.worker import (
     SCALE_OCCUPIED_THRESHOLD_GRAMS,
     TRAY_ON_TOOL_ALLOWED_COMMANDS,
     RobotWorker,
+    axis_named_in,
     log_io_box_guard,
 )
 from openshelf_os_server.sse import EventSourceResponse
@@ -371,6 +372,21 @@ class MotorMoveRequest(BaseModel):
             "confirmed the collision risk; otherwise such a move returns `409`."
         ),
     )
+    allow_crashed: bool = Field(
+        default=False,
+        description=(
+            "Move while the robot is crashed. The operator has confirmed a deliberate jog out of the "
+            "fault; otherwise a crashed robot returns `409` (`robot_crashed`)."
+        ),
+    )
+
+
+async def _mark_debug_fault_needs_home(worker: RobotWorker, exc: BaseException, axes: list[str]) -> None:
+    """A failed debug move or door action leaves its axes untrusted until they home. The reason
+    stays exception text: recovery parses motor ids out of it."""
+    named = axis_named_in(worker._robot, str(exc))
+    worker.set_needs_home(f"Debug motion failed: {exc}", axes=sorted(set(axes) | ({named} if named else set())))
+    await worker.get_status_snapshot(force_refresh=True)
 
 
 class YDescentTrialRequest(BaseModel):
@@ -2229,7 +2245,12 @@ async def move_motor(
         )
 
     try:
-        async with manual_motion_guard(f"motor_move:{motor_name}", worker=worker, allow_tray_on_tool=True):
+        async with manual_motion_guard(
+            f"motor_move:{motor_name}",
+            worker=worker,
+            allow_tray_on_tool=True,
+            allow_crashed=request.allow_crashed,
+        ):
             if isinstance(motor, Motor):
                 motor.ensure_not_faulted()
             if motor_name == "fridge_door":
@@ -2274,6 +2295,7 @@ async def move_motor(
         raise api_error(status.HTTP_409_CONFLICT, code, "", params) from exc
     except Exception as exc:
         logger.warning("Motor move failed: %s", exc, exc_info=exc)
+        await _mark_debug_fault_needs_home(worker, exc, [motor_name])
         raise hardware_api_error(
             exc,
             status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -2384,13 +2406,16 @@ async def run_y_descent_trial(
 )
 async def control_door(
     action: Literal["open", "close", "home"],
+    allow_crashed: bool = False,
     worker: RobotWorker = Depends(get_robot_worker_or_error),
 ) -> dict:
     """Operate the IO box door.
 
     Directly opens, closes, or homes the IO door using the `action` query parameter. Runs
-    under the manual-motion guard, so it cannot interrupt a running command. Hardware
-    failures return `503`.
+    under the manual-motion guard, so it cannot interrupt a running command. On a crashed
+    robot open and close return `409` (`robot_crashed`) unless `allow_crashed=true` records the
+    operator's confirmation; home is always allowed. Hardware failures return `503` and leave
+    the door needing a home.
     """
     try:
         async with manual_motion_guard(
@@ -2398,6 +2423,7 @@ async def control_door(
             worker=worker,
             allow_tray_on_tool=True,
             allow_stopped_recovery=action == "home",
+            allow_crashed=allow_crashed,
         ):
             if action == "open":
                 await worker._robot._io.open_door()
@@ -2411,6 +2437,7 @@ async def control_door(
         raise
     except Exception as exc:
         logger.error("Door %s failed: %s", action, exc, exc_info=exc)
+        await _mark_debug_fault_needs_home(worker, exc, ["door"])
         raise hardware_api_error(
             exc,
             status.HTTP_503_SERVICE_UNAVAILABLE,

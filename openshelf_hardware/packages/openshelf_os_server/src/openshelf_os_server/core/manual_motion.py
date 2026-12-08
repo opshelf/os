@@ -160,6 +160,13 @@ def ensure_robot_available_for_manual_motion(
 		)
 
 
+def _ensure_not_crashed(worker) -> None:
+	"""A crash means the code no longer trusts what the machine is doing; motion waits for the
+	operator's reset. Independent of the motion interlock, which a crash does not block."""
+	if getattr(worker, "_is_crashed", False) is True:
+		raise api_error(status.HTTP_409_CONFLICT, "robot_crashed", "")
+
+
 async def ensure_no_tray_on_tool(worker, *, read_gripper: bool = True) -> None:
 	"""Reject motion while the gripper holds a tray. By default always re-reads the gripper: flows
 	outside the command queue (demo, calibration tests) can leave a tray held without updating the
@@ -185,6 +192,7 @@ async def manual_motion_guard(
 	allow_doors_interruption: bool = False,
 	allow_motion_interlock: bool = False,
 	allow_stopped_recovery: bool = False,
+	allow_crashed: bool = False,
 	abort_on_emergency_stop: bool = True,
 ) -> AsyncIterator[None]:
 	"""allow_tray_on_tool admits the actions that recover a held tray: single-motor moves and the IO door
@@ -202,11 +210,19 @@ async def manual_motion_guard(
 	allow_stopped_recovery admits manual homing routes while the robot is crashed or emergency-stopped,
 	evaluating safety guards and temporarily releasing the motion interlock just as a queued home does.
 
+	A crashed robot refuses with 409 robot_crashed unless the action recovers from the crash: the
+	homing routes (allow_stopped_recovery), non-motion diagnostics (allow_motion_interlock), the
+	doors-open recovery (allow_doors_interruption: gripper release, cabinet unlock), or an
+	operator-confirmed single-motor jog or door move (allow_crashed), the safe way out of a snag.
+
 	abort_on_emergency_stop cancels the body on an e-stop and answers 409 emergency_stop, so motion
 	parked on the interlock cannot hold the lock the reset home needs. Off for doors-interruption
 	recovery actions and non-motion actions, and for runners that handle their own cancellation."""
 	global _current_operation, _lock_acquired_at
 
+	refuse_crashed = not (
+		allow_crashed or allow_stopped_recovery or allow_motion_interlock or allow_doors_interruption
+	)
 	if worker is not None:
 		ensure_robot_available_for_manual_motion(
 			worker,
@@ -214,6 +230,8 @@ async def manual_motion_guard(
 			allow_motion_interlock=allow_motion_interlock,
 			allow_stopped_interlock=allow_stopped_recovery,
 		)
+		if refuse_crashed is True:
+			_ensure_not_crashed(worker)
 
 	if _motion_lock.locked() is True and _should_wait_for_probe(operation) is not True:
 		_log_lock_refusal(operation)
@@ -265,6 +283,8 @@ async def manual_motion_guard(
 					allow_doors_interruption=allow_doors_interruption,
 					allow_motion_interlock=allow_motion_interlock,
 				)
+				if refuse_crashed is True:
+					_ensure_not_crashed(worker)
 				if allow_tray_on_tool is False:
 					await ensure_no_tray_on_tool(worker)
 

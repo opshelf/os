@@ -416,7 +416,7 @@ class IOBox:
             if isinstance(e, IOBoxError):
                 raise
 
-            raise MotorError(f"Failed to open door: {str(e)}") from e
+            raise MotorError(f"Failed to open door{self._door_motor_ref()}: {str(e)}") from e
 
     async def close_door(self):
         if self._md is None:
@@ -438,7 +438,13 @@ class IOBox:
             if isinstance(e, IOBoxError):
                 raise
 
-            raise MotorError(f"Failed to close door: {str(e)}") from e
+            raise MotorError(f"Failed to close door{self._door_motor_ref()}: {str(e)}") from e
+
+    def _door_motor_ref(self) -> str:
+        """" (motor <id>)" for a failure message: the worker marks the axis a fault names
+        needs-home, and without it a door fault would mark every axis."""
+        motor_id = getattr(self._md, "_motor_id", None)
+        return "" if motor_id is None else f" (motor {motor_id})"
 
     async def _home_door_if_unhomed(self) -> None:
         """Home a door that lost its coordinates before moving it to a position, under the door
@@ -477,7 +483,7 @@ class IOBox:
             if isinstance(e, IOBoxError):
                 raise
 
-            raise MotorError(f"Failed to home door: {str(e)}") from e
+            raise MotorError(f"Failed to home door{self._door_motor_ref()}: {str(e)}") from e
 
     async def home_door_after_cycle(self) -> bool:
         """Re-home the closed door at the end of an IO cycle without failing the cycle.

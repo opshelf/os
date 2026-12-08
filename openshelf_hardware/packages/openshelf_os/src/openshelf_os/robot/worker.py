@@ -140,6 +140,11 @@ TRAY_ON_TOOL_ERROR = "The gripper is still holding a tray or bin. Release it and
 # it before finishing. Home and stop stay open so the operator can recover; release is a manual
 # gripper action outside the queue.
 TRAY_ON_TOOL_ALLOWED_COMMANDS = (HomeCommand, StopCommand)
+# While a crash or a needs-home is owed only these run; the HTTP enqueue route applies the same
+# rule, and this one catches commands queued before the fault and internal enqueuers.
+RESET_ALLOWED_COMMANDS = (HomeCommand, RecoverCommand, InitializeCommand, StopCommand)
+RESET_REQUIRED_CODE = "home_required"
+RESET_REQUIRED_ERROR = "The robot stopped on a fault. Reset it before running another command."
 
 # Extended runs showed position drift: a full home is owed after this many store/retrieve
 # commands, or once the robot has sat idle this long after one. A full home resets both.
@@ -1296,6 +1301,14 @@ class RobotWorker:
         if not self._needs_home_axes and not self._needs_home_unknown:
             self._needs_home_reason = None
 
+    def clear_needs_home_after_homing(self, homed_axes: list[str]) -> None:
+        """Clear what a home outside the queue answered. Only a home that covered every axis also
+        answers an unattributable requirement."""
+        if set(_axis_motors(self._robot)) <= set(homed_axes):
+            self.clear_needs_home()
+        else:
+            self.clear_needs_home_axes(homed_axes)
+
     def _infer_needs_home_axes(self, reason: str) -> Optional[list[str]]:
         axis = axis_named_in(self._robot, reason)
         return None if axis is None else [axis]
@@ -2048,6 +2061,15 @@ class RobotWorker:
                 )
                 self._drop_queued_operation(queued_operation)
                 is_rejected_before_start = True
+            elif self.needs_reset() is True and isinstance(command, RESET_ALLOWED_COMMANDS) is False:
+                await self._publish_command_failure(
+                    command,
+                    RESET_REQUIRED_ERROR,
+                    queued_operation,
+                    code=RESET_REQUIRED_CODE,
+                )
+                self._drop_queued_operation(queued_operation)
+                is_rejected_before_start = True
             elif await self._is_io_box_occupied_before_retrieve(queued_operation) is True:
                 await self._publish_command_failure(
                     command,
@@ -2200,6 +2222,9 @@ class RobotWorker:
         if self._current_task.done():
             logger.info("Command task completed, processing result")
             await self._terminalize_current_command()
+            if self._is_crashed is True:
+                # Not inside terminalization: _discard_queued_commands takes the same lock.
+                await self._discard_queued_commands(RESET_REQUIRED_ERROR, code=RESET_REQUIRED_CODE)
             await self._publish_status()
 
     async def _recover_from_worker_error(self, err: Exception) -> None:

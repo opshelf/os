@@ -1,4 +1,3 @@
-import contextlib
 import asyncio
 import logging
 from types import SimpleNamespace
@@ -92,23 +91,17 @@ async def test_io_cycle_homes_the_door_first_and_survives_a_failed_final_home(cy
     calls: list[str] = []
 
     class Tool:
-        _my = SimpleNamespace(move_to_position=lambda *_: _record("y_transfer"))
+        _my = SimpleNamespace()
         is_grip_detection_enabled = False
 
         async def get_param(self, name: str) -> tuple[float, float]:
             return (1.0, 2.0)
-
-        def allow_extended_y_motion(self, _reason: str, **_kwargs):
-            return contextlib.nullcontext()
 
         def __getattr__(self, name: str):
             async def step(*_args, **_kwargs) -> None:
                 calls.append(name)
 
             return step
-
-    async def _record(name: str) -> None:
-        calls.append(name)
 
     class Io:
         async def ensure_door_homed(self) -> None:

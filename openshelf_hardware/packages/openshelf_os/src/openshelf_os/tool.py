@@ -12,6 +12,7 @@ from enum import Enum
 from typing import Optional, Literal, List, Any, Awaitable, Callable, Collection, Sequence
 from openshelf_os.common import Motor as MotorConfig
 from hardware.controller import SharedModbusController as Controller
+from hardware.exceptions import HardwareError
 from hardware.laser import LaserSensor
 from hardware.motor import Motor, MotorStatus, MOTOR_WAIT_TIMEOUT, TERMINAL_MOTOR_STATUSES, SETTLED_ON_TARGET_TOLERANCE_MM
 from hardware.servo import GripState, Servo
@@ -42,6 +43,8 @@ DEFAULT_Z_RETRACT_TARGET_MM = 1.0
 DEFAULT_ROTATION_STAGE_MAX_EXTENSION_MM = 5.0
 DEFAULT_ROTATION_Z_MAX_EXTENSION_MM = 5.0
 Y_STARTUP_HOME_CLEARANCE_MM = 10.0
+# What Tool.home() with no axes homes.
+TOOL_AXES = ("x_axis", "y_axis", "z_axis", "stage", "rotate")
 Y_STARTUP_HOME_PEAK_CURRENT = 30
 
 @dataclass(frozen=True)
@@ -1215,6 +1218,31 @@ class Tool:
             yield
         finally:
             _extended_y_motion_scope.reset(token)
+
+    async def io_box_y_transfer(
+        self,
+        target_mm: float,
+        *,
+        reason: str,
+        y_bounds: tuple[float, float],
+    ) -> None:
+        """The IO box transfer: Y moves with the tool extended, inside `y_bounds`.
+
+        A drive fault becomes MovementError as in every other tool move, so the worker crashes
+        and marks Y needs-home instead of reporting a plain command failure. The message keeps
+        the hardware text ("motor <id>") that needs-home is inferred from.
+        """
+        if self._my is None:
+            raise ConfigError("Y-axis motor not configured")
+        try:
+            with self.allow_extended_y_motion(reason, y_bounds=y_bounds):
+                await self._my.move_to_position(target_mm)
+        except HardwareError as e:
+            await self._handle_fault(e, phase="io_box.y_axis_transfer", target_position=target_mm)
+            err = MovementError(f"IO box y-axis transfer failed: {e}")
+            if hasattr(e, "fault_context"):
+                setattr(err, "fault_context", getattr(e, "fault_context"))
+            raise err from e
 
     async def assert_y_axis_clearance(self, target_mm: Optional[float] = None) -> None:
         scope = _extended_y_motion_scope.get()

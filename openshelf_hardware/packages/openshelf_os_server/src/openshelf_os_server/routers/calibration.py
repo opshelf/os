@@ -19,7 +19,7 @@ from openshelf_os.common import AxisCoordinate
 from openshelf_os.common import Parameters
 from openshelf_os.config.settings import DemoFridgeDoorPositionsSettings
 from openshelf_os.exceptions import FridgeSafetyError
-from openshelf_os.tool import require_grip
+from openshelf_os.tool import TOOL_AXES, require_grip
 from openshelf_os.robot.worker import axis_named_in, fault_needs_home_axes, is_rotation_clearance_refusal
 from openshelf_os.storage import (
 	CalibrationCoordinate,
@@ -2562,11 +2562,11 @@ async def test_iobox_sequence(with_gripper: bool = False):
 				require_grip(await tool._gs.open(), "io test grip", is_enabled=tool.is_grip_detection_enabled)
 
 			# Match Robot.io_place: lift Y inside the bounded IO box pickup window before retracting.
-			with tool.allow_extended_y_motion(
-				"calibration iobox test y transfer",
+			await tool.io_box_y_transfer(
+				iobox_current.pickup_high_y,
+				reason="calibration iobox test y transfer",
 				y_bounds=(float(iobox_current.pickup_low_y), float(iobox_current.pickup_high_y)),
-			):
-				await tool._my.move_to_position(iobox_current.pickup_high_y)
+			)
 			await tool.retract()
 
 			if with_gripper is True:
@@ -2702,18 +2702,23 @@ async def save_iobox_calibration(request: IOBoxSaveRequest):
 		except GripVerificationError as e:
 			# Homing would drag what the gripper still holds.
 			await _raise_motor_error(worker, "gripper_release_before_home_failed", e)
-		except Exception:
-			pass
+		except Exception as e:
+			# An unconfirmed release is no better: the home would drag whatever the fingers hold.
+			logger.warning("IO box save release failed", exc_info=e)
+			raise api_error(status.HTTP_409_CONFLICT, "gripper_release_before_home_failed") from e
 
 		try:
 			await worker._robot._tool.home()
 		except (MotorError, HardwareMotorError) as e:
 			await _raise_motor_error(worker, "tool_home_failed", e)
+		homed_axes = list(TOOL_AXES)
 
 		try:
 			await worker._robot._io.home_door()
-		except Exception:
-			pass
+		except Exception as e:
+			worker.clear_needs_home_after_homing(homed_axes)
+			await _raise_motor_error(worker, "door_control_failed", e, axes=["door"])
+		homed_axes.append("door")
 
 		_iobox_current = _round_iobox_position(
 			IOBoxPositionResponse(
@@ -2729,7 +2734,7 @@ async def save_iobox_calibration(request: IOBoxSaveRequest):
 				multi_item_stage_extension=request.multi_item_stage_extension,
 			)
 		)
-	worker.clear_needs_home()
+	worker.clear_needs_home_after_homing(homed_axes)
 	await worker.get_status_snapshot(force_refresh=True)
 
 	return {"success": True}
@@ -3161,7 +3166,7 @@ async def abort_calibration():
 			allow_stopped_recovery=True,
 		):
 			await tool.home()
-		worker.clear_needs_home()
+		worker.clear_needs_home_after_homing(list(TOOL_AXES))
 		await worker.get_status_snapshot(force_refresh=True)
 		return {"success": True}
 	except (MotorError, HardwareMotorError) as e:

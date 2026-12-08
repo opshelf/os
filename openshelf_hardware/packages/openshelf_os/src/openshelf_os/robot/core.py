@@ -1439,8 +1439,7 @@ class Robot:
         await self._tool.extend_IO(nudge_override=nudge_override, loaded=True)
         self.set_operation_context(phase="io_place.y_axis_transfer")
         # The IO box transfer is the one robot move that runs Y with the tool extended.
-        with self._tool.allow_extended_y_motion("io_place y-axis transfer", y_bounds=y_bounds):
-            await self._tool._my.move_to_position(pph[1])
+        await self._tool.io_box_y_transfer(pph[1], reason="io_place y-axis transfer", y_bounds=y_bounds)
         self.set_operation_context(phase="io_place.retract")
         # The item stays in the IO box, so the empty tray may leave on both axes at once.
         await self._tool.retract(loaded=False)
@@ -1486,8 +1485,7 @@ class Robot:
         await self._tool.extend(loaded=False)
         self.set_operation_context(phase="io_pick.y_axis_transfer")
         # The IO box transfer is the one robot move that runs Y with the tool extended.
-        with self._tool.allow_extended_y_motion("io_pick y-axis transfer", y_bounds=y_bounds):
-            await self._tool._my.move_to_position(ppl[1])
+        await self._tool.io_box_y_transfer(ppl[1], reason="io_pick y-axis transfer", y_bounds=y_bounds)
         self.set_operation_context(phase="io_pick.retract")
         await self._tool.retract(loaded=True)
         await self._require_tray_held("io pick retract", GRIP_IO_BOX_FAILED_CODE)

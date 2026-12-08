@@ -94,5 +94,10 @@ export const zhMotors: Record<string, string> = {
 	'move y anyway': '仍然移动 Y 轴',
 	'home y anyway': '仍然回零 Y 轴',
 	'Cancelled. The y axis did not move.': '已取消，Y 轴未移动。',
+
+	// crashed robot: confirm a deliberate jog or door move
+	'The robot is crashed. Move {target} only to free it.': '机器人已因故障停止。仅在需要解困时移动{target}。',
+	'move anyway': '仍然移动',
+	'Cancelled. The motor did not move.': '已取消，电机未移动。',
 	'TEST ALL stopped because the {motor} test failed.': '{motor}测试失败，全部测试已停止。',
 };

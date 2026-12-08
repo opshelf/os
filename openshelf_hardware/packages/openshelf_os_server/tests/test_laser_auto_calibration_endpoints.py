@@ -232,7 +232,7 @@ async def test_home_after_abort_retracts_tool_before_moving_x() -> None:
     )
     worker = SimpleNamespace(
         _robot=SimpleNamespace(_tool=tool, _io=SimpleNamespace(home_door=AsyncMock())),
-        clear_needs_home=MagicMock(),
+        clear_needs_home_after_homing=MagicMock(),
         get_status_snapshot=AsyncMock(),
     )
 

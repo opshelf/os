@@ -14,7 +14,7 @@ from openshelf_os.exceptions import MotorError
 from openshelf_os.robot.commands import RetrieveItemCommand
 from openshelf_os.robot.core import STARTUP_HOME_SKIPPED_TRAY_ON_TOOL, Robot
 from openshelf_os.robot.status import RobotCommandSuccessful
-from openshelf_os.robot.worker import TRAY_ON_TOOL_CODE, RobotWorker
+from openshelf_os.robot.worker import RESET_REQUIRED_CODE, TRAY_ON_TOOL_CODE, RobotWorker
 from openshelf_os.tool import Tool
 
 LOCATION = {"side": "front_module", "shelf_idx": 0, "cell_idx": 0}
@@ -124,10 +124,11 @@ async def test_held_tray_after_a_fault_blocks_commands_until_the_gripper_reads_e
     bus.status = UNPOWERED
     assert (await _retrieve(worker, events))["code"] == TRAY_ON_TOOL_CODE
 
+    # With the tray off, the crash the fault left still refuses the next command until a reset.
     bus.status = EMPTY
-    assert (await _retrieve(worker, events))["message"] == "success"
+    assert (await _retrieve(worker, events))["code"] == RESET_REQUIRED_CODE
     assert worker.tray_on_tool() is False
-    assert robot.handled == ["retrieve_item", "retrieve_item"]
+    assert robot.handled == ["retrieve_item"]
 
 
 async def test_startup_with_a_held_tray_skips_homing_and_blocks_commands(running_worker):

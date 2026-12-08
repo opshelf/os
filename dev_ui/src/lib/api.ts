@@ -1250,6 +1250,10 @@ export async function homeMotor(
 	});
 }
 
+export function isRobotCrashedError(err: unknown): boolean {
+	return err instanceof ApiError && err.status === 409 && err.detail?.code === 'robot_crashed';
+}
+
 export function isToolNotRetractedError(err: unknown): boolean {
 	return err instanceof ApiError && err.status === 409 && err.detail?.code === 'y_axis_tool_not_retracted';
 }
@@ -1359,8 +1363,13 @@ export async function controlGripper(state: GripperState): Promise<{ success: bo
 
 export type DoorAction = 'open' | 'close' | 'home';
 
-export async function controlDoor(action: DoorAction): Promise<{ success: boolean }> {
-	return apiFetch<{ success: boolean }>(`/robot/debug/door?action=${action}`, {
+export async function controlDoor(
+	action: DoorAction,
+	options?: { allowCrashed?: boolean }
+): Promise<{ success: boolean }> {
+	const confirmed = options?.allowCrashed === true ? '&allow_crashed=true' : '';
+
+	return apiFetch<{ success: boolean }>(`/robot/debug/door?action=${action}${confirmed}`, {
 		method: 'POST'
 	});
 }

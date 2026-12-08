@@ -1,6 +1,5 @@
 """A tray return must hold the tray at grip and after retract."""
 import asyncio
-import contextlib
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, call
 
@@ -20,10 +19,9 @@ def build_robot():
     operations = Mock()
     tool = SimpleNamespace(**{name: AsyncMock() for name in (
         'pick', 'place', 'rotate_to_position', 'move', 'extend_IO_multi_item',
-        'retract_empty', 'retract', 'clear_alarms', 'release',
+        'retract_empty', 'retract', 'clear_alarms', 'release', 'io_box_y_transfer',
     )})
     tool.get_param = AsyncMock(return_value=(100, 200))
-    tool.allow_extended_y_motion = lambda _reason, **_kwargs: contextlib.nullcontext()
     tool.is_grip_detection_enabled = True
     gripped = GripState(0x71, 0x9000, 0x90, 0x40)
     tool._gs = SimpleNamespace(

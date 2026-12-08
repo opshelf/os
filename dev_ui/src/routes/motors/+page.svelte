@@ -14,6 +14,7 @@
 		getMotorLimitSwitch,
 		ApiError,
 		apiFetch,
+		isRobotCrashedError,
 		isToolNotRetractedError,
 		type MotorList,
 		type MotorLimitSwitchState,
@@ -61,10 +62,14 @@
 
 	type YAction = 'move' | 'home';
 	const CANCELLED = Symbol('cancelled');
+	const CRASH_CANCELLED = Symbol('crash-cancelled');
 	let toolDialog: HTMLDialogElement | undefined;
 	let toolDialogAxes: string[] = [];
 	let toolDialogAction: YAction = 'move';
 	let resolveToolDialog: ((confirmed: boolean) => void) | null = null;
+	let crashDialog: HTMLDialogElement | undefined;
+	let crashDialogTarget = '';
+	let resolveCrashDialog: ((confirmed: boolean) => void) | null = null;
 
 	function unitForMotor(motorName: string): string {
 		if (motorName === 'rotate') {
@@ -378,6 +383,52 @@
 		return runYAxis(allow, action, run);
 	}
 
+	function askCrashedMotion(target: string): Promise<boolean> {
+		const dialog = crashDialog;
+
+		if (dialog === undefined) {
+			return Promise.resolve(false);
+		}
+
+		crashDialogTarget = target;
+
+		return new Promise((resolve) => {
+			resolveCrashDialog = resolve;
+			dialog.showModal();
+		});
+	}
+
+	function closeCrashDialog(confirmed: boolean): void {
+		const resolve = resolveCrashDialog;
+		resolveCrashDialog = null;
+
+		if (crashDialog?.open === true) {
+			crashDialog.close();
+		}
+
+		resolve?.(confirmed);
+	}
+
+	// A crashed robot refuses manual motion; the operator may confirm a deliberate jog out of it.
+	async function withCrashConfirmation<T>(
+		target: string,
+		run: (allowCrashed: boolean) => Promise<T>
+	): Promise<T | typeof CRASH_CANCELLED> {
+		try {
+			return await run(false);
+		} catch (err) {
+			if (isRobotCrashedError(err) === false) {
+				throw err;
+			}
+
+			if ((await askCrashedMotion(target)) === false) {
+				return CRASH_CANCELLED;
+			}
+
+			return run(true);
+		}
+	}
+
 	async function didClickCrash(motorName: string): Promise<void> {
 		activeMotor = motorName;
 		activeAction = 'crash';
@@ -478,8 +529,17 @@
 		message = '';
 
 		try {
-			await controlDoor(action);
-			message = t('Door {action} complete.', { action: t(action) });
+			const result =
+				action === 'home'
+					? await controlDoor(action)
+					: await withCrashConfirmation(t('door'), (allowCrashed) =>
+							controlDoor(action, { allowCrashed })
+						);
+
+			message =
+				result === CRASH_CANCELLED
+					? t('Cancelled. The motor did not move.')
+					: t('Door {action} complete.', { action: t(action) });
 		} catch (err) {
 			error = err instanceof Error ? err.message : t('Door {action} failed.', { action: t(action) });
 		} finally {
@@ -825,11 +885,15 @@
 		message = '';
 
 		try {
-			const result = await withToolClearance(motorName, 'move', (allow) =>
-				moveMotor(motorName, positionMm, { allowExtendedTool: allow })
+			const result = await withCrashConfirmation(t(motorLabel(motorName)), (allowCrashed) =>
+				withToolClearance(motorName, 'move', (allow) =>
+					moveMotor(motorName, positionMm, { allowExtendedTool: allow, allowCrashed })
+				)
 			);
 
-			if (result === CANCELLED) {
+			if (result === CRASH_CANCELLED) {
+				message = t('Cancelled. The motor did not move.');
+			} else if (result === CANCELLED) {
 				message = t('Cancelled. The y axis did not move.');
 			} else if (result.success === true) {
 				message = t('Moved {motor} to {position} {unit}.', {
@@ -1476,6 +1540,20 @@
 		<button type="button" on:click={() => closeToolDialog(true)}>
 			{toolDialogAction === 'home' ? t('home y anyway') : t('move y anyway')}
 		</button>
+	</div>
+</dialog>
+
+<dialog
+	class="tool-dialog"
+	bind:this={crashDialog}
+	on:click={(event) => event.target === crashDialog && closeCrashDialog(false)}
+	on:close={() => closeCrashDialog(false)}
+>
+	<p class="dialog-title">{t('The robot is crashed. Move {target} only to free it.', { target: crashDialogTarget })}</p>
+	<div class="dialog-actions">
+		<button type="button" on:click={() => closeCrashDialog(false)}>{t('cancel')}</button>
+		<div class="dialog-spacer"></div>
+		<button type="button" on:click={() => closeCrashDialog(true)}>{t('move anyway')}</button>
 	</div>
 </dialog>
 

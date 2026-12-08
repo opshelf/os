@@ -95,12 +95,21 @@ export async function runMotorTests(
 	return null;
 }
 
-export type ExtendedToolOption = { allowExtendedTool?: boolean };
+// allowCrashed: the operator confirmed a deliberate jog out of a crash.
+export type ExtendedToolOption = { allowExtendedTool?: boolean; allowCrashed?: boolean };
 
 export function motorMoveBody(positionMm: number, options?: ExtendedToolOption): Record<string, unknown> {
-	return options?.allowExtendedTool === true
-		? { position_mm: positionMm, allow_extended_tool: true }
-		: { position_mm: positionMm };
+	const body: Record<string, unknown> = { position_mm: positionMm };
+
+	if (options?.allowExtendedTool === true) {
+		body.allow_extended_tool = true;
+	}
+
+	if (options?.allowCrashed === true) {
+		body.allow_crashed = true;
+	}
+
+	return body;
 }
 
 export function motorHomePath(motorName: string, options?: ExtendedToolOption): string {

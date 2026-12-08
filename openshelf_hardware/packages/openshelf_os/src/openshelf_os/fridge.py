@@ -172,12 +172,9 @@ class DemoFridge:
                 "Tool must be fully retracted before moving fridge door"
             )
 
-        try:
-            await self._retract_tool()
-        except Exception as exc:
-            raise FridgeSafetyError(
-                "Failed to retract tool before moving fridge door"
-            ) from exc
+        # A failed retract is a motion fault, not a refusal: it propagates as the tool raised it,
+        # so the worker crashes and homes the tool instead of reporting a plain failure.
+        await self._retract_tool()
 
         await self._require_tool_retracted()
 
