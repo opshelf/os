@@ -66,7 +66,6 @@ async def test_lifespan_recovers_workflows_before_hardware_init_failure(monkeypa
     monkeypatch.setattr(main_module, "get_iobox_sizer_status", lambda: {"enabled": False})
     monkeypatch.setattr(main_module, "stop_robot_worker", AsyncMock())
     monkeypatch.setattr(main_module, "stop_iobox_sizer", AsyncMock())
-    monkeypatch.setattr(main_module.demo, "shutdown_demo_cycle", AsyncMock())
     monkeypatch.setattr(main_module, "start_crash_video_recorder", AsyncMock())
     monkeypatch.setattr(main_module, "stop_crash_video_recorder", AsyncMock())
     monkeypatch.setattr(main_module, "stop_all_camera_streams", AsyncMock())

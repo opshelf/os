@@ -121,9 +121,6 @@ async def ensure_worker_queue_empty_for_bin_start(worker: RobotWorker) -> None:
         raise BinWorkflowConflict("robot_manual_move_busy")
 
     worker_state = cast(dict[str, Any], getattr(worker, "__dict__", {}))
-    if worker_state.get("_demo_cycling") is True:
-        raise BinWorkflowConflict("demo_running")
-
     # A laser session is scheduled before its background task has acquired the
     # manual-motion gate, so inspect its durable-in-process admission marker too.
     if await is_laser_auto_calibration_running():

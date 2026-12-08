@@ -71,7 +71,6 @@ def build_worker(grid: StorageGrid):
 	return SimpleNamespace(
 		_robot=robot,
 		_current_command=None,
-		_demo_cycling=False,
 		needs_home=MagicMock(return_value=False),
 		needs_reset=MagicMock(return_value=False),
 		needs_home_reason=MagicMock(return_value=None),

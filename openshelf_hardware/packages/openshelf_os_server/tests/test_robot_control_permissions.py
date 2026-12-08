@@ -45,8 +45,6 @@ ROBOT_CONTROL_ROUTES: list[tuple[str, str, Any]] = [
     ("POST", "/api/robot/debug/scale/calibration/tare", None),
     ("POST", "/api/robot/commands", {"command": "home"}),
     ("POST", "/api/robot/commands", {"command": "move", "coordinate": {"x": 0, "y": 0, "z": 0}}),
-    ("POST", "/api/demo/cycle/start", None),
-    ("POST", "/api/demo/cycle/stop", None),
     ("POST", "/api/system/restart", None),
     ("PUT", "/api/system/sentry-reporting", {"enabled": True}),
 ]

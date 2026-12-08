@@ -217,7 +217,6 @@ async def _post_route(client: AsyncClient, drive: FakeDrive, grid: StorageGrid, 
 	worker.refresh_tray_on_tool = AsyncMock(return_value=False)
 	worker.get_status_snapshot = AsyncMock(return_value={})
 	worker._current_command = None
-	worker._demo_cycling = False
 	worker._safety_guard_bypassed = False
 	worker._safety_motion_blocked = False
 	worker._awaiting_safety_ack = False

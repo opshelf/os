@@ -276,9 +276,6 @@ def _probe_busy_reason(worker: RobotWorker) -> Optional[str]:
         except Exception:
             pass
 
-    if worker_state.get("_demo_cycling", False) is True:
-        return "demo_cycle_in_progress"
-
     return None
 
 
@@ -2055,7 +2052,7 @@ async def probe_motors(
     """Probe motor responsiveness.
 
     Performs diagnostic position reads without commanding movement. Returns `busy=true` and
-    a reason instead of probing when commands, manual motion, or demo cycling own the robot.
+    a reason instead of probing when commands or manual motion own the robot.
     Each result reports responsiveness independently.
     """
     busy_reason = _probe_busy_reason(worker)

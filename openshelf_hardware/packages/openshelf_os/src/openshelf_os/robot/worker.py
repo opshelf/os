@@ -508,7 +508,6 @@ class RobotWorker:
             "light_curtain": False,
             "cabinet_doors": False,
         }
-        self._demo_cycling: bool = False
         self._guard_lock = asyncio.Lock()
         self._logger = logging.getLogger(__name__).getChild("worker.guard")
         self._is_crashed: bool = False
@@ -2082,7 +2081,6 @@ class RobotWorker:
             or self._is_stopped() is True
             or self.is_safety_blocking() is True
             or self._tray_on_tool is True
-            or self._demo_cycling is True
         ):
             return False
         if self._external_motion_active is not None and self._external_motion_active() is True:

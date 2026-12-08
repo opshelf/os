@@ -1009,9 +1009,6 @@ async def stream_laser_auto_calibration(
 		if getattr(worker, "_current_command", None) is not None:
 			raise api_error(status.HTTP_409_CONFLICT, "robot_busy", "")
 
-		if getattr(worker, "_demo_cycling", False) is True:
-			raise api_error(status.HTTP_409_CONFLICT, "demo_running", "")
-
 		try:
 			# Reserve laser motion under the same gate as bin workflow creation.
 			# The manager records its task synchronously before this gate is released.

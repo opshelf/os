@@ -19,7 +19,6 @@ def _mock_worker(power_cycle: AsyncMock | None = None):
 	worker.set_needs_home = MagicMock()
 	worker.get_status_snapshot = AsyncMock(return_value={})
 	worker._current_command = None
-	worker._demo_cycling = False
 	worker._is_crashed = False
 	worker._crash_reason = None
 

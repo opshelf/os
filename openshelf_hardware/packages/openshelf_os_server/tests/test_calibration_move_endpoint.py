@@ -118,7 +118,6 @@ def _mock_worker_for_rotation() -> tuple[MagicMock, MagicMock]:
 	worker.get_status_snapshot = AsyncMock(return_value={})
 	worker.refresh_tray_on_tool = AsyncMock(return_value=False)
 	worker._current_command = None
-	worker._demo_cycling = False
 	worker._safety_guard_bypassed = False
 	worker._safety_motion_blocked = False
 	worker._awaiting_safety_ack = False

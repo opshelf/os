@@ -202,8 +202,7 @@ async def set_sentry_reporting(request: SentryReportingUpdateRequest) -> SentryR
 async def restart_api() -> RestartResponse:
 	"""Request an API restart.
 
-	Refuses with `409` while the robot moves, has queued work, runs the demo cycle or
-	calibrates. Schedules a process exit so the container supervisor can restart the service. The
+	Refuses with `409` while the robot moves, has queued work or calibrates. Schedules a process exit so the container supervisor can restart the service. The
 	response is sent before the restart; active connections can then close. Does not change
 	the operating mode. Reconnect and check health before resuming work.
 	"""

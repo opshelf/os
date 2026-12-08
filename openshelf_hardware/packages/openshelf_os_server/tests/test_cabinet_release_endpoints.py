@@ -57,7 +57,6 @@ def _mock_settings():
 def _mock_worker():
 	worker = MagicMock()
 	worker._current_command = None
-	worker._demo_cycling = False
 	worker.is_safety_blocking = MagicMock(return_value=False)
 	worker._robot = MagicMock()
 	worker._robot._cabinet = MagicMock()

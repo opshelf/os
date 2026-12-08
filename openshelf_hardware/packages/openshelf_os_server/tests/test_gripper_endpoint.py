@@ -7,7 +7,6 @@ from httpx import AsyncClient
 def _stopped_worker_with_open_doors():
 	worker = MagicMock()
 	worker._current_command = None
-	worker._demo_cycling = False
 	worker._safety_motion_blocked = True
 	worker._awaiting_safety_ack = True
 	worker._safety_active_sources = ["cabinet_doors"]

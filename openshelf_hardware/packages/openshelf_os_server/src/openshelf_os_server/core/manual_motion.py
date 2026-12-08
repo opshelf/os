@@ -107,7 +107,6 @@ def ensure_robot_available_for_manual_motion(
 ) -> None:
 	worker_state = cast(dict[str, Any], getattr(worker, "__dict__", {}))
 	current_command = worker_state.get("_current_command")
-	is_demo_cycling = worker_state.get("_demo_cycling", False)
 	has_pending_commands = _has_pending_commands(worker_state)
 	is_safety_blocking = (
 		worker_state.get("_safety_guard_bypassed") is not True
@@ -158,13 +157,6 @@ def ensure_robot_available_for_manual_motion(
 		raise HTTPException(
 			status_code=status.HTTP_409_CONFLICT,
 			detail=_conflict_detail("robot_queue_busy", reason="robot_command_queued"),
-		)
-
-
-	if is_demo_cycling is True:
-		raise HTTPException(
-			status_code=status.HTTP_409_CONFLICT,
-			detail=_conflict_detail("demo_running", reason="demo_cycle_in_progress"),
 		)
 
 

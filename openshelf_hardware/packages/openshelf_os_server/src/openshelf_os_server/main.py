@@ -1189,10 +1189,6 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 		yield
 	finally:
 		logger.info("application_shutting_down")
-		try:
-			await demo.shutdown_demo_cycle()
-		except Exception as e:
-			logger.warning("demo_cycle_shutdown_failed", error=str(e), error_type=type(e).__name__, exc_info=True)
 		await _cancel_init_task(camera_init_task, "camera_init_task_shutdown_failed")
 		try:
 			await stop_crash_video_recorder()
