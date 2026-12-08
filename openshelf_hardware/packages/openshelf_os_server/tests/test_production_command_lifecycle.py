@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -10,7 +11,9 @@ from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError
 
 from openshelf_os.operating_mode import OperatingMode
-from openshelf_os.robot.commands import StoreItemCommand
+from openshelf_os.robot.commands import RetrieveItemCommand, StoreItemCommand
+from openshelf_os.robot.status import RobotCommandSuccessful
+from openshelf_os.robot.worker import RobotWorker
 from openshelf_os.robot.models import QueuedOperation
 from openshelf_os.storage import Cell, CellStatus, Dimensions, Shelf, StorageGrid
 from openshelf_os_server.core import command_lifecycle
@@ -562,3 +565,69 @@ async def test_production_replay_precedes_worker_and_laser_preconditions(
 	assert replayed.status == "queued"
 	laser_check.assert_not_awaited()
 	await _clear_production_commands()
+
+
+class _BlockingRobot:
+	"""A robot whose retrieve never finishes on its own, so the worker shutdown cancels it mid-run."""
+
+	def __init__(self) -> None:
+		self.started = asyncio.Event()
+
+	def block_motion_for_safety(self) -> None:
+		pass
+
+	def release_motion_safety(self) -> None:
+		pass
+
+	async def get_status(self) -> None:
+		return None
+
+	async def read_tray_held(self) -> bool:
+		return False
+
+	async def handle_command(self, command):
+		if command.command == "stop":
+			return RobotCommandSuccessful(command=command.command)
+		self.started.set()
+		await asyncio.Event().wait()
+
+	async def shutdown(self) -> None:
+		pass
+
+
+async def test_a_graceful_shutdown_mid_command_boots_like_a_restart_mid_motion() -> None:
+	# A clean stop (scripts/stop, a reload, a sync) used to record the cut command as failed, so
+	# the next boot found nothing running and auto-homed from wherever the tool had stopped.
+	command_id = "20000000-0000-0000-0000-000000000001"
+	async with AsyncSessionLocal() as session:
+		session.add(
+			RobotCommand(
+				command_id=command_id,
+				runtime="production",
+				payload={"command": "retrieve_item", "location": {"side": "front_module", "shelf_idx": 0, "cell_idx": 0}},
+				status="queued",
+				visibility="public",
+			)
+		)
+		await session.commit()
+	robot = _BlockingRobot()
+	RobotWorker._instance = None
+	worker = RobotWorker(robot, command_lifecycle_callback=handle_worker_lifecycle)  # type: ignore[arg-type]
+	try:
+		await worker.enqueue_command(
+			RetrieveItemCommand(location={"side": "front_module", "shelf_idx": 0, "cell_idx": 0}), command_id=command_id
+		)
+		worker._running = True
+		worker._worker_task = asyncio.create_task(worker.process_commands())
+		await asyncio.wait_for(robot.started.wait(), timeout=3)
+		await worker.shutdown()
+	finally:
+		RobotWorker._instance = None
+
+	async with AsyncSessionLocal() as session:
+		assert (await session.get(RobotCommand, command_id)).status == "running"
+	assert await recover_interrupted_commands() == 1
+	assert command_lifecycle.interrupted_mid_motion() is True
+	async with AsyncSessionLocal() as session:
+		row = await session.get(RobotCommand, command_id)
+		assert (row.status, row.result["code"]) == ("failed", "service_restarted")

@@ -1632,12 +1632,14 @@ class RobotWorker:
         *,
         code: str = "command_interrupted",
         fault_code: Optional[str] = None,
+        persist: bool = True,
     ) -> None:
         """Publish a terminal, correlated failure and persist its lifecycle.
 
         `code` classifies the failure for recovery (crash dialog, tray return); `fault_code`
         names its cause when one is known. `error` is operator copy; the exception behind it
-        belongs in the caller's log line."""
+        belongs in the caller's log line. persist=False publishes without recording the
+        outcome, so the stored command stays as it was (see _shutdown)."""
         if command is None:
             return
 
@@ -1666,7 +1668,8 @@ class RobotWorker:
         if operation is not None and operation.visibility == "internal":
             payload["visibility"] = "internal"
         await self.publish_event(payload)
-        await self._notify_command_lifecycle("failed", operation, payload)
+        if persist is True:
+            await self._notify_command_lifecycle("failed", operation, payload)
 
     async def _notify_command_lifecycle(
         self,
@@ -1901,9 +1904,11 @@ class RobotWorker:
         logger.warning("Scheduled full home did not finish; a home is owed")
 
     async def _terminalize_current_command(
-        self, *, interruption_reason: Optional[str] = None
+        self, *, interruption_reason: Optional[str] = None, persist_cancelled: bool = True
     ) -> Optional[int]:
-        """Publish one terminal outcome and clear the matching in-flight command state."""
+        """Publish one terminal outcome and clear the matching in-flight command state.
+
+        persist_cancelled=False leaves a command this call cancelled mid-run recorded as running."""
         async with self._terminalization_lock:
             interruption_boundary: Optional[int] = None
             if interruption_reason is not None:
@@ -1939,7 +1944,9 @@ class RobotWorker:
                     pass
                 except Exception as exc:
                     logger.warning("Cancelled task failed during cleanup: %s", exc, exc_info=exc)
-                await self._publish_command_failure(command, interruption_reason, operation)
+                await self._publish_command_failure(
+                    command, interruption_reason, operation, persist=persist_cancelled
+                )
 
             self._clear_current_command_state(task, command, operation)
             # A fault can leave the tray in the gripper; the next command must not run with it.
@@ -2437,8 +2444,12 @@ class RobotWorker:
             self._worker_task = None
 
         await self._cancel_background_tasks()
+        # A command stopped mid-run stays recorded as running, as after a kill or power loss: the
+        # next boot finds it, skips the startup home and starts crashed, since the tool may be
+        # anywhere (extended into the IO box, holding a tray).
         await self._terminalize_current_command(
             interruption_reason="Robot stopped during shutdown",
+            persist_cancelled=False,
         )
         await self._discard_queued_commands("Robot stopped during shutdown")
 
