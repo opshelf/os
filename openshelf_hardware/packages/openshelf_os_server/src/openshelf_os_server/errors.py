@@ -28,7 +28,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from openshelf_os.config.exceptions import ConfigError
 from openshelf_os.exceptions import ConfigError as HardwareConfigError
 from openshelf_os.faults import FAULT_MESSAGES, fault_code
-from openshelf_os.robot.worker import IO_BOX_OCCUPIED_ERROR, PHYSICAL_ESTOP_REASON, TRAY_ON_TOOL_CODE, TRAY_ON_TOOL_ERROR
+from openshelf_os.robot.worker import IO_BOX_OCCUPIED_ERROR, PHYSICAL_ESTOP_REASON, SCALE_UNREADABLE_ERROR, TRAY_ON_TOOL_CODE, TRAY_ON_TOOL_ERROR
 from openshelf_os_server.core.chemicals import ChemicalNotFound, ChemicalUnavailable
 from openshelf_os_server.core.command_lifecycle import (
 	CommandQueueFullError,
@@ -443,7 +443,7 @@ CODE_MESSAGES: dict[str, str] = {
 	"rotation_tool_not_clear": "The tool is not clear to move. Retract the tool and home the rotation, then try again.",
 	"rotation_x_window": "The x axis is not homed, so it is not moved for the turn. Move the x axis to between {min} and {max} mm, then turn the tool.",
 	"scale_bus_disconnected": "The scale bus is not connected.",
-	"scale_unreadable": "Could not read the scale. Check its cable.",
+	"scale_unreadable": SCALE_UNREADABLE_ERROR,
 	"scale_weight_command_failed": "The scale did not take the weight calibration command. Check its cable, then calibrate again.",
 	"scale_weight_timeout": "The scale weight calibration did not finish in time. Check that only the reference weight is on the scale, then calibrate again.",
 	"scale_zero_command_failed": "The scale did not take the zero calibration command. Check its cable, then calibrate again.",

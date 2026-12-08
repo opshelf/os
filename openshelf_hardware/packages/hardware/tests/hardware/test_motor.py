@@ -1058,6 +1058,37 @@ async def test_a_tripped_invariant_refuses_the_next_move_before_it_starts(mock_c
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("op", ["move", "move_no_wait", "jog"])
+async def test_a_trip_latched_during_the_start_wait_refuses_before_the_trigger(mock_controller, op):
+    # Someone reached in and pulled the tray while the move waited on the curtain: the axis must not start.
+    tripped = False
+    motor = Motor(
+        mock_controller,
+        make_motor_params(physical_to_logical=lambda value: value, logical_to_physical_delta=lambda value: value),
+    )
+    motor._is_homed = True
+    motor._safety = SimpleNamespace(blocked=True, wait_clear=AsyncMock())
+
+    async def trip_during_wait() -> None:
+        nonlocal tripped
+        tripped = True
+
+    motor._safety.wait_clear.side_effect = trip_during_wait
+    motor.set_abort_check(lambda: _InvariantTrip("grip lost") if tripped else None)
+    run = {
+        "move": lambda: motor.move_to_position(40.0),
+        "move_no_wait": lambda: motor.move_to_position_no_wait(40.0),
+        "jog": lambda: motor.jog(5.0),
+    }[op]
+
+    with pytest.raises(_InvariantTrip):
+        await run()
+
+    motor._safety.wait_clear.assert_awaited_once()
+    assert call(1, motor_helpers.TRIGGER, 0x10) not in mock_controller.write_single_register.await_args_list
+
+
+@pytest.mark.asyncio
 async def test_a_safety_pause_does_not_resume_once_an_invariant_tripped(mock_controller):
     # A curtain break mid-transfer: someone may have reached in and pulled the tray.
     tripped = False
@@ -1098,6 +1129,7 @@ async def test_an_axis_moved_while_idle_trips_before_the_next_move_starts(mock_c
     motor = Motor(mock_controller, make_motor_params(physical_to_logical=lambda value: value))
     motor._is_homed = True
     motor._cur_pos = 40.0
+    motor._settled_pos = 40.0
     motor.get_position = AsyncMock(return_value=52.5)
     motor.set_abort_check(lambda: tripped[0] if tripped else None)
 
@@ -1117,11 +1149,35 @@ async def test_an_axis_moved_while_idle_trips_before_the_next_move_starts(mock_c
 
 
 @pytest.mark.asyncio
+async def test_a_telemetry_read_between_commands_does_not_hide_an_idle_push(mock_controller):
+    # get_position() rewrites _cur_pos (status polls, clearance reads), so continuity must compare
+    # against the at-rest reference, not the cache.
+    reports: list[dict] = []
+    motor = Motor(mock_controller, make_motor_params(physical_to_logical=lambda value: value))
+    motor._is_homed = True
+    motor._cur_pos = 40.0
+    motor._settled_pos = 40.0
+
+    async def read_position(**_kwargs):
+        motor._cur_pos = 52.0
+        return 52.0
+
+    motor.get_position = AsyncMock(side_effect=read_position)
+    motor.configure_invariants(lambda kind, details: reports.append({"kind": kind, **details}), position_jump_mm=2.0)
+
+    await motor.get_position()  # telemetry between commands
+    await motor._check_position_continuity()
+
+    assert [(r["kind"], r["jump_mm"]) for r in reports] == [("axis_moved_unexpectedly", 12.0)]
+
+
+@pytest.mark.asyncio
 async def test_a_position_within_the_jump_threshold_moves_on_its_fresh_reading(mock_controller):
     reports: list[str] = []
     motor = Motor(mock_controller, make_motor_params(physical_to_logical=lambda value: value))
     motor._is_homed = True
     motor._cur_pos = 40.0
+    motor._settled_pos = 40.0
 
     async def strict_read(**_kwargs):
         motor._cur_pos = 40.5
@@ -1142,6 +1198,7 @@ async def test_an_unreadable_position_refuses_the_move_only_where_the_check_enfo
     motor = Motor(mock_controller, make_motor_params(physical_to_logical=lambda value: value))
     motor._is_homed = True
     motor._cur_pos = 40.0
+    motor._settled_pos = 40.0
     motor.get_position = AsyncMock(side_effect=MotorError("Garbage position persists after retry"))
     motor.configure_invariants(lambda *_: None, position_jump_mm=2.0, position_check_enforced=enforced)
 
@@ -1150,6 +1207,58 @@ async def test_an_unreadable_position_refuses_the_move_only_where_the_check_enfo
             await motor._check_position_continuity()
     else:
         await motor._check_position_continuity()
+
+
+@pytest.mark.asyncio
+async def test_a_safety_paused_move_resumes_without_reporting_the_coast_as_a_jump(mock_controller):
+    # stop() at the curtain lets the drive coast several mm past the last cached read; the resume
+    # re-enters _start_absolute_move, whose continuity check must not call that coast a push.
+    reports: list[str] = []
+    motor = Motor(
+        mock_controller,
+        make_motor_params(
+            physical_to_logical=lambda value: value, logical_to_physical=lambda value: value
+        ),
+        safety=SimpleNamespace(blocked=True, wait_clear=AsyncMock()),
+    )
+    motor._is_homed = True
+    motor._cur_pos = 40.0
+    motor._settled_pos = 40.0  # at rest before the move
+    motor.configure_invariants(lambda kind, _details: reports.append(kind), position_jump_mm=2.0)
+    for name in ("set_param", "_apply_move_peak_current", "_verify_brake_output_before_motion_trigger"):
+        setattr(motor, name, AsyncMock())
+    motor._enable_for_motion = AsyncMock()
+    motor.stop = AsyncMock(return_value=MotorStatus.STOPPED)
+    motor._read_motion_snapshot = AsyncMock(
+        return_value=MotionSnapshot(status_word=0, is_complete=False, has_fault_bit=False)
+    )
+    motor._update_motion_progress = AsyncMock(return_value=None)
+    reads: list[bool] = []
+
+    async def read_position(**kwargs):
+        reads.append(kwargs.get("strict", False))
+        coasted = motor._safety.blocked is False
+        motor._cur_pos = 47.5 if coasted else 40.0  # the drive coasted past the last cached read
+        return motor._cur_pos
+
+    motor.get_position = AsyncMock(side_effect=read_position)
+
+    async def clear_and_finish() -> None:
+        motor._safety.blocked = False
+        motor._read_motion_snapshot.return_value = MotionSnapshot(
+            status_word=0x1, is_complete=True, has_fault_bit=False
+        )
+
+    motor._safety.wait_clear = AsyncMock(side_effect=clear_and_finish)
+    motor._is_completion_stable = Mock(return_value=True)
+
+    assert await motor._start_absolute_move(100.0) is True
+    assert motor._settled_pos is None
+    await motor.wait_for_move()
+
+    assert reports == []
+    assert reads == [True, False]  # the idle start read strictly; the resume skipped the unsettled cache
+    assert motor._settled_pos == 47.5  # the arrival read settles it again
 
 
 def _supervised_motor(mock_controller, *, mode: str, reports: list, tripped: list) -> Motor:
@@ -1179,6 +1288,54 @@ async def test_a_silent_drive_trips_the_bus_watch_and_stops_the_axis(mock_contro
     assert reports == ["motion_bus_unresponsive"]
     assert motor._read_motion_snapshot.await_count == 3
     motor.stop.assert_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("silent", [False, True])
+async def test_a_trip_stop_is_bounded_only_for_the_axis_that_stopped_answering(mock_controller, silent):
+    # One lost frame on a healthy axis must still be retried; only the silent axis's stop stays bounded.
+    from hardware.controller import transaction_bound_s
+
+    bounds: list = []
+
+    async def write(*_args, **_kwargs):
+        bounds.append(transaction_bound_s.get())
+
+    mock_controller.write_single_register = AsyncMock(side_effect=write)
+    motor = _supervised_motor(mock_controller, mode="enforce", reports=[], tripped=[])
+    motor.stop = lambda: Motor.stop(motor)
+    motor._bus_silent = silent
+
+    await motor._stop_for_invariant_trip()
+
+    assert bounds == [0.1 if silent else None]
+
+
+@pytest.mark.asyncio
+async def test_a_pass_whose_alarm_read_keeps_failing_still_counts_and_times_out(mock_controller):
+    # The status reads answer every pass, so only the per-pass miss count can see the alarm read fail.
+    reports: list[str] = []
+    tripped: list[BaseException] = []
+    motor = _supervised_motor(mock_controller, mode="enforce", reports=reports, tripped=tripped)
+    motor._read_alarm_state = AsyncMock(side_effect=ModbusError("no response"))
+
+    with pytest.raises(_InvariantTrip):
+        await asyncio.wait_for(motor.wait_for_move(timeout=5.0), timeout=2.0)
+
+    assert reports == ["motion_bus_unresponsive"]
+    assert motor._read_alarm_state.await_count == 3
+
+    # In the drive's deaf window the misses do not count, so the move timeout ends the wait.
+    reports.clear()
+    tripped.clear()
+    motor = _supervised_motor(mock_controller, mode="enforce", reports=reports, tripped=tripped)
+    motor.is_bus_busy = Mock(return_value=True)
+    motor._read_alarm_state = AsyncMock(side_effect=ModbusError("busy"))
+
+    status = await asyncio.wait_for(motor.wait_for_move(timeout=0.2), timeout=2.0)
+
+    assert status == MotorStatus.TIMEOUT
+    assert reports == []
 
 
 @pytest.mark.asyncio
@@ -1217,6 +1374,32 @@ async def test_shadow_bus_watch_logs_slow_reads_and_keeps_moving(mock_controller
 
     assert await motor.wait_for_move() == MotorStatus.STOPPED
     assert reports == ["motion_bus_unresponsive"]
+
+
+@pytest.mark.asyncio
+async def test_enforced_bus_watch_ignores_successful_slow_reads(mock_controller):
+    reports: list[str] = []
+    tripped: list[BaseException] = []
+    motor = _supervised_motor(mock_controller, mode="enforce", reports=reports, tripped=tripped)
+    calls = 0
+
+    async def slow_then_done():
+        nonlocal calls
+        calls += 1
+        await asyncio.sleep(0.12)
+        return MotionSnapshot(status_word=0, is_complete=calls > 4, has_fault_bit=False)
+
+    motor._read_motion_snapshot = AsyncMock(side_effect=slow_then_done)
+    motor._read_alarm_state = AsyncMock(return_value=SimpleNamespace(alarm_code=None, is_active=False))
+    motor._detect_motion_fault = Mock(return_value=SimpleNamespace(is_fault=False))
+    motor._is_software_motion_fault_only = Mock(return_value=False)
+    motor._is_completion_stable = Mock(return_value=True)
+    motor._finish_completed_move = AsyncMock(return_value=MotorStatus.STOPPED)
+
+    assert await motor.wait_for_move() == MotorStatus.STOPPED
+    assert calls == 5
+    assert reports == []
+    assert tripped == []
 
 
 @pytest.mark.asyncio
@@ -1793,6 +1976,47 @@ async def test_failed_home_still_restores_ip_after_the_home_current(mock_control
         await motor.home()
 
     assert events == [("current", 15), ("seek", 0), ("current", 36)]
+
+
+@pytest.mark.asyncio
+async def test_home_settles_the_continuity_reference_so_a_later_push_is_caught(mock_controller):
+    reports: list[tuple[str, dict]] = []
+    motor, _ = _stubbed_home_motor(mock_controller, physical_to_logical=lambda value: value)
+    motor.get_position = AsyncMock(return_value=0.0)
+    motor.configure_invariants(lambda kind, details: reports.append((kind, details)), position_jump_mm=2.0)
+
+    await motor.home()
+
+    assert motor._settled_pos == 0.0
+    motor.get_position.assert_awaited_once_with(strict=True)
+
+    motor.get_position = AsyncMock(return_value=30.0)
+    await motor._check_position_continuity()
+
+    assert [(kind, details["jump_mm"]) for kind, details in reports] == [("axis_moved_unexpectedly", 30.0)]
+
+
+@pytest.mark.asyncio
+async def test_home_leaves_the_reference_unset_when_its_read_fails(mock_controller):
+    motor, _ = _stubbed_home_motor(mock_controller)
+    motor.get_position = AsyncMock(side_effect=MotorError("garbage"))
+    motor.configure_invariants(lambda kind, details: None, position_jump_mm=2.0)
+
+    await motor.home()
+
+    assert motor.is_homed() is True
+    assert motor._settled_pos is None
+
+
+@pytest.mark.asyncio
+async def test_home_takes_no_reference_read_when_the_continuity_check_is_off(mock_controller):
+    motor, _ = _stubbed_home_motor(mock_controller)
+    motor.get_position = AsyncMock(return_value=0.0)
+
+    await motor.home()
+
+    motor.get_position.assert_not_awaited()
+    assert motor._settled_pos is None
 
 
 def _two_speed_home_motor(mock_controller, *, approach_moved: bool, switch_engaged: bool):

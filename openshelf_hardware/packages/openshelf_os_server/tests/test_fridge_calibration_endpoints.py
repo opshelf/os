@@ -10,6 +10,7 @@ from openshelf_os.common import RootConfig
 from openshelf_os.config.models import Motor
 from openshelf_os.config.settings import DemoFridgeSettings
 import openshelf_os.fridge as fridge_module
+from openshelf_os.exceptions import MovementError
 from openshelf_os.fridge import DemoFridge, FridgeSafetyError
 from openshelf_os_server import settings
 from openshelf_os_server.routers import calibration, demo
@@ -180,6 +181,46 @@ async def test_move_fridge_calibration_reports_safety_rejection_without_motor_fa
     assert error.value.status_code == 409
     assert error.value.detail["code"] == "tool_not_retracted"
     worker.set_needs_home.assert_not_called()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("route", ["calibration", "demo"])
+async def test_fridge_door_move_reports_failed_tool_retract_as_needs_home_conflict(
+    monkeypatch, route
+) -> None:
+    door = AsyncMock()
+    door._params = _fridge_motor()
+    monkeypatch.setattr(fridge_module, "Motor", lambda *_args, **_kwargs: door)
+    fridge = DemoFridge(
+        AsyncMock(),
+        _config().demo.fridge,
+        is_fully_retracted=AsyncMock(return_value=False),
+        is_rotated_back=AsyncMock(return_value=True),
+        retract_tool=AsyncMock(side_effect=MovementError("Tool empty retraction failed: stall")),
+    )
+    worker = _worker(fridge)
+    worker.set_needs_home = Mock()
+    worker.get_status_snapshot = AsyncMock()
+    worker.needs_home_axes = lambda: ["stage", "z_axis"]
+    module = calibration if route == "calibration" else demo
+    monkeypatch.setattr(module, "ensure_laser_auto_calibration_not_running", AsyncMock())
+    monkeypatch.setattr(module, "get_robot_worker_or_503", AsyncMock(return_value=worker))
+    monkeypatch.setattr(module, "manual_motion_guard", _allow_manual_motion)
+
+    with pytest.raises(HTTPException) as error:
+        if route == "calibration":
+            await calibration.move_fridge_door_for_calibration(
+                calibration.FridgeDoorMoveRequest(position=407)
+            )
+        else:
+            await demo.move_demo_fridge_door("center")
+
+    assert error.value.status_code == 409
+    assert error.value.detail["needs_home"] is True
+    worker.set_needs_home.assert_called_once()
+    # The faulted tool axes home, not the fridge door that never moved.
+    assert worker.set_needs_home.call_args.kwargs["axes"] != ["fridge_door"]
+    door.move_to_position.assert_not_awaited()
 
 
 @pytest.mark.anyio

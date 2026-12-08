@@ -19,8 +19,17 @@ from pydantic import ValidationError as PydanticValidationError
 from openshelf_os.common import ConfigError
 from openshelf_os.config.settings import BARCODE_MAX_LENGTH
 import contextlib
-from openshelf_os.exceptions import FridgeSafetyError, IODoorClearanceError, RotationClearanceError, YAxisClearanceError
+from openshelf_os.exceptions import (
+    FridgeSafetyError,
+    GripVerificationError,
+    IODoorClearanceError,
+    MotionInvariantError,
+    RotationClearanceError,
+    YAxisClearanceError,
+)
+from openshelf_os.faults import fault_code
 from openshelf_os.operating_mode import OperatingMode
+from openshelf_os.tool import TOOL_AXES
 from openshelf_os.storage import CellItem, CellStatus, Dimensions, StorageModuleCellLocation
 from openshelf_os.robot.commands import (
     HomeCommand,
@@ -1941,6 +1950,8 @@ async def home_motor(
         ):
             await motor.clear_alarm()
             extended_y_scope = _extended_y_motion_scope(worker, motor_name, allow_extended_tool, "home")
+            if motor_name in TOOL_AXES:
+                worker._robot._tool.clear_motion_trip()
             if motor_name == "rotate":
                 # The full sequence also recovers an unhomed X: a provisional X home gives the
                 # clearance move coordinates, and X re-homes verified once the tool is straight.
@@ -1966,6 +1977,10 @@ async def home_motor(
     except FridgeSafetyError as exc:
         logger.warning("Fridge door home refused", exc_info=exc)
         raise api_error(status.HTTP_409_CONFLICT, "tool_not_retracted", "") from exc
+    except IODoorClearanceError as exc:
+        # The door motor's own guard refused before moving.
+        logger.warning("Motor home refused", exc_info=exc)
+        raise api_error(status.HTTP_409_CONFLICT, "io_door_tool_not_retracted", "") from exc
     except RotationClearanceError as exc:
         logger.warning("Motor home refused", exc_info=exc)
         raise api_error(status.HTTP_409_CONFLICT, "rotation_tool_not_clear") from exc
@@ -2232,7 +2247,8 @@ async def move_motor(
     require associated stage positioning. Moving `y_axis` while the stage or Z is extended or
     unhomed returns `409` (`y_axis_tool_not_retracted`) unless `allow_extended_tool` records the
     developer's confirmation. Unknown names return `404`; motion that another operation already
-    holds returns `409`; hardware failures return `503`.
+    holds returns `409`; a tool trip that is still latched returns `409` with its fault code and
+    leaves the worker's crash state alone; hardware failures return `503`.
     """
     motor = worker._robot._get_motor_by_name(motor_name)
 
@@ -2277,6 +2293,10 @@ async def move_motor(
     except FridgeSafetyError as exc:
         logger.warning("Fridge door move refused", exc_info=exc)
         raise api_error(status.HTTP_409_CONFLICT, "tool_not_retracted", "") from exc
+    except IODoorClearanceError as exc:
+        # The door motor's own guard refused before moving.
+        logger.warning("Motor move refused", exc_info=exc)
+        raise api_error(status.HTTP_409_CONFLICT, "io_door_tool_not_retracted", "") from exc
     except YAxisClearanceError as exc:
         logger.warning("Motor move refused", exc_info=exc)
         raise api_error(status.HTTP_409_CONFLICT, "y_axis_tool_not_retracted", "") from exc
@@ -2293,6 +2313,15 @@ async def move_motor(
                 code = "rotation_x_window"
                 params = {"min": f"{window_min_mm:.0f}", "max": f"{window_max_mm:.0f}"}
         raise api_error(status.HTTP_409_CONFLICT, code, "", params) from exc
+    except (GripVerificationError, MotionInvariantError) as exc:
+        # The tool trip latch refuses before any write: the axis never moved, and the worker keeps
+        # the crash code that tells the operator to Recover rather than Home.
+        logger.warning("Motor move refused by a motion trip", exc_info=exc)
+        if isinstance(exc, MotionInvariantError) and exc.axes:
+            # A trip during this move (bus lost, axis pushed) leaves its axes untrusted.
+            worker.set_needs_home(f"Debug motion tripped: {exc}", axes=list(exc.axes))
+            await worker.get_status_snapshot(force_refresh=True)
+        raise api_error(status.HTTP_409_CONFLICT, fault_code(exc) or "motor_move_failed", "") from exc
     except Exception as exc:
         logger.warning("Motor move failed: %s", exc, exc_info=exc)
         await _mark_debug_fault_needs_home(worker, exc, [motor_name])

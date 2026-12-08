@@ -21,6 +21,7 @@ from openshelf_os.exceptions import (
     ConfigError as RobotConfigError,
     GripVerificationError,
     IOBoxNotClearError,
+    IOBoxUnreadableError,
     MotionInvariantError,
     MotorWaitTimeoutError,
     RotationClearanceError,
@@ -41,6 +42,7 @@ FAULT_MESSAGES: dict[str, str] = {
     GRIP_RELEASE_FAILED_CODE: "The gripper did not release the bin. Check the tool before continuing.",
     "axis_moved_unexpectedly": "A motor was not where the robot left it. Check what moved it, then reset the robot.",
     "io_box_not_clear": "The IO box is not empty, so the robot returned the bin to its shelf. Empty the IO box and try again.",
+    "io_box_unreadable": "The robot could not read the scale, so it returned the bin to its shelf. Check the scale and its cable, then try again.",
     "io_box_unexpected_change": "The IO box changed while the tool was in it. Check the IO box, then reset the robot.",
     "motion_bus_unresponsive": "A device on the motor bus stopped answering during a move. Check the robot and its cables, then reset it.",
     "motor_alarm": "A motor drive raised an alarm and stopped. Clear the alarm, then reset the robot.",
@@ -89,6 +91,8 @@ def fault_code(exc: BaseException) -> Optional[str]:
             return current.failure_code
         if isinstance(current, MotionInvariantError):
             return current.code
+        if isinstance(current, IOBoxUnreadableError):
+            return "io_box_unreadable"
         if isinstance(current, IOBoxNotClearError):
             return "io_box_not_clear"
         if isinstance(current, RotationClearanceError):

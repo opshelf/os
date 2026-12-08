@@ -1301,9 +1301,14 @@ async def _scan_axis_flying_pass(
 	printer = progress_printer
 	raise_if_cancelled(should_abort)
 
-	await hold_motor.move_to_position_no_wait(fixed_mm)
-	await scan_motor.move_to_position_no_wait(plan.motion_start_mm)
-	await tool.gantry_wait(should_abort=should_abort)
+	scan_axis_name, hold_axis_name = ("x_axis", "y_axis") if axis == "x" else ("y_axis", "x_axis")
+	await tool.gantry_wait(
+		should_abort=should_abort,
+		starts={
+			hold_axis_name: hold_motor.move_to_position_no_wait(fixed_mm),
+			scan_axis_name: scan_motor.move_to_position_no_wait(plan.motion_start_mm),
+		},
+	)
 	raise_if_cancelled(should_abort)
 
 	samples: list[FlyingScanSample] = []
@@ -1654,9 +1659,13 @@ async def scan_shelf_scout_line_flying(
 
 	async def didResampleDepth(y_mm: float) -> Optional[float]:
 		raise_if_cancelled(should_abort)
-		await tool._mx.move_to_position_no_wait(x_mm)
-		await tool._my.move_to_position_no_wait(y_mm)
-		await tool.gantry_wait(should_abort=should_abort)
+		await tool.gantry_wait(
+			should_abort=should_abort,
+			starts={
+				"x_axis": tool._mx.move_to_position_no_wait(x_mm),
+				"y_axis": tool._my.move_to_position_no_wait(y_mm),
+			},
+		)
 		raise_if_cancelled(should_abort)
 		depth_mm = await sample_depth(
 			tool,

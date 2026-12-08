@@ -111,7 +111,8 @@ class CarryGuard:
         self._samples: list[str] = []
         self._sample_count = 0
         self._failed_reads = 0
-        self._read_latencies: list[float] = []
+        self._read_latency_sum = 0.0
+        self._read_latency_max = 0.0
         self._armed_at = 0.0
 
     @property
@@ -126,7 +127,8 @@ class CarryGuard:
         self._samples = []
         self._sample_count = 0
         self._failed_reads = 0
-        self._read_latencies = []
+        self._read_latency_sum = 0.0
+        self._read_latency_max = 0.0
         self._armed_at = time.monotonic()
         self._task = asyncio.get_running_loop().create_task(self._watch(), name="carry-guard")
 
@@ -139,7 +141,7 @@ class CarryGuard:
         self._log_summary()
 
     def _log_summary(self) -> None:
-        latencies = self._read_latencies
+        count = self._sample_count
         self._logger.info(
             "grip_watch_carry",
             extra={
@@ -148,8 +150,8 @@ class CarryGuard:
                 "duration_s": round(time.monotonic() - self._armed_at, 3),
                 "samples": self._sample_count,
                 "failed_reads": self._failed_reads,
-                "read_ms_max": round(max(latencies) * 1000, 1) if latencies else None,
-                "read_ms_mean": round(sum(latencies) / len(latencies) * 1000, 1) if latencies else None,
+                "read_ms_max": round(self._read_latency_max * 1000, 1) if count else None,
+                "read_ms_mean": round(self._read_latency_sum / count * 1000, 1) if count else None,
             },
         )
 
@@ -170,7 +172,9 @@ class CarryGuard:
                     self._trip_bus_unresponsive(failure_streak)
                     return
             else:
-                self._read_latencies.append(time.monotonic() - started)
+                latency = time.monotonic() - started
+                self._read_latency_sum += latency
+                self._read_latency_max = max(self._read_latency_max, latency)
                 self._sample_count += 1
                 failure_streak = 0
                 self._remember(str(state))

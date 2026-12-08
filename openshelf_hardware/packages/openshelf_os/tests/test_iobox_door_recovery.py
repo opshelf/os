@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
@@ -9,7 +10,9 @@ import pytest
 from hardware.exceptions import MotorError as HardwareMotorError
 
 from openshelf_os.exceptions import IODoorClearanceError, MotorError
+from openshelf_os.common import AxisCoordinate
 from openshelf_os.iobox import IOBox, IOBoxStatus
+from openshelf_os.robot.core import Robot
 
 
 def make_iobox() -> IOBox:
@@ -21,6 +24,23 @@ def make_iobox() -> IOBox:
     motor.is_homed = Mock(return_value=True)
     motor.is_homing = Mock(return_value=False)
     motor.invalidate_position = Mock(side_effect=lambda: motor.is_homed.configure_mock(return_value=False))
+    # Like Motor: the guard runs before every move and before a home.
+    guard: list = []
+    motor.drove = []  # what got past the guard
+    motor.set_motion_guard = Mock(side_effect=lambda g: guard.__setitem__(slice(None), [g] if g else []))
+
+    async def guarded_move(target_mm, rpm=None):
+        for g in guard:
+            await g(target_mm)
+        motor.drove.append(("move", target_mm))
+
+    async def guarded_home(**kwargs):
+        for g in guard:
+            await g(None)
+        motor.drove.append(("home", None))
+
+    motor.move_to_position.side_effect = guarded_move
+    motor.home.side_effect = guarded_home
 
     iobox = IOBox.__new__(IOBox)
     iobox._md = motor
@@ -86,8 +106,29 @@ async def test_door_never_moves_onto_an_extended_tool(action: str) -> None:
     with pytest.raises(IODoorClearanceError):
         await getattr(iobox, action)()
 
-    iobox._md.move_to_position.assert_not_awaited()
-    iobox._md.home.assert_not_awaited()
+    assert iobox._md.drove == []
+
+
+@pytest.mark.asyncio
+async def test_door_motor_itself_refuses_while_the_tool_is_extended() -> None:
+    # Debug and calibration routes drive the door motor directly, past open/close/home.
+    iobox = make_iobox()
+    clear = AsyncMock(return_value=([], []))
+    iobox.set_tool_clearance_check(clear)
+    await iobox._md.move_to_position(2.0)
+    await iobox._md.home()
+    assert iobox._md.drove == [("move", 2.0), ("home", None)]
+
+    clear.return_value = ([], ["stage=120.000mm exceeds 5.000mm"])
+    with pytest.raises(IODoorClearanceError):
+        await iobox._md.move_to_position(2.0)
+    with pytest.raises(IODoorClearanceError):
+        await iobox._md.home()
+    assert len(iobox._md.drove) == 2
+
+    iobox.set_tool_clearance_check(None)
+    await iobox._md.home()
+    assert len(iobox._md.drove) == 3
 
 
 @pytest.mark.asyncio
@@ -102,12 +143,12 @@ async def test_bad_reading_recovery_waits_out_the_tool_in_the_io_box() -> None:
 
     async with iobox.door_held_for_tool():
         await iobox.refresh_door_state(force=True)
-    iobox._md.home.assert_not_awaited()
+    assert iobox._md.drove == []
     extended.assert_not_awaited()
 
     await iobox.refresh_door_state(force=True)
     extended.assert_awaited_once()
-    iobox._md.home.assert_not_awaited()
+    assert iobox._md.drove == []
     assert iobox.get_door_state() is True
 
 
@@ -329,3 +370,108 @@ async def test_out_of_range_readings_are_ignored_while_door_is_homing() -> None:
 
     assert iobox._door_bad_reading_count == 0
     iobox._md.home.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_out_of_range_reading_reaches_the_held_door_watch_as_a_failed_read() -> None:
+    # A garbage counter reading must not look like the door moving off its open target to the
+    # watch (an enforcing trip with the tool in the box); only in-range positions are positions.
+    iobox = make_iobox()
+    heard: list[float | None] = []
+
+    async with iobox.door_held_for_tool(heard.append):
+        iobox._md.get_position.return_value = 104.0
+        await iobox.refresh_door_state(force=True)
+        iobox._md.get_position.return_value = 65.0
+        await iobox.refresh_door_state(force=True)
+
+    assert heard == [None, 65.0]
+
+
+def _io_cycle_robot(iobox: IOBox, seen: dict[str, bool]) -> Robot:
+    """A Robot over the real IOBox whose gantry, arrival check and extend report whether the
+    door motion lock is held at that moment."""
+
+    def observing(name: str) -> AsyncMock:
+        return AsyncMock(side_effect=lambda *_a, **_k: seen.__setitem__(name, iobox._door_motion_lock.locked()))
+
+    tool = SimpleNamespace(
+        _my=SimpleNamespace(),
+        get_param=AsyncMock(side_effect=lambda name: (40, 458) if name == "PICKUP_POSITION_L" else (40, 700)),
+        rotate_to_position=AsyncMock(),
+        move=AsyncMock(),
+        extend=observing("extend"),
+        extend_IO=observing("extend"),
+        io_box_y_transfer=AsyncMock(),
+        retract=AsyncMock(),
+        clear_alarms=AsyncMock(),
+        carrying_in_io_box=contextlib.nullcontext,
+    )
+    iobox.home_door_after_cycle = AsyncMock()
+    robot = Robot.__new__(Robot)
+    robot._logger = logging.getLogger("test_iobox_door_recovery")
+    robot._operation_context = {}
+    robot._operation_context_listener = None
+    robot._last_fault_context = None
+    robot._fridge = None
+    robot._tool = tool
+    robot._io = iobox
+    robot._access_storage_cell = AsyncMock()
+    robot._require_tray_held = observing("arrival")
+    return robot
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cycle", ["io_place", "io_pick"])
+async def test_door_lock_is_held_from_the_open_door_to_the_extend(cycle: str) -> None:
+    # The poller could otherwise home (close) the door after it opened and before the tool
+    # goes in, and the tool would extend into a closed door.
+    iobox = make_iobox()
+    seen: dict[str, bool] = {}
+    robot = _io_cycle_robot(iobox, seen)
+
+    await getattr(robot, cycle)(AxisCoordinate(10, 20))
+
+    assert seen["extend"] is True
+    if cycle == "io_place":
+        assert seen["arrival"] is True
+    assert iobox._door_motion_lock.locked() is False
+    assert iobox._door_lock_handed_off is False
+    robot._tool.retract.assert_awaited()
+    iobox._md.move_to_position.assert_any_await(2.0, rpm=500)
+
+
+@pytest.mark.asyncio
+async def test_door_lock_is_released_when_the_approach_fails_after_the_door_opened() -> None:
+    iobox = make_iobox()
+    robot = _io_cycle_robot(iobox, {})
+
+    async def approach_fails(*_a, **_k) -> None:
+        while iobox._md.move_to_position.await_count == 0:
+            await asyncio.sleep(0)
+        await asyncio.sleep(0.01)
+        raise HardwareMotorError("gantry fault")
+
+    robot._tool.move = AsyncMock(side_effect=approach_fails)
+
+    with pytest.raises(Exception, match="gantry fault"):
+        await robot.io_pick(AxisCoordinate(10, 20))
+
+    assert iobox._door_motion_lock.locked() is False
+    assert iobox._door_lock_handed_off is False
+
+
+@pytest.mark.asyncio
+async def test_enforced_pre_extend_refusal_closes_the_door_with_the_lock_released() -> None:
+    iobox = make_iobox()
+    seen: dict[str, bool] = {}
+    robot = _io_cycle_robot(iobox, seen)
+    robot._invariant_mode = lambda name: "enforce" if name == "io_box_clear_before_extend" else "off"
+    robot._io_box_clear_before_extend = AsyncMock(return_value=False)
+
+    with pytest.raises(Exception, match="not clear"):
+        await asyncio.wait_for(robot.io_place(AxisCoordinate(10, 20)), timeout=2.0)
+
+    assert "extend" not in seen
+    iobox._md.move_to_position.assert_any_await(2.0, rpm=500)
+    assert iobox._door_motion_lock.locked() is False

@@ -1,6 +1,7 @@
 """What has to hold while the tool works in the IO box, and what happens when it does not."""
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import logging
 from datetime import datetime, timezone
@@ -11,7 +12,9 @@ import pytest
 
 from openshelf_os.common import AxisCoordinate
 from openshelf_os.config.models import MotionInvariants
-from openshelf_os.exceptions import MotionInvariantError
+from hardware.exceptions import MotorError
+from openshelf_os.exceptions import IOBoxUnreadableError, MotionInvariantError, MovementError
+from openshelf_os.faults import fault_code
 from openshelf_os.motion_invariants import (
     AXIS_MOVED_UNEXPECTEDLY_CODE,
     IO_BOX_UNEXPECTED_CHANGE_CODE,
@@ -53,7 +56,8 @@ def _robot(*, invariants: MotionInvariants, weight_grams: float = 0.0) -> tuple[
         open_door=step("open_door"),
         close_door=step("close_door"),
         home_door_after_cycle=AsyncMock(return_value=True),
-        door_held_for_tool=lambda _watch=None: contextlib.nullcontext(),
+        door_held_for_tool=lambda _watch=None, **_kw: contextlib.nullcontext(),
+        release_door_hold=lambda: None,
         door_open_target_mm=lambda: 65.0,
         read_settled_weight=AsyncMock(return_value=(weight_grams, 0.4)),
         get_weight=AsyncMock(return_value=None),
@@ -96,9 +100,10 @@ async def test_an_unreadable_io_box_refuses_the_retrieve_too() -> None:
     robot, steps = _robot(invariants=MotionInvariants(io_box_clear_before_extend="enforce"))
     robot._io.read_settled_weight = AsyncMock(side_effect=TimeoutError("scale silent"))
 
-    with pytest.raises(Exception, match="not clear"):
+    with pytest.raises(IOBoxUnreadableError, match="could not be read") as raised:
         await robot.io_place(AxisCoordinate(x=10, y=20, s=0))
 
+    assert fault_code(raised.value) == "io_box_unreadable"
     assert "extend_io" not in steps
 
 
@@ -110,6 +115,19 @@ async def test_shadow_mode_reads_the_io_box_alongside_the_extend_and_never_refus
 
     assert "extend_io" in steps
     assert any(r.getMessage() == "io_box_not_clear_would_trip" for r in caplog.records)
+
+
+async def test_a_shadow_check_still_waiting_for_the_scale_never_delays_the_extend() -> None:
+    robot, steps = _robot(invariants=MotionInvariants(io_box_clear_before_extend="shadow"))
+
+    async def never_settles(_timeout: float) -> None:
+        await asyncio.Event().wait()
+
+    robot._io.read_settled_weight = never_settles
+
+    await asyncio.wait_for(robot.io_place(AxisCoordinate(x=10, y=20, s=0)), timeout=1.0)
+
+    assert "extend_io" in steps
 
 
 async def test_a_store_that_leaves_the_item_in_the_io_box_stops_before_the_door_closes() -> None:
@@ -164,6 +182,36 @@ async def test_parked_axes_that_moved_during_the_transfer_trip_and_lose_their_po
     tool._mx.invalidate_position.assert_not_called()
 
 
+@pytest.mark.parametrize("mode", ["shadow", "enforce"])
+async def test_a_failed_parked_axis_read_never_stops_shadow_and_names_the_motor_when_enforcing(mode: str) -> None:
+    stage = SimpleNamespace(
+        _is_homed=True,
+        get_position=AsyncMock(side_effect=[180.0, MotorError("motor 3: garbage position read")]),
+        invalidate_position=Mock(),
+    )
+    tool = Tool.__new__(Tool)
+    tool._logger = logging.getLogger("test_io_box_invariants")
+    tool._trip_latch = TripLatch()
+    tool.motion_invariants = MotionInvariants(position_continuity=mode)
+    tool._phase_provider = lambda: "io_place.y_axis_transfer"
+    tool._mx = None
+    tool._ms = stage
+    tool._mg = None
+    tool._mr = None
+    tool._my = SimpleNamespace(move_to_position=AsyncMock(), _status=None)
+
+    transfer = tool.io_box_y_transfer(700.0, reason="io_place y-axis transfer", y_bounds=(458.0, 700.0))
+    if mode == "shadow":
+        await transfer
+        assert tool._trip_latch.check() is None
+        tool._my.move_to_position.assert_awaited_once_with(700.0)
+    else:
+        with pytest.raises(MovementError, match="motor 3") as raised:
+            await transfer
+        assert isinstance(raised.value.__cause__, MotorError)
+        tool._my.move_to_position.assert_awaited_once_with(700.0)
+
+
 async def test_dequeue_refuses_a_retrieve_it_cannot_weigh_where_the_io_box_check_enforces() -> None:
     robot = SimpleNamespace(
         _tool=SimpleNamespace(motion_invariants=MotionInvariants(io_box_clear_before_extend="enforce")),
@@ -178,8 +226,30 @@ async def test_dequeue_refuses_a_retrieve_it_cannot_weigh_where_the_io_box_check
             admission_generation=0,
             command_id=None,
         )
-        assert await worker._is_io_box_occupied_before_retrieve(operation) is True
+        assert await worker._io_box_refusal_before_retrieve(operation) == (
+            "scale_unreadable",
+            "Could not read the scale. Check its cable.",
+        )
         robot._tool.motion_invariants = MotionInvariants(io_box_clear_before_extend="shadow")
-        assert await worker._is_io_box_occupied_before_retrieve(operation) is False
+        assert await worker._io_box_refusal_before_retrieve(operation) is None
+
+        robot._tool.motion_invariants = MotionInvariants(io_box_clear_before_extend="enforce")
+        robot._io = SimpleNamespace(_scale_enabled=True, _scale=object())
+        assert (await worker._io_box_refusal_before_retrieve(operation))[0] == "scale_unreadable"
+        robot._io = SimpleNamespace(_scale_enabled=False, _scale=None)
+        assert await worker._io_box_refusal_before_retrieve(operation) is None
     finally:
         RobotWorker._instance = None
+
+
+@pytest.mark.parametrize("no_scale", [True, False])
+async def test_a_retrieve_never_fails_its_outcome_check_where_the_box_cannot_be_read(no_scale: bool) -> None:
+    robot, steps = _robot(invariants=MotionInvariants(io_box_clear_before_extend="enforce", io_box_outcome="enforce"))
+    if no_scale:
+        robot._io.read_settled_weight = AsyncMock(return_value=(None, 0.0))
+    else:
+        robot._io._safety_guard_bypassed = True
+
+    await robot.io_place(AxisCoordinate(x=10, y=20, s=0))
+
+    assert "extend_io" in steps

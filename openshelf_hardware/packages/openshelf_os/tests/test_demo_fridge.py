@@ -846,7 +846,8 @@ async def test_io_transfer_accesses_fridge_for_pick_and_carrier_return() -> None
         close_door=AsyncMock(),
         home_door=AsyncMock(),
         home_door_after_cycle=AsyncMock(),
-        door_held_for_tool=contextlib.nullcontext,
+        door_held_for_tool=lambda *_a, **_k: contextlib.nullcontext(),
+        release_door_hold=lambda: None,
     )
     robot._operation_context = {}
     robot._access_storage_cell = AsyncMock()

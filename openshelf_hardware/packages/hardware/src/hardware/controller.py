@@ -30,18 +30,21 @@ TRANSIENT_MODBUS_ERRORS = (
 # Set around a frame that must not queue behind routine traffic (a motor stop): it takes the
 # port ahead of every waiting transaction. It cannot pre-empt the one already on the wire.
 port_priority: contextvars.ContextVar[bool] = contextvars.ContextVar("modbus_port_priority", default=False)
-# Set around supervision reads that must fail fast rather than wait out the retry loop: each read
-# in the scope is one transaction, no retries, with this response timeout.
-read_bound_s: contextvars.ContextVar[Optional[float]] = contextvars.ContextVar("modbus_read_bound_s", default=None)
+# Set around transactions that must fail fast rather than wait out the retry loop (supervision
+# reads, and the stop after a trip): each read or write in the scope is one transaction, no
+# retries, with this response timeout.
+transaction_bound_s: contextvars.ContextVar[Optional[float]] = contextvars.ContextVar(
+    "modbus_transaction_bound_s", default=None
+)
 
 
 @contextlib.contextmanager
-def bounded_reads(timeout_s: float):
-    token = read_bound_s.set(timeout_s)
+def bounded_transactions(timeout_s: float):
+    token = transaction_bound_s.set(timeout_s)
     try:
         yield
     finally:
-        read_bound_s.reset(token)
+        transaction_bound_s.reset(token)
 
 
 class _PortLock:
@@ -340,7 +343,7 @@ class SharedModbusController:
             raise ValueError("function_code must be 3 or 4")
 
         attempts = max(1, int(attempts))
-        bound = read_bound_s.get()
+        bound = transaction_bound_s.get()
         if bound is not None and modbus_timeout_s is None:
             attempts, modbus_retries, modbus_timeout_s = 1, 0, bound
 
@@ -507,12 +510,31 @@ class SharedModbusController:
                 error_message=f"Write error to unit {unit_id}, register {address}",
             )
 
+        bound = transaction_bound_s.get()
+
         async with self._port_for_unit(unit_id):
-            await self._run_with_reconnect_retry(
-                write_operation,
-                attempts=2,
-                failure_message="Modbus write failed after reconnect",
-                unexpected_message=f"Unexpected error writing to unit {unit_id}",
-            )
+            if bound is None:
+                await self._run_with_reconnect_retry(
+                    write_operation,
+                    attempts=2,
+                    failure_message="Modbus write failed after reconnect",
+                    unexpected_message=f"Unexpected error writing to unit {unit_id}",
+                )
+            else:
+                client = self._require_connected()
+                previous_retries = client.ctx.retries
+                previous_timeout = client.ctx.comm_params.timeout_connect
+                try:
+                    client.ctx.retries = 0
+                    client.ctx.comm_params.timeout_connect = bound
+                    await self._run_with_reconnect_retry(
+                        write_operation,
+                        attempts=1,
+                        failure_message="Modbus write failed after reconnect",
+                        unexpected_message=f"Unexpected error writing to unit {unit_id}",
+                    )
+                finally:
+                    client.ctx.retries = previous_retries
+                    client.ctx.comm_params.timeout_connect = previous_timeout
             if busy_after_s > 0:
                 self._unit_ready_at[int(unit_id)] = time.monotonic() + busy_after_s

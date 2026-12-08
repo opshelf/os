@@ -107,12 +107,16 @@ async def test_io_cycle_homes_the_door_first_and_survives_a_failed_final_home(cy
             return step
 
     class Io:
-        door_held_for_tool = staticmethod(contextlib.nullcontext)
+        door_held_for_tool = staticmethod(lambda *_a, **_k: contextlib.nullcontext())
+
+        @staticmethod
+        def release_door_hold() -> None:
+            pass
 
         async def ensure_door_homed(self) -> None:
             calls.append("ensure_door_homed")
 
-        async def open_door(self) -> None:
+        async def open_door(self, **_kwargs) -> None:
             calls.append("open_door")
 
         async def close_door(self) -> None:

@@ -93,8 +93,12 @@ class IOBoxError(OpenshelfError):
 
 
 class IOBoxNotClearError(IOBoxError):
-    """A retrieve found the IO box occupied, or could not read it, after the door opened and
-    before the tool went in. Nothing unexpected moved: the tray went back to its shelf."""
+    """A retrieve found the IO box occupied after the door opened and before the tool went in. Nothing unexpected moved: the tray went back to its shelf."""
+
+
+class IOBoxUnreadableError(IOBoxNotClearError):
+    """A retrieve could not read the IO box scale after the door opened, so the tray went back to
+    its shelf rather than risk the transfer into an occupied box."""
 
 
 class IODoorClearanceError(IOBoxError):

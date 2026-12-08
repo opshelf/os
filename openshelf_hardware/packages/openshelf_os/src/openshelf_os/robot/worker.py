@@ -134,6 +134,7 @@ SCALE_STATUS_FRESH_SECONDS = 3.0
 SCALE_WEIGHT_PUBLISH_DELTA_GRAMS = 1.0
 SCALE_PRE_RETRIEVE_READ_TIMEOUT_SECONDS = 2.0
 IO_BOX_OCCUPIED_ERROR = "The IO box is not empty. Take the item off the scale and wait for it to read empty."
+SCALE_UNREADABLE_ERROR = "Could not read the scale. Check its cable."
 ESTOP_POLL_INTERVAL_SECONDS = 0.05
 ESTOP_UNAVAILABLE_REASON = "The emergency stop could not be read. Check the robot before continuing."
 PHYSICAL_ESTOP_REASON = "The emergency stop was pressed. Release it, then reset the robot."
@@ -195,13 +196,17 @@ def axis_named_in(robot: Any, text: str) -> Optional[str]:
     return None
 
 
-def _is_caused_by(err: BaseException, cls: type[BaseException]) -> bool:
+def _cause_of_type(err: BaseException, cls: type[BaseException]) -> Optional[Any]:
     current: Optional[BaseException] = err
     while current is not None:
         if isinstance(current, cls):
-            return True
+            return current
         current = current.__cause__
-    return False
+    return None
+
+
+def _is_caused_by(err: BaseException, cls: type[BaseException]) -> bool:
+    return _cause_of_type(err, cls) is not None
 
 
 def grip_fault_in(err: BaseException) -> Optional[GripVerificationError]:
@@ -246,15 +251,6 @@ def fault_needs_home_axes(robot: Any, err: BaseException) -> Optional[list[str]]
         return None
 
     return unhomed_axes(robot)
-
-
-def _cause_of_type(err: BaseException, cls: type[BaseException]) -> Optional[Any]:
-    current: Optional[BaseException] = err
-    while current is not None:
-        if isinstance(current, cls):
-            return current
-        current = current.__cause__
-    return None
 
 
 def unhomed_axes(robot: Any) -> list[str]:
@@ -679,20 +675,26 @@ class RobotWorker:
             self.invalidate_cached_scale_status()
         return result
 
-    async def _is_io_box_occupied_before_retrieve(self, operation: QueuedOperation) -> bool:
-        """Re-read the IO box when a queued retrieval is about to move.
+    async def _io_box_refusal_before_retrieve(self, operation: QueuedOperation) -> Optional[tuple[str, str]]:
+        """Re-read the IO box when a queued retrieval is about to move; return the (code, message)
+        that refuses it, or None. An unread box is refused as scale_unreadable, not as occupied.
 
         Admission only saw the box at submit time; an earlier queued retrieval may have
         filled it since. The cached poll can predate that delivery, so read directly.
         """
         command = operation.command
         if isinstance(command, RetrieveItemCommand) is False or isinstance(command, DeliverTrayCommand) is True:
-            return False
+            return None
         ids = {"command_id": operation.command_id, "request_id": getattr(command, "request_id", None)}
         with _operation_log_context(operation):
             if self._safety_guard_bypassed is True:
                 log_io_box_guard(logger, "dequeue", "skipped", **ids)
-                return False
+                return None
+            io = getattr(self._robot, "_io", None)
+            if io is not None and (getattr(io, "_scale_enabled", True) is False or getattr(io, "_scale", True) is None):
+                # No scale on this machine, as the pre-extend check treats it: nothing to read, not an unread box.
+                log_io_box_guard(logger, "dequeue", "skipped", **ids)
+                return None
             try:
                 data = await asyncio.wait_for(self.get_scale_data(), SCALE_PRE_RETRIEVE_READ_TIMEOUT_SECONDS)
                 weight = abs(float(data["weight"]))
@@ -704,10 +706,10 @@ class RobotWorker:
                     "Scale read failed before retrieve; %s: %s", "refusing" if fail_closed else "proceeding", err, exc_info=err
                 )
                 log_io_box_guard(logger, "dequeue", "read_failed_refused" if fail_closed else "read_failed", **ids)
-                return fail_closed
+                return ("scale_unreadable", SCALE_UNREADABLE_ERROR) if fail_closed else None
             occupied = weight > SCALE_OCCUPIED_THRESHOLD_GRAMS
             log_io_box_guard(logger, "dequeue", "blocked" if occupied else "allowed", weight_grams=weight, **ids)
-            return occupied
+            return ("io_box_occupied", IO_BOX_OCCUPIED_ERROR) if occupied else None
 
     def _invariant_mode(self, name: str) -> str:
         invariants = getattr(getattr(self._robot, "_tool", None), "motion_invariants", None)
@@ -757,7 +759,7 @@ class RobotWorker:
             occupied=False,
             threshold_grams=SCALE_OCCUPIED_THRESHOLD_GRAMS,
             updated_at=datetime.now(timezone.utc).isoformat(),
-            error="Could not read the scale. Check its cable.",
+            error=SCALE_UNREADABLE_ERROR,
             error_code="scale_unreadable",
         )
 
@@ -2120,12 +2122,12 @@ class RobotWorker:
                 )
                 self._drop_queued_operation(queued_operation)
                 is_rejected_before_start = True
-            elif await self._is_io_box_occupied_before_retrieve(queued_operation) is True:
+            elif (io_box_refusal := await self._io_box_refusal_before_retrieve(queued_operation)) is not None:
                 await self._publish_command_failure(
                     command,
-                    IO_BOX_OCCUPIED_ERROR,
+                    io_box_refusal[1],
                     queued_operation,
-                    code="io_box_occupied",
+                    code=io_box_refusal[0],
                 )
                 self._drop_queued_operation(queued_operation)
                 is_rejected_before_start = True

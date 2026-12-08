@@ -32,7 +32,8 @@ def build_robot():
         open=AsyncMock(return_value=gripped), close=AsyncMock(), read_state=AsyncMock(return_value=gripped),
     )
     io = SimpleNamespace(**{name: AsyncMock() for name in ('open_door', 'close_door', 'home_door', 'ensure_door_homed')})
-    io.door_held_for_tool = contextlib.nullcontext
+    io.door_held_for_tool = lambda *_a, **_k: contextlib.nullcontext()
+    io.release_door_hold = lambda: None
     for name, method in vars(tool).items():
         if isinstance(method, AsyncMock):
             operations.attach_mock(method, name)

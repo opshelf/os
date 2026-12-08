@@ -6,7 +6,7 @@ from typing import Literal
 
 from fastapi import APIRouter, Depends, status
 
-from openshelf_os.exceptions import ConfigError, FridgeSafetyError, MotorError
+from openshelf_os.exceptions import ConfigError, FridgeSafetyError, MotorError, ToolError
 from hardware.exceptions import MotorError as HardwareMotorError
 
 from openshelf_os_server.core.laser_auto_calibration import is_laser_auto_calibration_running
@@ -70,5 +70,8 @@ async def move_demo_fridge_door(
 		raise api_error(status.HTTP_409_CONFLICT, "tool_not_retracted", "") from exc
 	except (MotorError, HardwareMotorError) as exc:
 		await _raise_motor_error(worker, "fridge_door_move_failed", exc, axes=["fridge_door"])
+	except ToolError as exc:
+		# The pre-door tool retract failed: the tool axes lost their position, not the door.
+		await _raise_motor_error(worker, "fridge_door_move_failed", exc)
 
 	return SuccessResponse(message=f"fridge door moved to {position}")

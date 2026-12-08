@@ -121,6 +121,7 @@ export const ZH_ERRORS: Record<string, string> = {
 	'motor_not_configured': '该设备未配置该电机。',
 	'axis_moved_unexpectedly': '电机不在机器人离开时的位置。查明是什么移动了它，然后重置机器人。',
 	'io_box_not_clear': 'IO 箱不是空的，机器人已将料箱放回货架。清空 IO 箱后重试。',
+	'io_box_unreadable': '机器人无法读取电子秤，已将料箱放回货架。检查电子秤及其线缆后重试。',
 	'io_box_unexpected_change': '工具在 IO 箱内时 IO 箱发生了变化。检查 IO 箱，然后重置机器人。',
 	'motion_bus_unresponsive': '运动期间电机总线上的设备停止响应。检查机器人及其线缆，然后重置。',
 	'motor_stalled': '电机未到达目标位置即堵转。检查有无阻挡后复位机器人。',

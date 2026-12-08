@@ -193,6 +193,7 @@
 	"io_box_not_clear": "The IO box is not empty, so the robot returned the bin to its shelf. Empty the IO box and try again.",
 	"io_box_occupied": "The IO box is not empty. Take the item off the scale and wait for it to read empty.",
 	"io_box_unexpected_change": "The IO box changed while the tool was in it. Check the IO box, then reset the robot.",
+	"io_box_unreadable": "The robot could not read the scale, so it returned the bin to its shelf. Check the scale and its cable, then try again.",
 	"io_door_positions_invalid": "The IO door close position must be less than the open position.",
 	"io_door_tool_not_retracted": "The IO door did not move because the tool is not retracted. Retract or home the tool first.",
 	"iobox_axis_jog_failed": "The IO box axis could not jog.",

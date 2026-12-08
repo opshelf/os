@@ -29,9 +29,7 @@ from openshelf_os.exceptions import (
 
 
 GANTRY_WAIT_TIMEOUT = MOTOR_WAIT_TIMEOUT * 2
-TOOL_WAIT_TIMEOUT = MOTOR_WAIT_TIMEOUT * 2
 GANTRY_OUTER_TIMEOUT = 120.0
-TOOL_OUTER_TIMEOUT = 60.0
 ROTATION_SAFE_X_MARGIN_MM = 200.0
 # The clearance move lands on the window edge; encoder reads settle a few hundredths either side.
 ROTATION_SAFE_X_TOLERANCE_MM = 1.0
@@ -1375,11 +1373,22 @@ class Tool:
         if self.motion_invariants is None or self.motion_invariants.position_continuity == "off":
             return {}
         parked = {"x_axis": self._mx, "stage": self._ms, "z_axis": self._mg}
-        return {
-            axis: await self._read_trusted_position(motor)
-            for axis, motor in parked.items()
-            if motor is not None and self._is_axis_homed(motor)
-        }
+        positions: dict[str, float] = {}
+        for axis, motor in parked.items():
+            if motor is None or not self._is_axis_homed(motor):
+                continue
+            try:
+                positions[axis] = await self._read_trusted_position(motor)
+            except HardwareError as e:
+                if self.motion_invariants.position_continuity != "enforce":
+                    # shadow never stops motion: the axis is left out and so not compared
+                    self._logger.warning("Parked-axis read failed for %s; not compared: %s", axis, e, exc_info=e)
+                    continue
+                err = MovementError(f"IO box parked-axis read failed for {axis}: {e}")
+                if hasattr(e, "fault_context"):
+                    setattr(err, "fault_context", getattr(e, "fault_context"))
+                raise err from e
+        return positions
 
     async def _check_parked_axes(self, before: dict[str, float]) -> None:
         if not before:
@@ -1973,9 +1982,7 @@ class Tool:
             grip_ext = self._with_gripper_offset(grip_ext, coordinate)
 
             await self._ms.ready()
-            await self._ms.move_to_position_no_wait(slide_ext)
-            await self._mg.move_to_position_no_wait(grip_ext, rpm=grip_rpm, accel=grip_accel)
-            await self.tool_wait(homing=False)
+            await self._extend_axes(slide_ext, grip_ext, grip_rpm, grip_accel, loaded=False)
         except Exception as e:
             await self._handle_fault(e)
 
@@ -2078,58 +2085,6 @@ class Tool:
             float(z_position) <= z_target + tolerance_mm
             and float(stage_position) <= stage_target + tolerance_mm
         )
-
-    async def tool_wait(
-        self,
-        homing: bool,
-        timeout_seconds: float = TOOL_OUTER_TIMEOUT,
-        should_abort: Callable[[], bool] | None = None,
-    ) -> None:
-        if self._mg is None or self._ms is None:
-            raise MotorError("Tool motors (z_axis, stage) required for tool wait")
-
-        start_time = time.monotonic()
-        terminal_error_states = {MotorStatus.ERROR, MotorStatus.FAULT, MotorStatus.TIMEOUT}
-        axis_statuses: dict[str, str] = {}
-
-        try:
-            while True:
-                if time.monotonic() - start_time > timeout_seconds:
-                    raise MotorWaitTimeoutError(f"Tool wait exceeded {timeout_seconds}s timeout")
-
-                mg_f = await self._mg.wait_for_move(
-                    timeout=TOOL_WAIT_TIMEOUT,
-                    homing=homing,
-                    should_abort=should_abort,
-                )
-
-                ms_f = await self._ms.wait_for_move(
-                    timeout=TOOL_WAIT_TIMEOUT,
-                    homing=homing,
-                    should_abort=should_abort,
-                )
-                axis_statuses = {"z_axis": mg_f.name, "stage": ms_f.name}
-
-                if mg_f == MotorStatus.STOPPED and ms_f == MotorStatus.STOPPED:
-                    return
-
-                if mg_f in terminal_error_states or ms_f in terminal_error_states:
-                    raise MovementError(f"Tool motor error during wait: gripper={mg_f.name}, stage={ms_f.name}")
-
-        except MotorWaitTimeoutError:
-            raise
-
-        except MovementError as e:
-            await self._handle_fault(
-                e,
-                phase="tool.wait",
-                axis_statuses=axis_statuses,
-            )
-            raise
-
-        except Exception as e:
-            await self._handle_fault(e)
-            raise MovementError(f"Tool wait failed: {str(e)}") from e
 
     def _with_gripper_offset(self, value: float, coordinate: Optional[c.AxisCoordinate]) -> float:
         if coordinate is None:

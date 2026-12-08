@@ -606,12 +606,13 @@ async def _raise_motor_error(
 	# Recovery parses the reason for motor names, so it stays exception text, not operator copy.
 	worker.set_needs_home(f"Calibration motion failed: {exc}", axes=axes)
 	await worker.get_status_snapshot(force_refresh=True)
+	# [] is an invariant trip that left every axis trusted: nothing to home.
 	raise HTTPException(
 		status_code=status.HTTP_409_CONFLICT,
 		detail=_build_error_detail(
 			code,
 			params=composed,
-			needs_home=True,
+			needs_home=axes != [],
 			needs_home_axes=worker.needs_home_axes(),
 		),
 	) from exc
@@ -1329,6 +1330,10 @@ async def jog_axis(request: JogRequest) -> PositionResponse:
 		elif request.axis == "stage":
 			axes = ["stage"]
 		await _raise_motor_error(worker, "axis_jog_failed", e, axes=axes)
+	except ToolError as e:
+		# A motor abort check (motion invariant, grip latch) raises unwrapped: classify it so only
+		# the axes the trip invalidated need homing.
+		await _raise_motor_error(worker, "axis_jog_failed", e)
 
 	warnings_payload = warnings if warnings else None
 	_current_position = PositionResponse(
@@ -1957,6 +1962,7 @@ async def home_tool_motors() -> CalibrationStatusResponse:
 			allow_tray_on_tool=True,
 			allow_stopped_recovery=True,
 		):
+			tool.clear_motion_trip()
 			await tool._ms.home()
 			await tool._mg.home()
 	except (MotorError, HardwareMotorError) as e:
@@ -2261,6 +2267,9 @@ async def move_iobox_door(request: IOBoxDoorMoveRequest):
 				finally:
 					motor._params = original_config
 			await io.refresh_door_state(force=True)
+	except IODoorClearanceError as exc:
+		logger.warning("IO door move refused", exc_info=exc)
+		raise api_error(status.HTTP_409_CONFLICT, "io_door_tool_not_retracted") from exc
 	except (IOBoxError, MotorError, HardwareMotorError) as exc:
 		raise hardware_api_error(
 			exc,
@@ -2501,6 +2510,8 @@ async def jog_iobox_axis(request: IOBoxJogRequest) -> IOBoxPositionResponse:
 		elif request.axis == "stage":
 			axes = ["stage"]
 		await _raise_motor_error(worker, "iobox_axis_jog_failed", e, axes=axes)
+	except ToolError as e:
+		await _raise_motor_error(worker, "iobox_axis_jog_failed", e)
 
 	iobox_current.warnings = warnings if warnings else None
 
@@ -2847,6 +2858,8 @@ async def rotate_to_angle(
 			status_code=status.HTTP_400_BAD_REQUEST,
 			detail=_build_error_detail("config_error"),
 		) from e
+	except ToolError as e:
+		await _raise_motor_error(worker, "tool_rotate_failed", e)
 
 	return {"success": True}
 
@@ -2995,6 +3008,9 @@ async def move_fridge_door_for_calibration(request: FridgeDoorMoveRequest):
 		raise api_error(status.HTTP_409_CONFLICT, "tool_not_retracted", "") from exc
 	except (MotorError, HardwareMotorError) as exc:
 		await _raise_motor_error(worker, "fridge_door_move_failed", exc, axes=["fridge_door"])
+	except ToolError as exc:
+		# The pre-door tool retract failed: the tool axes lost their position, not the door.
+		await _raise_motor_error(worker, "fridge_door_move_failed", exc)
 
 	return {"success": True, "position": request.position}
 
@@ -3153,7 +3169,7 @@ async def move_stage(request: StageMoveRequest):
 			await _clear_motors_for_move(tool, stage=True)
 			await tool._ms.move_to_position(target)
 			await tool._ms.stop()
-	except (MotorError, HardwareMotorError) as e:
+	except (MotorError, HardwareMotorError, ToolError) as e:
 		await _raise_motor_error(worker, "stage_move_failed", e)
 
 	return {"position": target, "warnings": warnings if warnings else None}

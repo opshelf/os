@@ -170,15 +170,60 @@ async def test_read_queued_behind_a_busy_write_waits_out_the_busy_window():
 
 async def test_a_supervision_read_scope_bounds_unbounded_reads(silent_serial_port):
     # A silent drive held the port through three retried 2 s transactions, freezing every
-    # axis's supervision. Inside bounded_reads a plain read fails within the bound instead.
-    from hardware.controller import bounded_reads
+    # axis's supervision. Inside bounded_transactions a plain read fails within the bound instead.
+    from hardware.controller import bounded_transactions
 
     controller = SharedModbusController(silent_serial_port, 9600, timeout=2.0)
     await controller.connect()
     started = time.monotonic()
-    with bounded_reads(0.1):
+    with bounded_transactions(0.1):
         with pytest.raises(ModbusError):
             await controller.read_holding_registers(1, 0)
+    elapsed = time.monotonic() - started
+    await controller.close()
+
+    assert elapsed < 1.0
+
+
+async def test_a_supervision_scope_bounds_a_write_to_a_silent_unit(silent_serial_port):
+    # The stop after a bus trip goes to the drive that stopped answering; unbounded it held the
+    # port for the client's whole retry loop while the healthy axes kept moving.
+    from hardware.controller import bounded_transactions
+
+    controller = SharedModbusController(silent_serial_port, 9600, timeout=2.0)
+    await controller.connect()
+    client = controller.client
+    retries, timeout = client.ctx.retries, client.ctx.comm_params.timeout_connect
+    started = time.monotonic()
+    with bounded_transactions(0.1):
+        with pytest.raises(ModbusError):
+            await controller.write_single_register(1, 0x6002, 0x40)
+    elapsed = time.monotonic() - started
+    restored = (client.ctx.retries, client.ctx.comm_params.timeout_connect)
+    await controller.close()
+
+    assert elapsed < 1.0
+    assert restored == (retries, timeout)
+
+
+async def test_a_stop_after_the_bus_watch_tripped_is_bounded(silent_serial_port):
+    # Later stops (gantry_wait drain, Tool.move's except) go to the drive the watch found silent;
+    # unbounded each retried for ~16 s. The motor remembers the silence, so any caller's stop is bounded.
+    from types import SimpleNamespace
+
+    from hardware.exceptions import MotorError
+    from hardware.motor import Motor, MotionWaitState
+
+    controller = SharedModbusController(silent_serial_port, 9600, timeout=2.0)
+    await controller.connect()
+    motor = Motor(controller, SimpleNamespace(motor_id=1, lim=100.0, mpr=80.0, ppr=10000))
+    motor.configure_invariants(lambda *_: None, bus_watch_mode="enforce", bus_read_timeout_s=0.1)
+    motor._abort_error = Mock(return_value=Exception("tripped"))
+    motor._trip_bus_unresponsive(MotionWaitState(start_time=0.0, last_movement_time=0.0), None)
+
+    started = time.monotonic()
+    with pytest.raises(MotorError):
+        await motor.stop()
     elapsed = time.monotonic() - started
     await controller.close()
 

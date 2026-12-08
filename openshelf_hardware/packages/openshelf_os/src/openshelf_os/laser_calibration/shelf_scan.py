@@ -883,9 +883,13 @@ async def sample_scan_point(
 	should_abort: Callable[[], bool] | None = None,
 ) -> float | None:
 	raise_if_cancelled(should_abort)
-	await tool._my.move_to_position_no_wait(y_mm)
-	await tool._mx.move_to_position_no_wait(x_mm)
-	await tool.gantry_wait(should_abort=should_abort)
+	await tool.gantry_wait(
+		should_abort=should_abort,
+		starts={
+			"y_axis": tool._my.move_to_position_no_wait(y_mm),
+			"x_axis": tool._mx.move_to_position_no_wait(x_mm),
+		},
+	)
 	raise_if_cancelled(should_abort)
 	return await sample_laser_depth(
 		tool,

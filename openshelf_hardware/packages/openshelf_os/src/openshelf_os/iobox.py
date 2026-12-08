@@ -63,6 +63,9 @@ class IOBoxStatus(Enum):
 
 
 class IOBox:
+    # Class-level so IOBox.__new__ test doubles stay inert.
+    _door_lock_handed_off = False
+
     def __init__(self,
                  motorcontroller: Controller,
                  scalecontroller: Controller,
@@ -298,6 +301,14 @@ class IOBox:
         self, problems: Optional[Callable[[], Awaitable[tuple[list[str], list[str]]]]]
     ) -> None:
         self._tool_clearance_problems = problems
+        motor = getattr(self, "_md", None)
+        if motor is not None:
+            motor.set_motion_guard(None if problems is None else self._door_motion_guard)
+
+    async def _door_motion_guard(self, target_mm: Optional[float]) -> None:
+        """The door motor's own guard: every move and home, whoever drives it (debug and calibration
+        routes included), is refused unless the tool is verified clear. It reruns after a safety wait."""
+        await self._require_tool_clear("home" if target_mm is None else "move")
 
     async def _require_tool_clear(self, operation: str) -> None:
         """Refuse door motion unless stage and Z are verified retracted, as the fridge door does:
@@ -315,18 +326,27 @@ class IOBox:
 
     @contextlib.asynccontextmanager
     async def door_held_for_tool(
-        self, watch: Optional[Callable[[Optional[float]], None]] = None
+        self, watch: Optional[Callable[[Optional[float]], None]] = None, *, handoff: bool = False
     ) -> AsyncIterator[None]:
         """Hold the door motion lock while the tool works inside the IO box, so the poller's
         bad-reading recovery defers instead of homing (closing) the door onto it. close_door and
         home_door take the same lock, so the hold ends before either runs, faults included.
+        `handoff` takes over the lock open_door(hold_for_tool=True) left held.
         `watch` hears every door reading of the poll meanwhile (None for a failed read)."""
-        async with self._door_motion_lock:
+        if handoff:
+            if self._door_lock_handed_off is False:
+                raise IOBoxError("The door lock was not left held by open_door")
+            self._door_lock_handed_off = False
+        else:
+            await self._door_motion_lock.acquire()
+        try:
             self._door_hold_watch = watch
             try:
                 yield
             finally:
                 self._door_hold_watch = None
+        finally:
+            self._door_motion_lock.release()
 
     def door_open_target_mm(self) -> float:
         return float(self._params.motors.by_name("door").lim)
@@ -450,13 +470,17 @@ class IOBox:
             )
             await self._md.move_to_position(target_mm, rpm=rpm)
 
-    async def open_door(self):
+    async def open_door(self, *, hold_for_tool: bool = False):
+        """Open the door. With hold_for_tool the door motion lock stays held on success, so the
+        poller's bad-reading recovery cannot home the door shut before the tool goes in; the
+        caller then enters door_held_for_tool(handoff=True) or calls release_door_hold()."""
         if self._md is None:
             raise IOBoxError("Door motor not configured or disabled")
 
+        keep_lock = False
         try:
-            async with self._door_motion_lock:
-                await self._require_tool_clear("open")
+            await self._door_motion_lock.acquire()
+            try:
                 while (
                     self._curtain_state
                     and self._safety_guard_bypassed is False
@@ -470,6 +494,12 @@ class IOBox:
                     operation="open",
                 )
                 await self.refresh_door_state(force=True)
+                keep_lock = hold_for_tool
+            finally:
+                if keep_lock:
+                    self._door_lock_handed_off = True
+                else:
+                    self._door_motion_lock.release()
         except Exception as e:
             self._status = IOBoxStatus.ERROR
 
@@ -478,13 +508,18 @@ class IOBox:
 
             raise MotorError(f"Failed to open door{self._door_motor_ref()}: {str(e)}") from e
 
+    def release_door_hold(self) -> None:
+        """Release the lock open_door(hold_for_tool=True) left held; a no-op when it is not held."""
+        if self._door_lock_handed_off:
+            self._door_lock_handed_off = False
+            self._door_motion_lock.release()
+
     async def close_door(self):
         if self._md is None:
             raise IOBoxError("Door motor not configured or disabled")
 
         try:
             async with self._door_motion_lock:
-                await self._require_tool_clear("close")
                 door_cfg = self._params.motors.by_name("door")
                 await self._home_door_if_unhomed()
                 await self._move_door_with_retry(
@@ -527,7 +562,6 @@ class IOBox:
         self._door_home_pending = True
         try:
             async with self._door_motion_lock:
-                await self._require_tool_clear("home")
                 # An unhomed drive counts from wherever power-up found the door, so a
                 # positional close could drive it into the open end stop instead.
                 if not self._curtain_state and self._md.is_homed() is True:
@@ -734,9 +768,9 @@ class IOBox:
                 # the next door move homes it first.
                 self._md.invalidate_position()
                 self._cache_door_open_while_unhomed()
-                # Homing closes the door; never onto a tool that is not verified out of the box.
-                # Refused, the door stays unhomed and reads open until the next door move homes it.
-                await self._require_tool_clear("recovery home")
+                # Homing closes the door; the door motor's guard refuses it onto a tool not verified
+                # out of the box. Refused, the door stays unhomed and reads open until the next door
+                # move homes it.
                 await self._home_door_and_cache_closed()
                 self._logger.info("Door motor homed successfully after bad readings")
         except Exception as home_exc:
@@ -797,12 +831,15 @@ class IOBox:
 
         door_limit = self._params.motors.by_name("door").lim
         position_mm = self._normalize_door_position(position_mm)
-        self._observe_held_door(position_mm)
 
         if self._is_door_position_out_of_range(position_mm, door_limit) is not False:
+            # Garbage counter readings are a failed read to the held-door watch, never a position.
             position_mm = await self._handle_bad_door_reading(position_mm, door_limit, now)
+            self._observe_held_door(position_mm)
             if position_mm is None:
                 return self._door_open
+        else:
+            self._observe_held_door(position_mm)
 
         self._door_bad_reading_count = 0
         threshold = self._door_open_threshold_mm

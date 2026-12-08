@@ -6,6 +6,7 @@ from unittest.mock import patch, MagicMock, AsyncMock
 
 from openshelf_os.exceptions import MotorError
 from openshelf_os.fridge import FridgeSafetyError
+from openshelf_os.iobox import IOBox
 
 
 def _mock_settings():
@@ -397,6 +398,77 @@ async def test_home_fridge_door_uses_home_and_close_sequence(client: AsyncClient
 
 
 @pytest.mark.anyio
+async def test_debug_home_of_a_tool_axis_clears_the_trip_latch_before_the_motor_homes(
+	client: AsyncClient,
+) -> None:
+	"""The route homes the motor directly, so it must answer a latched trip itself, as Tool.home does;
+	otherwise the next jog hits the stale latch and re-marks the axis needing a Home. Doors have no latch."""
+	x_axis = _mock_motor(100.0)
+	door = _mock_motor(50.0)
+	mock_worker = _mock_worker({"x_axis": x_axis, "door": door})
+	order = MagicMock()
+	order.home = AsyncMock()
+	mock_worker._robot._tool.clear_motion_trip = order.clear_motion_trip
+	x_axis.home = order.home
+
+	with patch("openshelf_os_server.routers.robot.get_settings", return_value=_mock_settings()):
+		with patch("openshelf_os_server.routers.robot.get_robot_worker", return_value=mock_worker):
+			response = await client.post("/api/robot/debug/motors/x_axis/home")
+			assert response.status_code == 200
+			assert [c[0] for c in order.mock_calls] == ["clear_motion_trip", "home"]
+
+			order.reset_mock()
+			response = await client.post("/api/robot/debug/motors/door/home")
+
+	assert response.status_code == 200
+	order.clear_motion_trip.assert_not_called()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("action", ["home", "move"])
+async def test_debug_door_motor_home_and_move_refuse_an_extended_tool(
+	client: AsyncClient, action: str
+) -> None:
+	"""The per-motor routes drive the door motor directly, past IOBox.open/close/home; the door
+	motor's own guard refuses with 409 before the drive moves, and nothing is marked needing home."""
+	driven = MagicMock()
+	guards: list = []
+	door = _mock_motor(50.0)
+	door.set_motion_guard = MagicMock(side_effect=guards.append)
+
+	async def guarded_home(**_kwargs):
+		await guards[-1](None)
+		driven.home()
+
+	async def guarded_move(target_mm, **_kwargs):
+		await guards[-1](target_mm)
+		driven.move(target_mm)
+
+	door.home = AsyncMock(side_effect=guarded_home)
+	door.move_to_position = AsyncMock(side_effect=guarded_move)
+	iobox = IOBox.__new__(IOBox)
+	iobox._md = door
+	iobox.set_tool_clearance_check(AsyncMock(return_value=([], ["stage=120.000mm exceeds 5.000mm"])))
+	mock_worker = _mock_worker({"door": door})
+	mock_worker.set_needs_home = MagicMock()
+
+	with patch("openshelf_os_server.routers.robot.get_settings", return_value=_mock_settings()):
+		with patch("openshelf_os_server.routers.robot.get_robot_worker", return_value=mock_worker):
+			if action == "home":
+				response = await client.post("/api/robot/debug/motors/door/home")
+			else:
+				response = await client.post(
+					"/api/robot/debug/motors/door/move", json={"position_mm": 10.0}
+				)
+
+	assert response.status_code == 409
+	assert response.json()["detail"]["code"] == "io_door_tool_not_retracted"
+	assert guards and driven.mock_calls == []
+	mock_worker.set_needs_home.assert_not_called()
+	mock_worker.clear_needs_home_axes.assert_not_called()
+
+
+@pytest.mark.anyio
 async def test_home_fridge_door_center_failure_marks_only_fridge_door_needing_home(
 	client: AsyncClient,
 ) -> None:
@@ -722,6 +794,41 @@ async def test_crash_refuses_manual_motion_unless_confirmed_and_keeps_recovery_r
 			home = await client.post("/api/robot/debug/motors/x_axis/home")
 			assert home.status_code == 200
 			assert worker._is_crashed is False
+	finally:
+		RobotWorker._instance = None
+
+
+@pytest.mark.anyio
+async def test_latched_trip_refusal_is_a_409_that_keeps_the_crash_code_and_needs_home(
+	client: AsyncClient,
+) -> None:
+	"""After a carry trip the latch refuses every tool-axis move before writing. That refusal moved
+	nothing: it must not erase the grip crash code (Recover) by marking the axis needing a Home."""
+	from hardware.curtain import MotionSafetyInterlock
+	from openshelf_os.exceptions import GripVerificationError
+	from openshelf_os.robot.worker import RobotWorker
+
+	robot = _InterlockRobot(MotionSafetyInterlock())
+	RobotWorker._instance = None
+	worker = RobotWorker(robot)
+	try:
+		worker.set_crash_state("No grip in motion", code="grip_dropped")
+		robot._motors["x_axis"].move_to_position = AsyncMock(
+			side_effect=GripVerificationError("No grip in motion", failure_code="grip_dropped")
+		)
+
+		with patch("openshelf_os_server.routers.robot.get_settings", return_value=_mock_settings()), \
+			patch("openshelf_os_server.routers.robot.get_robot_worker", return_value=worker):
+			response = await client.post(
+				"/api/robot/debug/motors/x_axis/move", json={"position_mm": 120.0, "allow_crashed": True}
+			)
+
+		assert response.status_code == 409
+		assert response.json()["detail"]["code"] == "grip_dropped"
+		assert worker._crash_code == "grip_dropped"
+		assert worker._is_crashed is True
+		assert worker.needs_home_axes() == []
+		assert worker.needs_home() is False
 	finally:
 		RobotWorker._instance = None
 

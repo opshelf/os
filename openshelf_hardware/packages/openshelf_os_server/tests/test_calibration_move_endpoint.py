@@ -3,7 +3,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from httpx import AsyncClient
-from openshelf_os.exceptions import MotorError, MovementError
+from openshelf_os.exceptions import MotionInvariantError, MotorError, MovementError
 
 from openshelf_os_server.routers import calibration
 
@@ -169,6 +169,30 @@ async def test_rotate_to_angle_marks_failed_safe_axis(client: AsyncClient) -> No
 	assert "motor 11" in reason
 	assert "could not" not in reason
 	assert response.json()["detail"]["needs_home_axes"] == ["x_axis"]
+
+
+@pytest.mark.anyio
+async def test_jog_motion_invariant_trip_returns_its_code_and_homes_the_tripped_axis(client: AsyncClient) -> None:
+	# A motor abort check raises MotionInvariantError unwrapped from move_to_position.
+	worker, tool = _mock_worker_for_rotation()
+	tool._mx._params = SimpleNamespace(lim=1000.0)
+	tool._mx.move_to_position = AsyncMock(
+		side_effect=MotionInvariantError("x moved unexpectedly", code="axis_moved_unexpectedly", axes=("x_axis",))
+	)
+	worker.needs_home_axes.return_value = ["x_axis"]
+	position = calibration.PositionResponse(x=100.0, y=300.0, z_offset=0.0, slide_extension=3.0)
+
+	with patch("openshelf_os_server.routers.calibration.get_robot_worker", return_value=worker):
+		with patch("openshelf_os_server.routers.calibration.ensure_laser_auto_calibration_not_running", new=AsyncMock()):
+			with patch("openshelf_os_server.routers.calibration._clear_motors_for_move", new=AsyncMock()):
+				with patch.object(calibration, "_current_position", position):
+					response = await client.post("/api/calibration/jog", json={"axis": "x", "delta": 5.0})
+
+	assert response.status_code == 409
+	detail = response.json()["detail"]
+	assert detail["code"] == "axis_moved_unexpectedly"
+	assert detail["needs_home_axes"] == ["x_axis"]
+	assert worker.set_needs_home.call_args.kwargs["axes"] == ["x_axis"]
 
 
 @pytest.mark.anyio

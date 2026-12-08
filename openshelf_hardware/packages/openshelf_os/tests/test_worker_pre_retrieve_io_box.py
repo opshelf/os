@@ -3,9 +3,11 @@ from __future__ import annotations
 
 import asyncio
 import json
+from types import SimpleNamespace
 
 import pytest
 
+from openshelf_os.config.models import MotionInvariants
 from openshelf_os.robot.commands import RetrieveItemCommand
 from openshelf_os.robot.status import RobotCommandSuccessful
 from openshelf_os.robot.worker import RobotWorker
@@ -68,4 +70,16 @@ async def test_occupied_io_box_fails_the_retrieve_without_motion() -> None:
 	assert event["message"] == "failed"
 	assert event["code"] == "io_box_occupied"
 	assert event["barcode"] == "880000000001"
+	assert robot.handled_commands == []
+
+
+@pytest.mark.asyncio
+async def test_an_unreadable_io_box_fails_the_retrieve_as_a_scale_fault_where_the_check_enforces() -> None:
+	robot = ScaleRobot(weight=None, fails=True)
+	robot._tool = SimpleNamespace(motion_invariants=MotionInvariants(io_box_clear_before_extend="enforce"))
+
+	event = await _run_one(robot, RetrieveItemCommand(barcode="880000000001", location=LOCATION))
+
+	assert event["message"] == "failed"
+	assert event["code"] == "scale_unreadable"
 	assert robot.handled_commands == []

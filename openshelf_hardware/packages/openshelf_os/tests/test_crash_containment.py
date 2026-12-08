@@ -41,6 +41,32 @@ async def test_io_box_y_transfer_fault_is_a_movement_error_naming_the_y_motor() 
     assert axis_named_in(SimpleNamespace(_tool=tool), str(raised.value)) == "y_axis"
 
 
+async def test_extend_empty_stops_the_stage_when_z_fails_to_move() -> None:
+    # A Z trip (position continuity, failed read) must not leave the stage running unwatched.
+    stage_cancelled = asyncio.Event()
+
+    async def stage_move(*_args, **_kwargs) -> None:
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            stage_cancelled.set()
+            raise
+
+    tool = Tool.__new__(Tool)
+    tool._logger = logging.getLogger("test_crash_containment")
+    tool._ms = SimpleNamespace(ready=AsyncMock(), move_to_position=stage_move)
+    tool._mg = SimpleNamespace(move_to_position=AsyncMock(side_effect=HardwareMotorError("position jumped")))
+    tool._get_shelf_slide_extension = AsyncMock(return_value=40.0)
+    tool.get_param = AsyncMock(return_value=10.0)
+    tool._with_gripper_offset = lambda value, _coordinate: value
+    tool._handle_fault = AsyncMock()
+
+    with pytest.raises(MovementError, match="Tool empty extension failed"):
+        await tool.extend_empty()
+
+    assert stage_cancelled.is_set()
+
+
 class _FaultThenSucceed:
     def __init__(self) -> None:
         self.handled: list[str] = []

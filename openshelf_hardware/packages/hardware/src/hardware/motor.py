@@ -15,7 +15,7 @@ from enum import Enum
 from typing import TYPE_CHECKING, Any, Optional, Callable, Awaitable, NoReturn
 
 from hardware import motor_helpers
-from hardware.controller import SharedModbusController, bounded_reads, port_priority
+from hardware.controller import SharedModbusController, bounded_transactions, port_priority
 
 if TYPE_CHECKING:
     from hardware.curtain import MotionSafetyInterlock
@@ -327,7 +327,14 @@ class Motor():
         self._bus_watch_mode = "off"
         self._bus_read_timeout_s = 0.2
         self._bus_max_missed_reads = 3
+        # Set when the bus watch tripped on this axis: its drive stopped answering, so a stop to
+        # it is bounded like a supervision read instead of retrying for the client's full budget.
+        self._bus_silent = False
         self._cur_pos = None
+        # Where the axis was last read at rest (arrival or zero confirmation), None once any motion
+        # starts or the position is invalidated. Separate from _cur_pos: any get_position() rewrites
+        # that, which would silently re-baseline an axis moved while idle.
+        self._settled_pos: Optional[float] = None
         self._stall_timeout = float(getattr(params, "stall_timeout_s", DEFAULT_STALL_TIMEOUT_S))
         self._status = MotorStatus.IDLE
         self._pending_motion: Optional[Callable[[], Awaitable[None]]] = None
@@ -539,6 +546,7 @@ class Motor():
         self._is_homed = False
         self._hard_stopped = True
         self._cur_pos = None
+        self._settled_pos = None
 
     def set_motion_guard(self, guard: Optional[Callable[[Optional[float]], Awaitable[None]]]) -> None:
         """Run `guard(target_mm)` before every move, `guard(None)` before a home; it raises to refuse."""
@@ -578,8 +586,10 @@ class Motor():
         """Before a move, read where the axis actually is: one pushed, slipped off its brake or
         zeroed by a drive power cycle while idle no longer matches its cached position. The read
         is strict, so a garbage reading cannot pass by falling back to the cache."""
-        cached = self._cur_pos
+        cached = self._settled_pos
         if self._position_jump_mm is None or self._is_homed is False or self._is_homing is True or cached is None:
+            # No at-rest reference: stopped mid-move (safety pause, trip, cancel) or jogged, where the
+            # drive kept decelerating after the last read, so a difference is not evidence of a push.
             return
         try:
             actual = await self.get_position(strict=True)
@@ -606,25 +616,21 @@ class Motor():
     def _supervision_reads(self):
         """Bound the wait loop's reads while the bus watch enforces."""
         if self._bus_watch_mode == "enforce":
-            return bounded_reads(self._bus_read_timeout_s)
+            return bounded_transactions(self._bus_read_timeout_s)
         return contextlib.nullcontext()
 
-    def _note_supervision_read(self, state: MotionWaitState, *, elapsed_s: float, failed: bool) -> bool:
-        """Count a failed (or, in shadow, slow) supervision read outside the drive's deaf window;
-        True once the misses reach the limit, the first time in this wait."""
-        if self._bus_watch_mode == "off":
-            return False
-        missed = failed or elapsed_s > self._bus_read_timeout_s
-        if missed is False:
-            state.bus_misses = 0
-            return False
+    def _note_supervision_miss(self, state: MotionWaitState, error: Optional[BaseException]) -> None:
+        """Count one missed supervision pass (a failed or, in shadow, slow read) outside the drive's
+        deaf window; report the first time the misses reach the limit in this wait."""
         if self.is_bus_busy() is True:
-            return False
+            return
         state.bus_misses += 1
-        if state.bus_misses < self._bus_max_missed_reads or state.bus_reported is True:
-            return False
-        state.bus_reported = True
-        return True
+        if state.bus_misses >= self._bus_max_missed_reads and state.bus_reported is False:
+            state.bus_reported = True
+            self._trip_bus_unresponsive(state, error)
+
+    def _is_move_timed_out(self, state: MotionWaitState, timeout: float) -> bool:
+        return time.monotonic() - state.start_time > timeout
 
     def _abort_error(self) -> Optional[BaseException]:
         # A home is the reset that clears a trip, not a carry.
@@ -1555,6 +1561,7 @@ class Motor():
 
         await self._verify_brake_output_before_motion_trigger()
         await self._enable_for_motion()
+        self._settled_pos = None
         try:
             await self._controller.write_single_register(
                 self._motor_id,
@@ -1630,6 +1637,8 @@ class Motor():
 
             if self._safety:
                 waited = await self._wait_for_safety_clear("home_move" if homing else "move", target_mm=value)
+                # A trip latched during the wait must refuse before any trigger is sent.
+                self._raise_if_aborted()
                 if waited is True and recheck_guard is True:
                     # Inside home() the guard ran as a home (no target), so recheck it the same way.
                     await self._recheck_motion_guard(None if self._is_homing else value)
@@ -1681,8 +1690,11 @@ class Motor():
             await self._motion_guard(value)
 
         try:
-            if self._safety and await self._wait_for_safety_clear("move", target_mm=value) is True:
-                await self._recheck_motion_guard(value)
+            if self._safety:
+                waited = await self._wait_for_safety_clear("move", target_mm=value)
+                self._raise_if_aborted()
+                if waited is True:
+                    await self._recheck_motion_guard(value)
 
             return await self._start_absolute_move(value, rpm, accel)
 
@@ -1717,14 +1729,18 @@ class Motor():
             await self.set_param("Position High", pulse[0])
             await self.set_param("Position Low", pulse[1])
 
-            if self._safety and await self._wait_for_safety_clear("jog") is True:
-                await self._recheck_motion_guard(None)
+            if self._safety:
+                waited = await self._wait_for_safety_clear("jog")
+                self._raise_if_aborted()
+                if waited is True:
+                    await self._recheck_motion_guard(None)
 
             self._safety_interrupted_move = False
             self._clear_pending_motion()
             await self._apply_move_peak_current(dist)
             await self._verify_brake_output_before_motion_trigger()
             await self._enable_for_motion()
+            self._settled_pos = None
             await self._controller.write_single_register(
                 self._motor_id,
                 motor_helpers.TRIGGER,
@@ -1766,11 +1782,13 @@ class Motor():
     async def stop(self) -> MotorStatus:
         priority = port_priority.set(True)
         try:
-            await self._controller.write_single_register(
-                self._motor_id,
-                motor_helpers.TRIGGER,
-                0x40
-            )
+            with bounded_transactions(self._bus_read_timeout_s) if self._bus_silent else contextlib.nullcontext():
+                await self._controller.write_single_register(
+                    self._motor_id,
+                    motor_helpers.TRIGGER,
+                    0x40
+                )
+            self._bus_silent = False
             if self._status in TERMINAL_MOTOR_STATUSES:
                 return self._status
 
@@ -1821,6 +1839,9 @@ class Motor():
                     raise abort
 
                 state.iterations += 1
+                # One miss per pass, however many of its reads failed; only a pass whose reads all
+                # answered resets the count.
+                pass_missed = False
                 reads_started = time.monotonic()
                 try:
                     with self._supervision_reads():
@@ -1829,12 +1850,17 @@ class Motor():
                 except HardwareError as read_error:
                     if self._bus_watch_mode != "enforce":
                         raise
-                    if self._note_supervision_read(state, elapsed_s=time.monotonic() - reads_started, failed=True):
-                        self._trip_bus_unresponsive(state, read_error)
+                    self._note_supervision_miss(state, read_error)
+                    if self._is_move_timed_out(state, timeout):
+                        return await self._finish_timeout(timeout, homing, state)
                     await asyncio.sleep(0.01)
                     continue
-                if self._note_supervision_read(state, elapsed_s=time.monotonic() - reads_started, failed=False):
-                    self._trip_bus_unresponsive(state, None)
+                if (
+                    self._bus_watch_mode == "shadow"
+                    and time.monotonic() - reads_started > self._bus_read_timeout_s
+                ):
+                    pass_missed = True
+                    self._note_supervision_miss(state, None)
 
                 if await self._pause_for_safety_if_needed(state, homing=homing):
                     state.home_limit_engaged_at = None
@@ -1843,7 +1869,6 @@ class Motor():
                 if snapshot.is_complete and self._is_completion_stable(state, homing):
                     return await self._finish_completed_move(homing, state)
 
-                reads_started = time.monotonic()
                 try:
                     with self._supervision_reads():
                         alarm_state = await self._read_alarm_state(homing, state)
@@ -1851,10 +1876,14 @@ class Motor():
                 except HardwareError as read_error:
                     if self._bus_watch_mode != "enforce":
                         raise
-                    if self._note_supervision_read(state, elapsed_s=time.monotonic() - reads_started, failed=True):
-                        self._trip_bus_unresponsive(state, read_error)
+                    self._note_supervision_miss(state, read_error)
+                    if self._is_move_timed_out(state, timeout):
+                        return await self._finish_timeout(timeout, homing, state)
                     await asyncio.sleep(0.01)
                     continue
+                if pass_missed is False:
+                    state.bus_misses = 0
+                    self._bus_silent = False
                 await self._read_following_error_for_trace(state)
                 self._record_flight_snapshot(snapshot, alarm_state, state, position_delta, brake_output)
 
@@ -1875,7 +1904,7 @@ class Motor():
                     if trip is not None:
                         return await self._finish_home_guard_trip(trip, snapshot, alarm_state, state)
 
-                if time.monotonic() - state.start_time > timeout:
+                if self._is_move_timed_out(state, timeout):
                     return await self._finish_timeout(timeout, homing, state)
 
                 await asyncio.sleep(0.01)
@@ -2100,7 +2129,9 @@ class Motor():
     def _trip_bus_unresponsive(self, state: MotionWaitState, error: Optional[BaseException]) -> None:
         """Report the axis's supervision as lost. In enforce the report trips the latch, and the
         loop's next abort check stops this axis like every other; without a reporter that trips,
-        this axis fails on its own."""
+        this axis fails on its own. Later stops to this axis stay bounded until it answers again."""
+        if self._bus_watch_mode == "enforce":
+            self._bus_silent = True
         self._report(
             "motion_bus_unresponsive",
             {"misses": state.bus_misses, "bound_s": self._bus_read_timeout_s, "error": None if error is None else str(error)},
@@ -2305,6 +2336,7 @@ class Motor():
 
         if self._target_pos is not None:
             current_pos = await self.get_position()
+            self._settled_pos = current_pos
 
             if self._status in TERMINAL_MOTOR_STATUSES:
                 self._target_pos = None
@@ -2649,6 +2681,7 @@ class Motor():
         self._clear_pending_motion()
         await self._verify_brake_output_before_motion_trigger()
         await self._enable_for_motion()
+        self._settled_pos = None
         try:
             await self._controller.write_single_register(
                 self._motor_id,
@@ -2719,12 +2752,29 @@ class Motor():
 
             await asyncio.sleep(ZERO_SETTLE_POLL_S)
 
+    async def _settle_reference_after_home(self) -> None:
+        """Homing clears the continuity reference; take it again where the axis parked, so a push
+        during the idle after the home is caught at the next move. A failed read leaves it unset
+        and does not fail the home."""
+        self._settled_pos = None
+        if self._position_jump_mm is None:
+            return
+        try:
+            self._settled_pos = await self.get_position(strict=True)
+        except Exception as exc:
+            self._logger.warning(
+                "Position reference read after home failed; continuity check skipped until the next settled move",
+                extra={"motor_id": self._motor_id},
+                exc_info=exc,
+            )
+
     async def _verify_zero_position(self) -> None:
         """Fail homing if the drive did not accept the 0x21 zero."""
         deadline = time.monotonic() + ZERO_SETTLE_TIMEOUT_S
         while True:
             position = await self.get_position()
             if abs(position) <= ZERO_TOLERANCE_MM:
+                self._settled_pos = position
                 return
 
             if time.monotonic() > deadline:
@@ -3331,6 +3381,7 @@ class Motor():
                 await self._settle_after_home(recheck_guard=guarded)
 
             await self._park()
+            await self._settle_reference_after_home()
 
             self._is_homed = True
             self._is_home_provisional = provisional

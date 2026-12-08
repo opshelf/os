@@ -314,7 +314,7 @@ async def test_io_box_transfer_moves_y_with_the_stage_out_and_nothing_else_does(
     robot._tool = tool
     robot._io = SimpleNamespace(**{name: AsyncMock() for name in (
         "ensure_door_homed", "open_door", "close_door", "home_door_after_cycle",
-    )}, door_held_for_tool=contextlib.nullcontext)
+    )}, door_held_for_tool=lambda *_a, **_k: contextlib.nullcontext(), release_door_hold=lambda: None)
     robot._fridge = None
     robot._access_storage_cell = AsyncMock()
     robot._require_tray_held = AsyncMock()
