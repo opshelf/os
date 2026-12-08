@@ -323,6 +323,7 @@ class Motor():
         # Invariant checks this axis runs itself; see configure_invariants.
         self._report_invariant: Optional[Callable[[str, dict[str, Any]], None]] = None
         self._position_jump_mm: Optional[float] = None
+        self._position_check_enforced = False
         self._bus_watch_mode = "off"
         self._bus_read_timeout_s = 0.2
         self._bus_max_missed_reads = 3
@@ -553,15 +554,18 @@ class Motor():
         report: Callable[[str, dict[str, Any]], None],
         *,
         position_jump_mm: Optional[float] = None,
+        position_check_enforced: bool = False,
         bus_watch_mode: str = "off",
         bus_read_timeout_s: float = 0.2,
         bus_max_missed_reads: int = 3,
     ) -> None:
         """`report(kind, details)` hears a broken invariant; it decides whether to trip (through the
-        abort check) or only log. position_jump_mm None skips the position check. bus_watch_mode
+        abort check) or only log. position_jump_mm None skips the position check; enforced, a move
+        whose position cannot be read is refused rather than started on the cache. bus_watch_mode
         shadow counts slow supervision reads; enforce bounds them and counts failed ones."""
         self._report_invariant = report
         self._position_jump_mm = position_jump_mm
+        self._position_check_enforced = position_check_enforced
         self._bus_watch_mode = bus_watch_mode
         self._bus_read_timeout_s = bus_read_timeout_s
         self._bus_max_missed_reads = bus_max_missed_reads
@@ -577,7 +581,17 @@ class Motor():
         cached = self._cur_pos
         if self._position_jump_mm is None or self._is_homed is False or self._is_homing is True or cached is None:
             return
-        actual = await self.get_position(strict=True)
+        try:
+            actual = await self.get_position(strict=True)
+        except MotorError as exc:
+            if self._position_check_enforced is True:
+                raise
+            self._logger.warning(
+                "Position continuity read failed; moving on the cached position",
+                extra={"motor_id": self._motor_id, "cached_mm": cached},
+                exc_info=exc,
+            )
+            return
         jump = abs(actual - cached)
         self._logger.debug(
             "Position continuity", extra={"motor_id": self._motor_id, "cached_mm": cached, "actual_mm": actual}

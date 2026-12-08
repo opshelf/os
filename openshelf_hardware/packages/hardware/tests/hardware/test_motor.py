@@ -1135,6 +1135,23 @@ async def test_a_position_within_the_jump_threshold_moves_on_its_fresh_reading(m
     assert reports == []
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("enforced", [False, True])
+async def test_an_unreadable_position_refuses_the_move_only_where_the_check_enforces(mock_controller, enforced):
+    # Shadow must never stop motion: an unreadable encoder moves on the cache as before.
+    motor = Motor(mock_controller, make_motor_params(physical_to_logical=lambda value: value))
+    motor._is_homed = True
+    motor._cur_pos = 40.0
+    motor.get_position = AsyncMock(side_effect=MotorError("Garbage position persists after retry"))
+    motor.configure_invariants(lambda *_: None, position_jump_mm=2.0, position_check_enforced=enforced)
+
+    if enforced:
+        with pytest.raises(MotorError):
+            await motor._check_position_continuity()
+    else:
+        await motor._check_position_continuity()
+
+
 def _supervised_motor(mock_controller, *, mode: str, reports: list, tripped: list) -> Motor:
     mock_controller.is_unit_busy = Mock(return_value=False)
     motor = _moving_motor(mock_controller)

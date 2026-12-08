@@ -444,6 +444,7 @@ class Tool:
             motor.configure_invariants(
                 functools.partial(self._report_axis_invariant, axis, motor),
                 position_jump_mm=None if invariants.position_continuity == "off" else invariants.position_jump_mm,
+                position_check_enforced=invariants.position_continuity == "enforce",
                 bus_watch_mode=invariants.bus_liveness,
                 bus_read_timeout_s=invariants.bus_read_timeout_s,
                 bus_max_missed_reads=invariants.bus_max_missed_reads,
