@@ -121,6 +121,19 @@ async def _apply_remote_stop(reason: str, source: str) -> dict[str, Any]:
 	}
 
 
+async def current_stop_state() -> dict[str, Any]:
+	"""Whether the robot is stopped now, so a client reconnecting after a dropped socket learns
+	that its own dead-man (or anyone's stop) fired while it was away."""
+	if get_operating_mode() == OperatingMode.mock:
+		return {"stopped": False, "stop_code": None}
+	try:
+		worker = await get_robot_worker()
+	except ValueError:
+		return {"stopped": False, "stop_code": None}
+	is_stopped = getattr(worker, "_is_emergency_stopped", False) is True
+	return {"stopped": is_stopped, "stop_code": getattr(worker, "_emergency_stop_code", None) if is_stopped else None}
+
+
 def clamp_deadman_ms(value: Any) -> int:
 	try:
 		ms = int(value)
@@ -215,7 +228,7 @@ class RemoteStopSession:
 				await self._trip("heartbeat_lost")
 
 	async def run(self) -> None:
-		await self._send({"type": "ready", "supervised": False, "deadman_ms": DEADMAN_DEFAULT_MS})
+		await self._send({"type": "ready", "supervised": False, "deadman_ms": DEADMAN_DEFAULT_MS, **await current_stop_state()})
 		watchdog = asyncio.create_task(self._watch())
 		try:
 			while True:
