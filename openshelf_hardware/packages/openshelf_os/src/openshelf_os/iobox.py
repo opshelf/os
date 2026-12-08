@@ -109,6 +109,8 @@ class IOBox:
         self._door_home_verify_tolerance_mm: float = DOOR_HOME_VERIFY_TOLERANCE_MM
         self._door_zero_position_tolerance_mm: float = DOOR_ZERO_POSITION_TOLERANCE_MM
         self._door_motion_lock = asyncio.Lock()
+        # Called with each door reading (None for a failed one) while the tool is in the IO box.
+        self._door_hold_watch: Optional[Callable[[Optional[float]], None]] = None
         # (unhomed axes, extended axes) of the tool axes the door must clear; None skips the check.
         self._tool_clearance_problems: Optional[Callable[[], Awaitable[tuple[list[str], list[str]]]]] = None
         # Set when the end-of-cycle door home fails, so the next cycle homes before it moves an item.
@@ -312,12 +314,39 @@ class IOBox:
             raise IODoorClearanceError(f"IO door {operation} refused: " + "; ".join(problems))
 
     @contextlib.asynccontextmanager
-    async def door_held_for_tool(self) -> AsyncIterator[None]:
+    async def door_held_for_tool(
+        self, watch: Optional[Callable[[Optional[float]], None]] = None
+    ) -> AsyncIterator[None]:
         """Hold the door motion lock while the tool works inside the IO box, so the poller's
         bad-reading recovery defers instead of homing (closing) the door onto it. close_door and
-        home_door take the same lock, so the hold ends before either runs, faults included."""
+        home_door take the same lock, so the hold ends before either runs, faults included.
+        `watch` hears every door reading of the poll meanwhile (None for a failed read)."""
         async with self._door_motion_lock:
-            yield
+            self._door_hold_watch = watch
+            try:
+                yield
+            finally:
+                self._door_hold_watch = None
+
+    def door_open_target_mm(self) -> float:
+        return float(self._params.motors.by_name("door").lim)
+
+    async def read_settled_weight(self, timeout_s: float) -> tuple[Optional[float], float]:
+        """(grams, seconds waited) once the scale reports a stable reading, read the way the IO box
+        guards read it. (None, waited) when the machine has no scale. Raises on a failed read or
+        no stable reading within timeout_s: an unread box is not an empty one."""
+        started = time.monotonic()
+        if self._scale_enabled is False or self._scale is None:
+            return None, 0.0
+        await self._ensure_scale_ready()
+        while True:
+            data = await self._scale.read_weight_data()
+            waited = time.monotonic() - started
+            if data["status"]["stable"] is True:
+                return abs(float(data["weight"])), waited
+            if waited >= timeout_s:
+                raise IOBoxError(f"Scale did not settle within {timeout_s:.1f}s")
+            await asyncio.sleep(0.1)
 
     def _is_door_motion_safety_explicitly_clear(self) -> bool:
         if self._curtain_state is not False or self._md is None:
@@ -477,6 +506,11 @@ class IOBox:
         needs-home, and without it a door fault would mark every axis."""
         motor_id = getattr(self._md, "_motor_id", None)
         return "" if motor_id is None else f" (motor {motor_id})"
+
+    def _observe_held_door(self, position_mm: Optional[float]) -> None:
+        watch = getattr(self, "_door_hold_watch", None)
+        if watch is not None:
+            watch(position_mm)
 
     async def _home_door_if_unhomed(self) -> None:
         """Home a door that lost its coordinates before moving it to a position, under the door
@@ -747,10 +781,12 @@ class IOBox:
         except Exception as exc:
             self._door_last_read_at = now
             self._logger.debug("Door position read failed: %s", exc)
+            self._observe_held_door(None)
 
             return self._door_open
 
         if position_mm is None:
+            self._observe_held_door(None)
             self._door_last_read_at = now
             self._logger.debug(
                 "Door position read returned None; using cached state",
@@ -761,6 +797,7 @@ class IOBox:
 
         door_limit = self._params.motors.by_name("door").lim
         position_mm = self._normalize_door_position(position_mm)
+        self._observe_held_door(position_mm)
 
         if self._is_door_position_out_of_range(position_mm, door_limit) is not False:
             position_mm = await self._handle_bad_door_reading(position_mm, door_limit, now)

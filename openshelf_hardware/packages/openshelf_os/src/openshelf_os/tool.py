@@ -1,6 +1,7 @@
 import asyncio
 import contextlib
 import contextvars
+import functools
 from dataclasses import dataclass
 import logging
 import math
@@ -17,7 +18,7 @@ from hardware.laser import LaserSensor
 from hardware.motor import Motor, MotorStatus, MOTOR_WAIT_TIMEOUT, TERMINAL_MOTOR_STATUSES, SETTLED_ON_TARGET_TOLERANCE_MM
 from hardware.servo import GripState, Servo
 from openshelf_os.common import load_config_file
-from openshelf_os.motion_invariants import CarryGuard, TripLatch
+from openshelf_os.motion_invariants import AXIS_MOVED_UNEXPECTEDLY_CODE, CarryGuard, TripLatch, report_invariant
 from openshelf_os.exceptions import (
     MotorError, ConfigError,
     GripperError, GripVerificationError, MotionInvariantError, MovementError, MotorWaitTimeoutError,
@@ -358,6 +359,7 @@ class Tool:
     _carry_guard: Optional[CarryGuard] = None
     _trip_latch: Optional[TripLatch] = None
     _in_io_box = False
+    motion_invariants: Any = None
 
     # Set from gripper.object_detection_enabled in __init__.
     is_grip_detection_enabled: bool = True
@@ -435,8 +437,17 @@ class Tool:
                 "Carry guard unavailable: gripper object detection is off, so a tray lost in motion goes unseen"
             )
         self._gs.on_command = self._on_gripper_command
-        for _axis, motor in self._tool_axis_motors():
+        self.motion_invariants = self._params.motion_invariants
+        invariants = self.motion_invariants
+        for axis, motor in self._tool_axis_motors():
             motor.set_abort_check(self._trip_latch.check)
+            motor.configure_invariants(
+                functools.partial(self._report_axis_invariant, axis, motor),
+                position_jump_mm=None if invariants.position_continuity == "off" else invariants.position_jump_mm,
+                bus_watch_mode=invariants.bus_liveness,
+                bus_read_timeout_s=invariants.bus_read_timeout_s,
+                bus_max_missed_reads=invariants.bus_max_missed_reads,
+            )
 
         self._laser_enabled = self._params.laser.enabled
         self._laser_ready = False
@@ -469,6 +480,27 @@ class Tool:
 
     def _moving_axes(self) -> tuple[str, ...]:
         return tuple(axis for axis, motor in self._tool_axis_motors() if motor._status == MotorStatus.MOVING)
+
+    def _report_axis_invariant(self, axis: str, motor: Motor, kind: str, details: dict[str, Any]) -> None:
+        """An axis saw its own invariant broken: it moved while idle, or its bus went silent."""
+        if kind == AXIS_MOVED_UNEXPECTEDLY_CODE:
+            mode = self.motion_invariants.position_continuity
+            axes: tuple[str, ...] = (axis,)
+        else:
+            mode = self.motion_invariants.bus_liveness
+            # Nothing confirms the axes moving now stopped where their counters say.
+            axes = tuple(sorted(set(self._moving_axes()) | {axis}))
+        if mode == "enforce" and kind == AXIS_MOVED_UNEXPECTEDLY_CODE:
+            motor.invalidate_position()
+        report_invariant(
+            self._trip_latch,
+            mode=mode,
+            code=kind,
+            message=f"{axis} (motor {details.get('motor_id')}) {kind.replace('_', ' ')}",
+            axes=axes,
+            details={"axis": axis, "phase": self._phase_provider(), **details},
+            logger=self._logger,
+        )
 
     def set_phase_provider(self, provider: Callable[[], Optional[str]]) -> None:
         """The robot's current operation phase, for the invariant logs."""
@@ -1322,6 +1354,7 @@ class Tool:
         """
         if self._my is None:
             raise ConfigError("Y-axis motor not configured")
+        parked_before = await self._read_parked_axes()
         try:
             with self.allow_extended_y_motion(reason, y_bounds=y_bounds):
                 await self._my.move_to_position(target_mm)
@@ -1331,6 +1364,45 @@ class Tool:
             if hasattr(e, "fault_context"):
                 setattr(err, "fault_context", getattr(e, "fault_context"))
             raise err from e
+        await self._check_parked_axes(parked_before)
+
+    async def _read_parked_axes(self) -> dict[str, float]:
+        """X, stage and Z positions around the IO box transfer: only Y may move, and a tray
+        snagged on something in the box drags the tool axes holding it."""
+        if self.motion_invariants is None or self.motion_invariants.position_continuity == "off":
+            return {}
+        parked = {"x_axis": self._mx, "stage": self._ms, "z_axis": self._mg}
+        return {
+            axis: await self._read_trusted_position(motor)
+            for axis, motor in parked.items()
+            if motor is not None and self._is_axis_homed(motor)
+        }
+
+    async def _check_parked_axes(self, before: dict[str, float]) -> None:
+        if not before:
+            return
+        after = await self._read_parked_axes()
+        tolerance = self.motion_invariants.position_jump_mm
+        moved = {
+            axis: round(after[axis] - before[axis], 3)
+            for axis in before
+            if axis in after and abs(after[axis] - before[axis]) > tolerance
+        }
+        if not moved:
+            return
+        report_invariant(
+            self._trip_latch,
+            mode=self.motion_invariants.position_continuity,
+            code=AXIS_MOVED_UNEXPECTEDLY_CODE,
+            message=f"Parked axes moved during the IO box transfer: {moved}",
+            axes=tuple(sorted(moved)),
+            details={"phase": self._phase_provider(), "moved_mm": moved, "tolerance_mm": tolerance},
+            logger=self._logger,
+        )
+        if self._trip_latch is not None and (trip := self._trip_latch.check()) is not None:
+            for axis in moved:
+                dict(self._tool_axis_motors())[axis].invalidate_position()
+            raise trip
 
     async def assert_y_axis_clearance(self, target_mm: Optional[float] = None) -> None:
         scope = _extended_y_motion_scope.get()

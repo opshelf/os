@@ -20,6 +20,7 @@ from openshelf_os.exceptions import (
     GRIP_RELEASE_FAILED_CODE,
     ConfigError as RobotConfigError,
     GripVerificationError,
+    IOBoxNotClearError,
     MotionInvariantError,
     MotorWaitTimeoutError,
     RotationClearanceError,
@@ -88,6 +89,8 @@ def fault_code(exc: BaseException) -> Optional[str]:
             return current.failure_code
         if isinstance(current, MotionInvariantError):
             return current.code
+        if isinstance(current, IOBoxNotClearError):
+            return "io_box_not_clear"
         if isinstance(current, RotationClearanceError):
             return "rotation_blocked"
         if isinstance(current, YAxisClearanceError):

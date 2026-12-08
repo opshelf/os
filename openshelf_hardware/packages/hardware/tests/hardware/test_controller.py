@@ -166,3 +166,47 @@ async def test_read_queued_behind_a_busy_write_waits_out_the_busy_window():
     await asyncio.gather(other, reset, read)
 
     assert sent["read"] - sent["reset"] >= busy_s
+
+
+async def test_a_supervision_read_scope_bounds_unbounded_reads(silent_serial_port):
+    # A silent drive held the port through three retried 2 s transactions, freezing every
+    # axis's supervision. Inside bounded_reads a plain read fails within the bound instead.
+    from hardware.controller import bounded_reads
+
+    controller = SharedModbusController(silent_serial_port, 9600, timeout=2.0)
+    await controller.connect()
+    started = time.monotonic()
+    with bounded_reads(0.1):
+        with pytest.raises(ModbusError):
+            await controller.read_holding_registers(1, 0)
+    elapsed = time.monotonic() - started
+    await controller.close()
+
+    assert elapsed < 1.0
+
+
+async def test_a_stop_takes_the_port_ahead_of_queued_reads():
+    from hardware.controller import _PortLock, port_priority
+
+    lock = _PortLock()
+    order: list[str] = []
+    await lock.acquire()
+
+    async def waiter(name: str, priority: bool) -> None:
+        token = port_priority.set(priority)
+        try:
+            await lock.acquire(priority=port_priority.get())
+        finally:
+            port_priority.reset(token)
+        order.append(name)
+        lock.release()
+
+    tasks = [asyncio.create_task(waiter("read-1", False)), asyncio.create_task(waiter("read-2", False))]
+    await asyncio.sleep(0)
+    tasks.append(asyncio.create_task(waiter("stop", True)))
+    await asyncio.sleep(0)
+    lock.release()
+    await asyncio.gather(*tasks)
+
+    assert order == ["stop", "read-1", "read-2"]
+    assert lock.locked() is False

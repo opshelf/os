@@ -1,5 +1,7 @@
 import asyncio
+import collections
 import contextlib
+import contextvars
 import logging
 import time
 import pymodbus
@@ -25,13 +27,69 @@ TRANSIENT_MODBUS_ERRORS = (
 )
 
 
+# Set around a frame that must not queue behind routine traffic (a motor stop): it takes the
+# port ahead of every waiting transaction. It cannot pre-empt the one already on the wire.
+port_priority: contextvars.ContextVar[bool] = contextvars.ContextVar("modbus_port_priority", default=False)
+# Set around supervision reads that must fail fast rather than wait out the retry loop: each read
+# in the scope is one transaction, no retries, with this response timeout.
+read_bound_s: contextvars.ContextVar[Optional[float]] = contextvars.ContextVar("modbus_read_bound_s", default=None)
+
+
+@contextlib.contextmanager
+def bounded_reads(timeout_s: float):
+    token = read_bound_s.set(timeout_s)
+    try:
+        yield
+    finally:
+        read_bound_s.reset(token)
+
+
+class _PortLock:
+    """asyncio.Lock that hands the port to priority waiters before queued ones."""
+
+    def __init__(self) -> None:
+        self._locked = False
+        self._waiters: collections.deque[asyncio.Future[None]] = collections.deque()
+        self._priority_waiters: collections.deque[asyncio.Future[None]] = collections.deque()
+
+    def locked(self) -> bool:
+        return self._locked
+
+    async def acquire(self, *, priority: bool = False) -> None:
+        if self._locked is False and not self._waiters and not self._priority_waiters:
+            self._locked = True
+            return
+        waiter: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+        queue = self._priority_waiters if priority else self._waiters
+        queue.append(waiter)
+        try:
+            await waiter
+        except asyncio.CancelledError:
+            if waiter.done() and not waiter.cancelled():
+                # Handed the port just as it was cancelled: pass it on.
+                self.release()
+            else:
+                with contextlib.suppress(ValueError):
+                    queue.remove(waiter)
+            raise
+
+    def release(self) -> None:
+        for queue in (self._priority_waiters, self._waiters):
+            while queue:
+                waiter = queue.popleft()
+                if waiter.done() is False:
+                    waiter.set_result(None)
+                    return
+        self._locked = False
+
+
 class SharedModbusController:
     port: str
     baudrate: int
     timeout: float
     parity: str
     client: Optional[AsyncModbusSerialClient]
-    lock: asyncio.Lock
+    lock: _PortLock
 
     def __init__(self, port: str, baudrate: int, parity: str = "N", timeout: float = 2.0) -> None:
         self.port = port
@@ -39,7 +97,7 @@ class SharedModbusController:
         self.timeout = timeout
         self.parity = parity
         self.client = None
-        self.lock = asyncio.Lock()
+        self.lock = _PortLock()
         self._unit_ready_at: dict[int, float] = {}
         self._quiet_until = 0.0
         self._quiet_unit = 0
@@ -81,7 +139,7 @@ class SharedModbusController:
                 with contextlib.suppress(asyncio.TimeoutError):
                     await asyncio.wait_for(self._quiet_over.wait(), delay)
                 continue
-            await self.lock.acquire()
+            await self.lock.acquire(priority=port_priority.get())
             if self._hold_off_s(unit_id) <= 0:
                 break
             self.lock.release()
@@ -282,6 +340,9 @@ class SharedModbusController:
             raise ValueError("function_code must be 3 or 4")
 
         attempts = max(1, int(attempts))
+        bound = read_bound_s.get()
+        if bound is not None and modbus_timeout_s is None:
+            attempts, modbus_retries, modbus_timeout_s = 1, 0, bound
 
         async def read_operation(client: AsyncModbusSerialClient) -> tuple[int, ...]:
             if function_code == 4:

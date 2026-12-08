@@ -30,7 +30,13 @@ from openshelf_os.faults import (
 )
 from openshelf_os.exceptions import (
     ConfigError as CabinetConfigError, FridgeSafetyError, GRIP_DROPPED_CODE, GRIP_IO_BOX_FAILED_CODE,
-    MotorError, MovementError, ToolError, TrayOnToolError,
+    IOBoxNotClearError, MotionInvariantError, MotorError, MovementError, ToolError, TrayOnToolError,
+)
+from openshelf_os.motion_invariants import (
+    IO_BOX_OCCUPIED_THRESHOLD_GRAMS,
+    IO_BOX_UNEXPECTED_CHANGE_CODE,
+    IO_DOOR_READ_FAILURE_STREAK,
+    report_invariant,
 )
 from openshelf_os.fridge import DemoFridge
 from openshelf_os.iobox import IOBox
@@ -1390,10 +1396,112 @@ class Robot:
     @contextlib.asynccontextmanager
     async def _tool_in_io_box(self) -> AsyncIterator[None]:
         """The tool works inside the IO box: the door's lock is held so the poller cannot home it
-        onto the tool, and a grip lost here is reported as left in the IO box."""
-        async with self._io.door_held_for_tool():
+        onto the tool, the door must stay open, and a grip lost here is reported as left in the
+        IO box."""
+        async with self._io.door_held_for_tool(self._held_door_watch()):
             with self._tool.carrying_in_io_box():
                 yield
+
+    def _invariant_mode(self, name: str) -> str:
+        invariants = getattr(self._tool, "motion_invariants", None)
+        return "off" if invariants is None else getattr(invariants, name)
+
+    def _held_door_watch(self) -> Optional[Callable[[Optional[float]], None]]:
+        """Each door poll while the tool is in the IO box: the door must stay at its open target.
+        A door that moved, or stopped answering, may close onto the tool."""
+        mode = self._invariant_mode("io_door_position")
+        if mode == "off":
+            return None
+        target_mm = self._io.door_open_target_mm()
+        tolerance_mm = self._tool.motion_invariants.io_door_tolerance_mm
+        failures = 0
+        reported = False
+
+        def watch(position_mm: Optional[float]) -> None:
+            nonlocal failures, reported
+            if reported is True:
+                return
+            if position_mm is None:
+                failures += 1
+                if failures < IO_DOOR_READ_FAILURE_STREAK:
+                    return
+                details: dict[str, Any] = {"door_read_failures": failures}
+            else:
+                failures = 0
+                if abs(position_mm - target_mm) <= tolerance_mm:
+                    return
+                details = {"door_mm": round(position_mm, 3), "open_mm": target_mm, "tolerance_mm": tolerance_mm}
+            reported = True
+            report_invariant(
+                self._tool._trip_latch,
+                mode=mode,
+                code=IO_BOX_UNEXPECTED_CHANGE_CODE,
+                message=f"The IO door left its open position while the tool was in the IO box: {details}",
+                axes=(),
+                details={"phase": self._operation_context.get("phase"), **details},
+                logger=self._logger,
+            )
+
+        return watch
+
+    async def _read_io_box(self, check: str, mode: str) -> Optional[bool]:
+        """Occupied (True), empty (False), or None when the box could not be read, for a mode
+        that is not off. Every reading is logged with its settle time; a safety bypass skips it."""
+        if getattr(self._io, "_safety_guard_bypassed", False) is True:
+            self._logger.warning("io_box_check skipped under safety bypass", extra={"check": check, "mode": mode})
+            return False
+        timeout_s = self._tool.motion_invariants.io_box_settle_timeout_s
+        try:
+            weight, waited_s = await self._io.read_settled_weight(timeout_s)
+        except Exception as exc:
+            self._logger.warning(
+                "io_box_check read failed", extra={"check": check, "mode": mode, "timeout_s": timeout_s}, exc_info=exc
+            )
+            return None
+        if weight is None:
+            self._logger.info("io_box_check unavailable: no scale", extra={"check": check, "mode": mode})
+            return False
+        occupied = weight > IO_BOX_OCCUPIED_THRESHOLD_GRAMS
+        self._logger.info(
+            "io_box_check",
+            extra={"check": check, "mode": mode, "weight_grams": weight, "settle_s": round(waited_s, 3), "occupied": occupied},
+        )
+        return occupied
+
+    async def _io_box_clear_before_extend(self) -> bool:
+        """A retrieve's authority on the IO box: read fresh after the door opened, before the tool
+        goes in. False only in enforce, for a box that is occupied or could not be read."""
+        mode = self._invariant_mode("io_box_clear_before_extend")
+        if mode == "off":
+            return True
+        occupied = await self._read_io_box("clear_before_extend", mode)
+        if occupied is False:
+            return True
+        if mode == "enforce":
+            return False
+        self._logger.warning(
+            "io_box_not_clear_would_trip",
+            extra={"read_failed": occupied is None, "phase": self._operation_context.get("phase")},
+        )
+        return True
+
+    async def _check_io_box_outcome(self, *, expect_occupied: bool) -> None:
+        """After the transfer the item is where the cycle put it: in the box after a retrieve,
+        gone with the tray after a store. A failed read proves nothing either way."""
+        mode = self._invariant_mode("io_box_outcome")
+        if mode == "off":
+            return
+        occupied = await self._read_io_box("outcome", mode)
+        if occupied is None or occupied is expect_occupied:
+            return
+        details = {"expected_occupied": expect_occupied, "phase": self._operation_context.get("phase")}
+        if mode == "enforce":
+            raise MotionInvariantError(
+                f"The IO box reads {'occupied' if occupied else 'empty'} after the transfer",
+                code=IO_BOX_UNEXPECTED_CHANGE_CODE,
+                samples=(details,),
+            )
+        self._logger.warning("io_box_unexpected_change_would_trip", extra=details)
 
     def _io_box_y_bounds(self, ppl: Any, pph: Any) -> tuple[float, float]:
         """Validate and return the [low_y, high_y] window for extended Y travel in the IO box."""
@@ -1445,12 +1553,24 @@ class Robot:
         # for the whole step: the light curtain blocks motion during an opening door.
         self.set_operation_context(phase="io_place.open_door")
         await run_together(self._tool.move(AxisCoordinate(ppl[0], ppl[1])), self._io.open_door())
+        # A tray lost between shelf and IO box would otherwise surface only after the transfer,
+        # reported as left in the IO box.
+        await self._require_tray_held("io place arrival", GRIP_DROPPED_CODE)
+        self.set_operation_context(phase="io_place.check_io_box_clear")
+        if self._invariant_mode("io_box_clear_before_extend") == "enforce":
+            if await self._io_box_clear_before_extend() is False:
+                await self._return_tray_from_io_box(coord, location)
+                raise IOBoxNotClearError("The IO box was not clear before the tool went in")
+            shadow_clear_check = None
+        else:
+            # Shadow: read while the tool goes in, so the log costs no cycle time.
+            shadow_clear_check = self._io_box_clear_before_extend()
         async with self._tool_in_io_box():
-            # A tray lost between shelf and IO box would otherwise surface only after the transfer,
-            # reported as left in the IO box.
-            await self._require_tray_held("io place arrival", GRIP_DROPPED_CODE)
             self.set_operation_context(phase="io_place.extend_into_io", nudge_override=nudge_override)
-            await self._tool.extend_IO(nudge_override=nudge_override, loaded=True)
+            if shadow_clear_check is None:
+                await self._tool.extend_IO(nudge_override=nudge_override, loaded=True)
+            else:
+                await run_together(self._tool.extend_IO(nudge_override=nudge_override, loaded=True), shadow_clear_check)
             self.set_operation_context(phase="io_place.y_axis_transfer")
             # The IO box transfer is the one robot move that runs Y with the tool extended.
             await self._tool.io_box_y_transfer(pph[1], reason="io_place y-axis transfer", y_bounds=y_bounds)
@@ -1460,8 +1580,7 @@ class Robot:
             # A tray left in the IO box would meet the closing door.
             await self._require_tray_held("io place retract", GRIP_IO_BOX_FAILED_CODE)
         # The tool is clear of the IO box, so the door closes while the gantry returns.
-        self.set_operation_context(phase="io_place.close_door")
-        await run_together(self._io.close_door(), self._tool.move(coord))
+        await self._close_io_box_and_return(coord, expect_occupied=True, phase="io_place.close_door")
         # The closed door re-homes while the tool places; neither crosses the other's path.
         self.set_operation_context(phase="io_place.place_at_shelf_coordinate")
         await run_together(
@@ -1504,8 +1623,7 @@ class Robot:
             self.set_operation_context(phase="io_pick.retract")
             await self._tool.retract(loaded=True)
             await self._require_tray_held("io pick retract", GRIP_IO_BOX_FAILED_CODE)
-        self.set_operation_context(phase="io_pick.close_door")
-        await run_together(self._io.close_door(), self._tool.move(coord))
+        await self._close_io_box_and_return(coord, expect_occupied=False, phase="io_pick.close_door")
         self.set_operation_context(phase="io_pick.place_back_at_shelf_coordinate")
         await run_together(
             self._access_storage_cell("place", coord, location, loaded=True),
@@ -1513,6 +1631,29 @@ class Robot:
         )
         self.set_operation_context(phase="io_pick.clear_alarms")
         await self._tool.clear_alarms()
+
+    async def _close_io_box_and_return(self, coord: AxisCoordinate, *, expect_occupied: bool, phase: str) -> None:
+        """Close the door while the gantry returns, with the outcome check in front (enforce: no
+        motion follows a mismatch) or alongside (shadow: it only logs)."""
+        if self._invariant_mode("io_box_outcome") == "enforce":
+            self.set_operation_context(phase=phase.replace("close_door", "check_io_box_outcome"))
+            await self._check_io_box_outcome(expect_occupied=expect_occupied)
+            self.set_operation_context(phase=phase)
+            await run_together(self._io.close_door(), self._tool.move(coord))
+            return
+        self.set_operation_context(phase=phase)
+        await run_together(
+            self._io.close_door(),
+            self._tool.move(coord),
+            self._check_io_box_outcome(expect_occupied=expect_occupied),
+        )
+
+    async def _return_tray_from_io_box(self, coord: AxisCoordinate, location: StorageModuleCellLocation | None) -> None:
+        """The tool never went in: close the door and put the tray back where it came from, so the
+        robot is not left holding it at an open door."""
+        self.set_operation_context(phase="io_place.return_tray_io_box_not_clear")
+        await run_together(self._io.close_door(), self._tool.move(coord))
+        await self._access_storage_cell("place", coord, location, loaded=True)
 
     async def _require_tray_held(self, phase: str, failure_code: str) -> None:
         """Raise unless the tool still holds the tray it is carrying."""

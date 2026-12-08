@@ -26,6 +26,11 @@ AXIS_MOVED_UNEXPECTEDLY_CODE = "axis_moved_unexpectedly"
 IO_BOX_NOT_CLEAR_CODE = "io_box_not_clear"
 IO_BOX_UNEXPECTED_CHANGE_CODE = "io_box_unexpected_change"
 
+# The IO box guards' occupancy threshold: anything lighter reads as empty.
+IO_BOX_OCCUPIED_THRESHOLD_GRAMS = 5.0
+# About a second of the 0.1-0.2 s door poll failing while the tool is in the IO box.
+IO_DOOR_READ_FAILURE_STREAK = 5
+
 CARRY_SAMPLE_PERIOD_S = 0.1
 CARRY_READ_TIMEOUT_S = 0.1
 # Two samples: one MOVING or no-contact reading under acceleration is not a lost tray.
@@ -33,6 +38,27 @@ CARRY_LOSS_STREAK = 2
 # About a second of a silent gripper; read errors alone are no evidence the tray is gone.
 CARRY_READ_FAILURE_STREAK = 5
 CARRY_SAMPLE_HISTORY = 6
+
+
+def report_invariant(
+    latch: Optional["TripLatch"],
+    *,
+    mode: str,
+    code: str,
+    message: str,
+    axes: tuple[str, ...],
+    details: dict,
+    logger: logging.Logger,
+) -> None:
+    """The one trip path: enforce latches a MotionInvariantError every tool axis stops on; shadow
+    logs `<code>_would_trip` with what it saw and lets motion go on."""
+    extra = {"code": code, "axes": list(axes), **details}
+    if mode == "enforce" and latch is not None:
+        logger.error(f"{code}_tripped", extra=extra)
+        samples = (dict(details),)
+        latch.trip(lambda: MotionInvariantError(message, code=code, axes=axes, samples=samples))
+    elif mode != "off":
+        logger.warning(f"{code}_would_trip", extra=extra)
 
 
 class TripLatch:

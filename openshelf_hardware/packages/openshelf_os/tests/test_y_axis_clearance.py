@@ -13,7 +13,7 @@ from unittest.mock import AsyncMock, Mock, patch
 import pytest
 
 from openshelf_os.common import AxisCoordinate, ConfigError
-from openshelf_os.config.models import Gripper as GripperConfig
+from openshelf_os.config.models import Gripper as GripperConfig, MotionInvariants
 from openshelf_os.config import RootConfig
 from openshelf_os.config_migrations.runner import migrate_config
 from openshelf_os.exceptions import MotorError, MovementError, YAxisClearanceError
@@ -270,6 +270,7 @@ def test_a_constructed_tool_guards_y_with_the_tool_clearance() -> None:
     params = SimpleNamespace(
         motors={},
         gripper=GripperConfig(),
+        motion_invariants=MotionInvariants(),
         laser=SimpleNamespace(enabled=False),
     )
     with patch("openshelf_os.tool._create_motor_if_enabled", side_effect=lambda *_a, **_k: Mock()), \

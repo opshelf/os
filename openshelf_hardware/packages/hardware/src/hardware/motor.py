@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import time
 import asyncio
+import contextlib
 import functools
 import logging
 import json
@@ -14,14 +15,14 @@ from enum import Enum
 from typing import TYPE_CHECKING, Any, Optional, Callable, Awaitable, NoReturn
 
 from hardware import motor_helpers
-from hardware.controller import SharedModbusController
+from hardware.controller import SharedModbusController, bounded_reads, port_priority
 
 if TYPE_CHECKING:
     from hardware.curtain import MotionSafetyInterlock
     from hardware.gpio.types import DigitalInput
 
 from hardware.exceptions import (
-    MotorError, MotorTimeoutError, MotorLimitError,
+    HardwareError, MotorError, MotorTimeoutError, MotorLimitError,
     MotorConfigError, MotorSafetyStopError, MotionGuardRefusedResume
 )
 
@@ -160,6 +161,9 @@ class MotionWaitState:
     home_start_raw: Optional[int] = None
     # Wait-loop passes, for the loop period an invariant monitor's bus reads may stretch.
     iterations: int = 0
+    # Consecutive supervision reads that failed (or, in shadow, ran past the bound).
+    bus_misses: int = 0
+    bus_reported: bool = False
 
     def reset(self, now: float) -> None:
         self.start_time = now
@@ -316,6 +320,12 @@ class Motor():
         # Sync check, consulted at move entry, every wait-loop iteration and before a safety
         # resume: returns the exception to stop with, or None. Skipped while homing.
         self._abort_check: Optional[Callable[[], Optional[BaseException]]] = None
+        # Invariant checks this axis runs itself; see configure_invariants.
+        self._report_invariant: Optional[Callable[[str, dict[str, Any]], None]] = None
+        self._position_jump_mm: Optional[float] = None
+        self._bus_watch_mode = "off"
+        self._bus_read_timeout_s = 0.2
+        self._bus_max_missed_reads = 3
         self._cur_pos = None
         self._stall_timeout = float(getattr(params, "stall_timeout_s", DEFAULT_STALL_TIMEOUT_S))
         self._status = MotorStatus.IDLE
@@ -537,6 +547,70 @@ class Motor():
         """Install the invariant check: `check()` returns None, or the exception this axis stops
         with. The drive is stopped with its position kept, and the exception propagates unwrapped."""
         self._abort_check = check
+
+    def configure_invariants(
+        self,
+        report: Callable[[str, dict[str, Any]], None],
+        *,
+        position_jump_mm: Optional[float] = None,
+        bus_watch_mode: str = "off",
+        bus_read_timeout_s: float = 0.2,
+        bus_max_missed_reads: int = 3,
+    ) -> None:
+        """`report(kind, details)` hears a broken invariant; it decides whether to trip (through the
+        abort check) or only log. position_jump_mm None skips the position check. bus_watch_mode
+        shadow counts slow supervision reads; enforce bounds them and counts failed ones."""
+        self._report_invariant = report
+        self._position_jump_mm = position_jump_mm
+        self._bus_watch_mode = bus_watch_mode
+        self._bus_read_timeout_s = bus_read_timeout_s
+        self._bus_max_missed_reads = bus_max_missed_reads
+
+    def _report(self, kind: str, details: dict[str, Any]) -> None:
+        if self._report_invariant is not None:
+            self._report_invariant(kind, {"motor_id": self._motor_id, **details})
+
+    async def _check_position_continuity(self) -> None:
+        """Before a move, read where the axis actually is: one pushed, slipped off its brake or
+        zeroed by a drive power cycle while idle no longer matches its cached position. The read
+        is strict, so a garbage reading cannot pass by falling back to the cache."""
+        cached = self._cur_pos
+        if self._position_jump_mm is None or self._is_homed is False or self._is_homing is True or cached is None:
+            return
+        actual = await self.get_position(strict=True)
+        jump = abs(actual - cached)
+        self._logger.debug(
+            "Position continuity", extra={"motor_id": self._motor_id, "cached_mm": cached, "actual_mm": actual}
+        )
+        if jump > self._position_jump_mm:
+            self._report(
+                "axis_moved_unexpectedly",
+                {"cached_mm": round(cached, 3), "actual_mm": round(actual, 3), "jump_mm": round(jump, 3)},
+            )
+            self._raise_if_aborted()
+
+    def _supervision_reads(self):
+        """Bound the wait loop's reads while the bus watch enforces."""
+        if self._bus_watch_mode == "enforce":
+            return bounded_reads(self._bus_read_timeout_s)
+        return contextlib.nullcontext()
+
+    def _note_supervision_read(self, state: MotionWaitState, *, elapsed_s: float, failed: bool) -> bool:
+        """Count a failed (or, in shadow, slow) supervision read outside the drive's deaf window;
+        True once the misses reach the limit, the first time in this wait."""
+        if self._bus_watch_mode == "off":
+            return False
+        missed = failed or elapsed_s > self._bus_read_timeout_s
+        if missed is False:
+            state.bus_misses = 0
+            return False
+        if self.is_bus_busy() is True:
+            return False
+        state.bus_misses += 1
+        if state.bus_misses < self._bus_max_missed_reads or state.bus_reported is True:
+            return False
+        state.bus_reported = True
+        return True
 
     def _abort_error(self) -> Optional[BaseException]:
         # A home is the reset that clears a trip, not a carry.
@@ -1401,6 +1475,8 @@ class Motor():
         if value > self._params.lim:
             value = self._params.lim
 
+        await self._check_position_continuity()
+
         if value != original_value:
             self._logger.warning(
                 "Target position clamped to motor limits",
@@ -1674,6 +1750,7 @@ class Motor():
             raise
 
     async def stop(self) -> MotorStatus:
+        priority = port_priority.set(True)
         try:
             await self._controller.write_single_register(
                 self._motor_id,
@@ -1688,6 +1765,8 @@ class Motor():
 
         except Exception as e:
             raise MotorError(f"Failed to stop motor {self._motor_id}: {str(e)}") from e
+        finally:
+            port_priority.reset(priority)
 
     # ------------------------------------------------------------------ #
     #  Wait / monitor
@@ -1728,8 +1807,20 @@ class Motor():
                     raise abort
 
                 state.iterations += 1
-                snapshot = await self._read_motion_snapshot()
-                position_delta = await self._update_motion_progress(state)
+                reads_started = time.monotonic()
+                try:
+                    with self._supervision_reads():
+                        snapshot = await self._read_motion_snapshot()
+                        position_delta = await self._update_motion_progress(state)
+                except HardwareError as read_error:
+                    if self._bus_watch_mode != "enforce":
+                        raise
+                    if self._note_supervision_read(state, elapsed_s=time.monotonic() - reads_started, failed=True):
+                        self._trip_bus_unresponsive(state, read_error)
+                    await asyncio.sleep(0.01)
+                    continue
+                if self._note_supervision_read(state, elapsed_s=time.monotonic() - reads_started, failed=False):
+                    self._trip_bus_unresponsive(state, None)
 
                 if await self._pause_for_safety_if_needed(state, homing=homing):
                     state.home_limit_engaged_at = None
@@ -1738,8 +1829,18 @@ class Motor():
                 if snapshot.is_complete and self._is_completion_stable(state, homing):
                     return await self._finish_completed_move(homing, state)
 
-                alarm_state = await self._read_alarm_state(homing, state)
-                brake_output = await self._read_brake_output_for_recorder()
+                reads_started = time.monotonic()
+                try:
+                    with self._supervision_reads():
+                        alarm_state = await self._read_alarm_state(homing, state)
+                        brake_output = await self._read_brake_output_for_recorder()
+                except HardwareError as read_error:
+                    if self._bus_watch_mode != "enforce":
+                        raise
+                    if self._note_supervision_read(state, elapsed_s=time.monotonic() - reads_started, failed=True):
+                        self._trip_bus_unresponsive(state, read_error)
+                    await asyncio.sleep(0.01)
+                    continue
                 await self._read_following_error_for_trace(state)
                 self._record_flight_snapshot(snapshot, alarm_state, state, position_delta, brake_output)
 
@@ -1982,14 +2083,31 @@ class Motor():
 
         return current_task is not None and current_task.cancelling() > 0
 
+    def _trip_bus_unresponsive(self, state: MotionWaitState, error: Optional[BaseException]) -> None:
+        """Report the axis's supervision as lost. In enforce the report trips the latch, and the
+        loop's next abort check stops this axis like every other; without a reporter that trips,
+        this axis fails on its own."""
+        self._report(
+            "motion_bus_unresponsive",
+            {"misses": state.bus_misses, "bound_s": self._bus_read_timeout_s, "error": None if error is None else str(error)},
+        )
+        if self._bus_watch_mode == "enforce" and self._abort_error() is None:
+            raise MotorError(f"Motor {self._motor_id} stopped answering during a move ({state.bus_misses} reads)")
+
     async def _stop_for_invariant_trip(self) -> None:
         """Stop a move an invariant tripped. A commanded stop keeps the frame, so the axis stays
-        homed; it parks like a move refused on resume, since no resume will come."""
+        homed; it parks like a move refused on resume, since no resume will come. A stop that
+        does not land (the bus is the problem) leaves the position untrusted instead."""
         self._logger.warning(
             "Motion stopped by an invariant trip",
             extra={"motor_id": self._motor_id, "position_mm": self._cur_pos, "target_mm": self._target_pos},
         )
-        await self._stop_and_clear_motion()
+        try:
+            await self._stop_and_clear_motion()
+        except Exception as exc:
+            self._logger.error("Stop after an invariant trip failed", extra={"motor_id": self._motor_id}, exc_info=exc)
+            self.invalidate_position()
+            return
         if self._status not in TERMINAL_MOTOR_STATUSES:
             self._status = MotorStatus.STOPPED
         await self._park()

@@ -19,6 +19,7 @@ from openshelf_os.faults import (
     WORKER_ERROR_CODE,
     fault_failure,
 )
+from openshelf_os.motion_invariants import IO_BOX_OCCUPIED_THRESHOLD_GRAMS
 from openshelf_os.robot.core import Robot
 from openshelf_os.robot.commands import (
     RobotCommands,
@@ -126,7 +127,7 @@ def log_io_box_guard(
 # merge every crash with the same exception and stack, across machines, into one issue.
 CRASH_INCIDENT_ERROR_TYPES = frozenset({"HardwareFault", "GripVerification"})
 
-SCALE_OCCUPIED_THRESHOLD_GRAMS = 5.0
+SCALE_OCCUPIED_THRESHOLD_GRAMS = IO_BOX_OCCUPIED_THRESHOLD_GRAMS
 SCALE_POLL_INTERVAL_SECONDS = 1.0
 SCALE_STATUS_FRESH_SECONDS = 3.0
 SCALE_WEIGHT_PUBLISH_DELTA_GRAMS = 1.0
@@ -695,12 +696,21 @@ class RobotWorker:
                 data = await asyncio.wait_for(self.get_scale_data(), SCALE_PRE_RETRIEVE_READ_TIMEOUT_SECONDS)
                 weight = abs(float(data["weight"]))
             except Exception as err:
-                logger.warning("Scale read failed before retrieve; proceeding: %s", err, exc_info=err)
-                log_io_box_guard(logger, "dequeue", "read_failed", **ids)
-                return False
+                # Where the pre-extend check enforces, an unread box would be refused there anyway,
+                # after a full pick and travel; refuse it here instead.
+                fail_closed = self._invariant_mode("io_box_clear_before_extend") == "enforce"
+                logger.warning(
+                    "Scale read failed before retrieve; %s: %s", "refusing" if fail_closed else "proceeding", err, exc_info=err
+                )
+                log_io_box_guard(logger, "dequeue", "read_failed_refused" if fail_closed else "read_failed", **ids)
+                return fail_closed
             occupied = weight > SCALE_OCCUPIED_THRESHOLD_GRAMS
             log_io_box_guard(logger, "dequeue", "blocked" if occupied else "allowed", weight_grams=weight, **ids)
             return occupied
+
+    def _invariant_mode(self, name: str) -> str:
+        invariants = getattr(getattr(self._robot, "_tool", None), "motion_invariants", None)
+        return "off" if invariants is None else getattr(invariants, name, "off")
 
     def invalidate_cached_scale_status(self) -> None:
         """Force the next bin admission to sample the scale after calibration changes."""

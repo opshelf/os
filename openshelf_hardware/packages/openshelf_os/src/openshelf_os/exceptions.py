@@ -92,6 +92,11 @@ class IOBoxError(OpenshelfError):
     pass
 
 
+class IOBoxNotClearError(IOBoxError):
+    """A retrieve found the IO box occupied, or could not read it, after the door opened and
+    before the tool went in. Nothing unexpected moved: the tray went back to its shelf."""
+
+
 class IODoorClearanceError(IOBoxError):
     """The IO door refused to move or home: stage or Z was not verified retracted, so the door
     could close onto the tool. Raised before the door moves."""
