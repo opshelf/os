@@ -20,6 +20,7 @@ from openshelf_os.exceptions import (
     GRIP_RELEASE_FAILED_CODE,
     ConfigError as RobotConfigError,
     GripVerificationError,
+    MotionInvariantError,
     MotorWaitTimeoutError,
     RotationClearanceError,
     YAxisClearanceError,
@@ -37,6 +38,10 @@ FAULT_MESSAGES: dict[str, str] = {
     GRIP_IO_BOX_FAILED_CODE: "The gripper could not confirm the bin in the IO box. Check the IO box, then recover the tool.",
     GRIP_PICK_FAILED_CODE: "The gripper could not confirm it picked the bin. Check the shelf, then recover the tool.",
     GRIP_RELEASE_FAILED_CODE: "The gripper did not release the bin. Check the tool before continuing.",
+    "axis_moved_unexpectedly": "A motor was not where the robot left it. Check what moved it, then reset the robot.",
+    "io_box_not_clear": "The IO box is not empty, so the robot returned the bin to its shelf. Empty the IO box and try again.",
+    "io_box_unexpected_change": "The IO box changed while the tool was in it. Check the IO box, then reset the robot.",
+    "motion_bus_unresponsive": "A device on the motor bus stopped answering during a move. Check the robot and its cables, then reset it.",
     "motor_alarm": "A motor drive raised an alarm and stopped. Clear the alarm, then reset the robot.",
     "motor_bus_disconnected": "A device on the machine bus is not connected. Check its cable and power.",
     "home_overtravel": "A motor turned past its full travel while homing. Check its direction and coupling, then reset the robot.",
@@ -81,6 +86,8 @@ def fault_code(exc: BaseException) -> Optional[str]:
             return "safety_stopped"
         if isinstance(current, GripVerificationError):
             return current.failure_code
+        if isinstance(current, MotionInvariantError):
+            return current.code
         if isinstance(current, RotationClearanceError):
             return "rotation_blocked"
         if isinstance(current, YAxisClearanceError):

@@ -1,10 +1,11 @@
 import asyncio
+import contextlib
 import json as _json
 import logging
 import sentry_sdk
 
 from pathlib import Path as _Path
-from typing import Any, Callable, Dict, Iterable, Literal, NamedTuple, Optional, List, TYPE_CHECKING
+from typing import Any, AsyncIterator, Callable, Dict, Iterable, Literal, NamedTuple, Optional, List, TYPE_CHECKING
 
 from hardware.controller import SharedModbusController as Controller
 from hardware.curtain import MotionSafetyInterlock
@@ -166,6 +167,7 @@ class Robot:
             gpio=self._gpio,
         )
         self._io.set_tool_clearance_check(self._tool.tool_clearance_problems)
+        self._tool.set_phase_provider(lambda: self._operation_context.get("phase"))
         self._cabinet = Cabinet(gpio=self._gpio)
         self._fridge: DemoFridge | None = None
         fridge_motor = self._config.demo.fridge.motor
@@ -547,6 +549,7 @@ class Robot:
             return False
 
     async def shutdown(self) -> None:
+        self._tool.clear_motion_trip()
         await self.stop()
 
         motors = [
@@ -1248,6 +1251,7 @@ class Robot:
             cabinet_doors=cabinet_doors,
             io_door_open=self.get_door_state(),
             motors=motors,
+            carry_guard=getattr(self._tool, "carry_guard_status", None),
         )
         return status
 
@@ -1383,6 +1387,14 @@ class Robot:
                 )
             raise
 
+    @contextlib.asynccontextmanager
+    async def _tool_in_io_box(self) -> AsyncIterator[None]:
+        """The tool works inside the IO box: the door's lock is held so the poller cannot home it
+        onto the tool, and a grip lost here is reported as left in the IO box."""
+        async with self._io.door_held_for_tool():
+            with self._tool.carrying_in_io_box():
+                yield
+
     def _io_box_y_bounds(self, ppl: Any, pph: Any) -> tuple[float, float]:
         """Validate and return the [low_y, high_y] window for extended Y travel in the IO box."""
         if tuple(ppl) == (0, 0) or tuple(pph) == (0, 0):
@@ -1433,7 +1445,7 @@ class Robot:
         # for the whole step: the light curtain blocks motion during an opening door.
         self.set_operation_context(phase="io_place.open_door")
         await run_together(self._tool.move(AxisCoordinate(ppl[0], ppl[1])), self._io.open_door())
-        async with self._io.door_held_for_tool():
+        async with self._tool_in_io_box():
             # A tray lost between shelf and IO box would otherwise surface only after the transfer,
             # reported as left in the IO box.
             await self._require_tray_held("io place arrival", GRIP_DROPPED_CODE)
@@ -1483,7 +1495,7 @@ class Robot:
         await self._tool.rotate_to_position("front", restore_x=False)
         self.set_operation_context(phase="io_pick.open_door")
         await run_together(self._tool.move(AxisCoordinate(pph[0], pph[1])), self._io.open_door())
-        async with self._io.door_held_for_tool():
+        async with self._tool_in_io_box():
             self.set_operation_context(phase="io_pick.extend_into_io")
             await self._tool.extend(loaded=False)
             self.set_operation_context(phase="io_pick.y_axis_transfer")
@@ -1519,12 +1531,7 @@ class Robot:
         """
         try:
             if engaged:
-                require_grip(
-                    await self._tool._gs.open(),
-                    "bin grip",
-                    is_enabled=self._tool.is_grip_detection_enabled,
-                    failure_code=GRIP_IO_BOX_FAILED_CODE,
-                )
+                await self._tool.grip_tray("bin grip", failure_code=GRIP_IO_BOX_FAILED_CODE)
             else:
                 await self._tool.release("bin release")
         except Exception as exc:
@@ -1547,7 +1554,7 @@ class Robot:
         await self._require_tray_held("bin delivery", GRIP_DROPPED_CODE)
         self.set_operation_context(phase="deliver_tray.open_door")
         await self._io.open_door()
-        async with self._io.door_held_for_tool():
+        async with self._tool_in_io_box():
             self.set_operation_context(phase="deliver_tray.extend_into_io")
             # Use the same supported pose for delivery and collection. No item-transfer
             # Y motion: the tray itself stays here instead of lifting off its contents.
@@ -1577,7 +1584,7 @@ class Robot:
         await self._tool.move(AxisCoordinate(position[0], position[1]))
         self.set_operation_context(phase="return_tray.open_door")
         await self._io.open_door()
-        async with self._io.door_held_for_tool():
+        async with self._tool_in_io_box():
             self.set_operation_context(phase="return_tray.extend_into_io")
             # The gripper is released, so the empty tool reaches the tray on both axes at once.
             await self._tool.extend_IO_multi_item(loaded=False)
@@ -2101,6 +2108,7 @@ class Robot:
         """
         if await self._tool.may_hold_tray() is True:
             raise TrayOnToolError("Recover refused: the tool may hold a tray")
+        self._tool.clear_motion_trip()
         await self.release_gripper()
         await self._tool.retract_empty()
         if self._io.get_door_state() is True or (axes is not None and "door" in axes):

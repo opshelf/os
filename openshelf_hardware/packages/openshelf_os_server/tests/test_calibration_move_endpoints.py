@@ -8,6 +8,7 @@ from openshelf_os.exceptions import MotorError, MovementError
 
 from openshelf_os_server.routers import calibration
 from openshelf_os.exceptions import GRIP_DROPPED_CODE
+from openshelf_os.tool import Tool
 
 
 def _with_move_facing(tool):
@@ -106,7 +107,9 @@ def _mock_multi_item_worker(grip_state):
 		_mg=z_axis,
 		_ms=stage,
 		_gs=gripper,
+		_carry_guard=None,
 	)
+	tool.grip_tray = lambda phase, **kwargs: Tool.grip_tray(tool, phase, **kwargs)
 	_with_move_facing(tool)
 	io = SimpleNamespace(open_door=AsyncMock())
 	for name, method in (

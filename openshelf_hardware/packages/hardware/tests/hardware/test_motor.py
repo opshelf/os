@@ -1004,6 +1004,90 @@ async def test_refused_safety_resume_parks_a_gravity_axis(mock_controller):
     assert motor.is_homed() is True
 
 
+class _InvariantTrip(Exception):
+    pass
+
+
+def _moving_motor(mock_controller, **param_overrides) -> Motor:
+    motor = Motor(mock_controller, make_motor_params(**param_overrides))
+    motor._is_homed = True
+    motor._target_pos = 40.0
+    motor.stop = AsyncMock(return_value=MotorStatus.STOPPED)
+    motor.disable = AsyncMock()
+    motor._read_motion_snapshot = AsyncMock(
+        return_value=MotionSnapshot(status_word=0, is_complete=False, has_fault_bit=False)
+    )
+    motor._update_motion_progress = AsyncMock(return_value=None)
+    return motor
+
+
+@pytest.mark.asyncio
+async def test_an_invariant_trip_stops_the_move_and_keeps_the_axis_homed(mock_controller):
+    # The generic wait-loop handler would invalidate the axis and dump the recorder; a trip is a
+    # commanded stop, so the position stays trusted and the trip itself reaches the caller.
+    motor = _moving_motor(mock_controller, motor_name="y_axis")
+    motor._pending_motion = AsyncMock()
+    motor.set_abort_check(lambda: _InvariantTrip("grip lost"))
+
+    with pytest.raises(_InvariantTrip):
+        await motor.wait_for_move()
+
+    motor.stop.assert_awaited()
+    motor.disable.assert_awaited_once()
+    assert motor.is_homed() is True
+    assert motor._pending_motion is None
+
+
+@pytest.mark.asyncio
+async def test_a_tripped_invariant_refuses_the_next_move_before_it_starts(mock_controller):
+    motor = Motor(mock_controller, make_motor_params())
+    motor._is_homed = True
+    motor._start_absolute_move = AsyncMock()
+    motor.set_abort_check(lambda: _InvariantTrip("grip lost"))
+
+    with pytest.raises(_InvariantTrip):
+        await motor.move_to_position(40.0)
+    with pytest.raises(_InvariantTrip):
+        await motor.move_to_position_no_wait(40.0)
+    with pytest.raises(_InvariantTrip):
+        await motor.jog(5.0)
+
+    motor._start_absolute_move.assert_not_awaited()
+    mock_controller.write_single_register.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_safety_pause_does_not_resume_once_an_invariant_tripped(mock_controller):
+    # A curtain break mid-transfer: someone may have reached in and pulled the tray.
+    tripped = False
+    motor = _moving_motor(mock_controller)
+    motor._safety = SimpleNamespace(blocked=True, wait_clear=AsyncMock())
+    resume = AsyncMock()
+    motor._pending_motion = resume
+
+    async def clear_after_trip() -> None:
+        nonlocal tripped
+        tripped = True
+
+    motor._safety.wait_clear = AsyncMock(side_effect=clear_after_trip)
+    motor.set_abort_check(lambda: _InvariantTrip("grip lost") if tripped else None)
+
+    with pytest.raises(_InvariantTrip):
+        await motor.wait_for_move()
+
+    resume.assert_not_awaited()
+    assert motor.is_homed() is True
+
+
+@pytest.mark.asyncio
+async def test_a_home_is_not_stopped_by_the_trip_it_resets(mock_controller):
+    motor = Motor(mock_controller, make_motor_params())
+    motor.set_abort_check(lambda: _InvariantTrip("grip lost"))
+    motor._is_homing = True
+
+    assert motor._abort_error() is None
+
+
 @pytest.mark.asyncio
 async def test_strict_position_read_raises_on_persistent_garbage_instead_of_the_cached_value(mock_controller):
     # A clearance check must not pass on a cached (or 0.0) stand-in for an unreadable encoder.

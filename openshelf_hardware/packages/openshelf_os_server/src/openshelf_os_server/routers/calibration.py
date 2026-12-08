@@ -2582,7 +2582,7 @@ async def test_iobox_sequence(with_gripper: bool = False):
 			await tool._ms.move_to_position(stage_ext + stage_nudge)
 
 			if with_gripper is True:
-				require_grip(await tool._gs.open(), "io test grip", is_enabled=tool.is_grip_detection_enabled)
+				await tool.grip_tray("io test grip")
 
 			# Match Robot.io_place: lift Y inside the bounded IO box pickup window before retracting.
 			await tool.io_box_y_transfer(
@@ -2651,7 +2651,7 @@ async def test_iobox_multi_item_cycle():
 			await tool.release("multi-item test start release")
 			await tool.move(AxisCoordinate(iobox_current.multi_item_x, iobox_current.multi_item_y))
 			await extend()
-			require_grip(await tool._gs.open(), "tray grip", is_enabled=tool.is_grip_detection_enabled)
+			await tool.grip_tray("tray grip")
 			await tool.retract()
 			require_grip(await tool._gs.read_state(), "tray retract", is_enabled=tool.is_grip_detection_enabled)
 			await extend()

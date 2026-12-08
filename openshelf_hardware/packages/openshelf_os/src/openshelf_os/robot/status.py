@@ -94,6 +94,8 @@ class RobotStatus(BaseModel):
     scale: Optional[ScaleStatus] = None
     safety: SafetyStatus = Field(default_factory=SafetyStatus)
     motors: dict[str, AxisTelemetry] = Field(default_factory=dict)
+    # off, shadow, enforce, or unavailable when the gripper cannot see a tray (detection off).
+    carry_guard: Optional[str] = None
 
 
 class RobotCommandSuccessful(BaseModel):

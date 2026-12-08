@@ -101,6 +101,8 @@ class Servo:
         # close(); None until either runs. Stands in for gOBJ when that cannot be read.
         self.holding: Optional[bool] = None
         self._on_init_progress: Optional[Callable[[str, str, Optional[str]], None]] = None
+        # Called at the top of every finger command (open, safe_open, close), before it moves.
+        self.on_command: Optional[Callable[[], None]] = None
 
     def _emit_init(
         self,
@@ -217,9 +219,24 @@ class Servo:
     async def read_state(self) -> GripState:
         """Read status, fault, position and current in one transaction."""
         r = await self._controller.read_holding_register_block(self._motor_id, self._status_reg, 3)
+        return self._decode_state(r)
+
+    async def read_state_bounded(self, timeout_s: float) -> GripState:
+        """read_state as one transaction with no retries, failing within timeout_s, so a silent
+        gripper cannot hold the shared port lock through the client's retry loop."""
+        r = await self._controller.read_holding_register_block(
+            self._motor_id, self._status_reg, 3, attempts=1, modbus_retries=0, modbus_timeout_s=timeout_s
+        )
+        return self._decode_state(r)
+
+    def _decode_state(self, r: tuple[int, ...]) -> GripState:
         return GripState(
             r[0] & 0xFF, r[1] & 0xFF, (r[1] >> 8) & 0xFF, (r[2] >> 8) & 0xFF, self._open_position
         )
+
+    def _notify_command(self) -> None:
+        if self.on_command is not None:
+            self.on_command()
 
     async def wait_for_servo(self, timeout: float = 5.0) -> GripState:
         """Poll until gOBJ reports a result; raise on drive faults."""
@@ -248,6 +265,7 @@ class Servo:
 
     async def open(self) -> GripState:
         """Preset 1: splay fingers (inner-support grip)."""
+        self._notify_command()
         await self._ensure_configured()
         self.holding = True
         try:
@@ -257,6 +275,7 @@ class Servo:
             raise MotorError(f"Failed to open servo: {str(e)}") from e
 
     async def safe_open(self) -> GripState:
+        self._notify_command()
         await self._ensure_configured()
         try:
             await self._controller.write_single_register(self._motor_id, self._control_reg, 0x0A0B)
@@ -266,6 +285,7 @@ class Servo:
 
     async def close(self) -> GripState:
         """Preset 2: retract fingers (release)."""
+        self._notify_command()
         await self._ensure_configured()
         await self._controller.write_single_register(self._motor_id, self._control_reg, 0x090B)
         state = await self.wait_for_servo()

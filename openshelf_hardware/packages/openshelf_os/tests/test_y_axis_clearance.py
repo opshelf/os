@@ -13,6 +13,7 @@ from unittest.mock import AsyncMock, Mock, patch
 import pytest
 
 from openshelf_os.common import AxisCoordinate, ConfigError
+from openshelf_os.config.models import Gripper as GripperConfig
 from openshelf_os.config import RootConfig
 from openshelf_os.config_migrations.runner import migrate_config
 from openshelf_os.exceptions import MotorError, MovementError, YAxisClearanceError
@@ -268,7 +269,7 @@ async def test_y_clearance_refusal_is_not_a_crash() -> None:
 def test_a_constructed_tool_guards_y_with_the_tool_clearance() -> None:
     params = SimpleNamespace(
         motors={},
-        gripper=SimpleNamespace(model_dump=dict, object_detection_enabled=True),
+        gripper=GripperConfig(),
         laser=SimpleNamespace(enabled=False),
     )
     with patch("openshelf_os.tool._create_motor_if_enabled", side_effect=lambda *_a, **_k: Mock()), \
@@ -276,6 +277,9 @@ def test_a_constructed_tool_guards_y_with_the_tool_clearance() -> None:
         tool = Tool(Mock(), Mock(), params)
 
     tool._my.set_motion_guard.assert_called_once_with(tool.assert_y_axis_clearance)
+    # Every tool axis stops on the shared invariant trip.
+    for motor in (tool._mx, tool._my, tool._mg, tool._ms, tool._mr):
+        motor.set_abort_check.assert_called_once_with(tool._trip_latch.check)
 
 
 @pytest.mark.parametrize("cycle", ["io_place", "io_pick"])

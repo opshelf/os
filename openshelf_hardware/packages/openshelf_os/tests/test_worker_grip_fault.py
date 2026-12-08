@@ -103,6 +103,7 @@ async def test_recover_opens_the_gripper_before_the_tool_withdraws_and_homes_onl
     robot._tool = SimpleNamespace(
         _gs=SimpleNamespace(close=AsyncMock(side_effect=lambda: order.append("open fingers"))),
         may_hold_tray=AsyncMock(return_value=False),
+        clear_motion_trip=lambda: None,
         retract_empty=AsyncMock(side_effect=lambda: order.append("retract")),
         home=AsyncMock(side_effect=lambda **kwargs: order.append(f"home {kwargs['axes']}")),
     )

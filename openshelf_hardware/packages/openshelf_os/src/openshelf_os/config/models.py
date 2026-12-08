@@ -673,6 +673,11 @@ class Parameters(BaseModel):
         return x, y
 
 
+# off: not run. shadow: logs what it would have stopped (`*_would_trip`) and moves on. enforce:
+# stops the motion. A machine enforces an invariant only after its own shadow run came out clean.
+InvariantMode = Literal["off", "shadow", "enforce"]
+
+
 class Gripper(BaseModel):
     enabled: bool = Field(default=True)
     motor_id: int = Field(default=9, ge=0)
@@ -688,6 +693,31 @@ class Gripper(BaseModel):
     # Preset 1 (open/grip) force, 0x01..0xFF (register 0x03EC). 0x30 (~19%) held 5 kg with zero slip
     # and steady current on lb4a-3 (2026-12-02) while cutting finger-bolt prying load vs 0x80.
     grip_force: int = Field(default=0x30, ge=0x01, le=0xFF)
+    # Watches the gripper at 10 Hz while it carries a confirmed tray and stops the tool if it
+    # loses it. Needs object_detection_enabled; off by default, it adds traffic on the motor bus.
+    carry_guard: InvariantMode = Field(default="off")
+
+
+class MotionInvariants(BaseModel):
+    """Checks on physical state the code did not command. Each starts in shadow (log only) until a
+    cycle test on that machine shows it quiet; its threshold comes from the same logs."""
+    # An idle axis found off its last position at the start of a move, or a parked axis (X, stage,
+    # Z) moved across the IO box transfer. Costs one position read per move start.
+    position_continuity: InvariantMode = Field(default="shadow")
+    position_jump_mm: float = Field(default=2.0, gt=0)
+    # Supervision reads that stop answering while an axis moves. Shadow logs reads slower than
+    # the bound; enforce bounds them and stops every axis after consecutive misses.
+    bus_liveness: InvariantMode = Field(default="shadow")
+    bus_read_timeout_s: float = Field(default=0.2, gt=0, le=2.0)
+    bus_max_missed_reads: int = Field(default=3, ge=1)
+    # The IO door leaving its open position while the tool is in the IO box.
+    io_door_position: InvariantMode = Field(default="shadow")
+    io_door_tolerance_mm: float = Field(default=2.0, gt=0)
+    # A retrieve's fresh, fail-closed IO box check after the door opens and before the extend.
+    io_box_clear_before_extend: InvariantMode = Field(default="shadow")
+    io_box_settle_timeout_s: float = Field(default=3.0, gt=0)
+    # The scale reading empty after a store's transfer and occupied after a retrieve's.
+    io_box_outcome: InvariantMode = Field(default="shadow")
 
 
 class Tool(BaseModel):
@@ -695,6 +725,7 @@ class Tool(BaseModel):
     motors: Motors
     poe_camera: PoeCamera = Field(default_factory=PoeCamera)
     gripper: Gripper = Field(default_factory=Gripper)
+    motion_invariants: MotionInvariants = Field(default_factory=MotionInvariants)
     laser: LaserConfig = Field(default_factory=LaserConfig)  # type: ignore[arg-type]
 
     @model_validator(mode="after")

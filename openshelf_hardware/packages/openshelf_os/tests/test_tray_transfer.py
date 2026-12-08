@@ -11,7 +11,7 @@ from openshelf_os.exceptions import GRIP_IO_BOX_FAILED_CODE
 from openshelf_os.common import AxisCoordinate
 from openshelf_os.exceptions import GripperError, GripVerificationError
 from openshelf_os.robot.core import Robot
-from openshelf_os.tool import require_grip, require_release
+from openshelf_os.tool import Tool, require_grip, require_release
 
 
 def build_robot():
@@ -23,6 +23,9 @@ def build_robot():
         'retract_empty', 'retract', 'clear_alarms', 'release', 'io_box_y_transfer',
     )})
     tool.get_param = AsyncMock(return_value=(100, 200))
+    tool._carry_guard = None
+    tool.grip_tray = lambda phase, **kwargs: Tool.grip_tray(tool, phase, **kwargs)
+    tool.carrying_in_io_box = contextlib.nullcontext
     tool.is_grip_detection_enabled = True
     gripped = GripState(0x71, 0x9000, 0x90, 0x40)
     tool._gs = SimpleNamespace(

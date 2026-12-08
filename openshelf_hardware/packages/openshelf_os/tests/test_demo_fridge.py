@@ -824,6 +824,7 @@ async def test_io_transfer_accesses_fridge_for_pick_and_carrier_return() -> None
     tool = SimpleNamespace(
         _my=SimpleNamespace(move_to_position=AsyncMock()),
         io_box_y_transfer=AsyncMock(),
+        carrying_in_io_box=contextlib.nullcontext,
         get_param=AsyncMock(
             side_effect=lambda name: {
                 "PICKUP_POSITION_L": (40, 50),

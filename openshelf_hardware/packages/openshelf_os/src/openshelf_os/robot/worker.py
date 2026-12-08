@@ -49,6 +49,7 @@ from openshelf_os.barcode_service import (
 from hardware.exceptions import MotorSafetyStopError
 from openshelf_os.exceptions import (
     GripVerificationError,
+    MotionInvariantError,
     MotorError,
     MovementError,
     RotationClearanceError,
@@ -204,12 +205,7 @@ def _is_caused_by(err: BaseException, cls: type[BaseException]) -> bool:
 def grip_fault_in(err: BaseException) -> Optional[GripVerificationError]:
     """The grip fault in err's cause chain, if any: a grip lost during a move reaches the caller
     wrapped as the move's MovementError."""
-    current: Optional[BaseException] = err
-    while current is not None:
-        if isinstance(current, GripVerificationError):
-            return current
-        current = current.__cause__
-    return None
+    return _cause_of_type(err, GripVerificationError)
 
 
 def is_rotation_clearance_refusal(err: BaseException) -> bool:
@@ -237,13 +233,26 @@ def fault_needs_home_axes(robot: Any, err: BaseException) -> Optional[list[str]]
 
     A grip check that did not confirm its tray and a rotation clearance refusal lose no position:
     only motors already flagged `_is_homed is False` home, such as a sibling move the fault
-    cancelled. Any other fault returns None so the caller keeps the long-standing rule: the motor
-    its reason names ("motor <id>"), else every axis.
+    cancelled. An invariant trip names the axes it no longer trusts; a commanded stop keeps the
+    rest. Any other fault returns None so the caller keeps the long-standing rule: the motor its
+    reason names ("motor <id>"), else every axis.
     """
-    if not isinstance(err, GripVerificationError) and not is_rotation_clearance_refusal(err):
+    invariant = _cause_of_type(err, MotionInvariantError)
+    if invariant is not None:
+        return sorted(set(invariant.axes) | set(unhomed_axes(robot)))
+    if grip_fault_in(err) is None and not is_rotation_clearance_refusal(err):
         return None
 
     return unhomed_axes(robot)
+
+
+def _cause_of_type(err: BaseException, cls: type[BaseException]) -> Optional[Any]:
+    current: Optional[BaseException] = err
+    while current is not None:
+        if isinstance(current, cls):
+            return current
+        current = current.__cause__
+    return None
 
 
 def unhomed_axes(robot: Any) -> list[str]:
@@ -447,6 +456,7 @@ def _transform_robot_status(robot_status_payload: Dict[str, Any]) -> Dict[str, A
             for axis, payload in (robot_status_payload.get("motors") or {}).items()
             if isinstance(payload, dict)
         },
+        "carry_guard": robot_status_payload.get("carry_guard"),
     }
 
 
@@ -1700,12 +1710,13 @@ class RobotWorker:
             # Gripper feedback that did not confirm its object is a failed pick, not a broken
             # machine: the gantry never lost position, so only the tool (plus the IO box door when
             # the tray was in the IO box) has to home before the operator can resume.
-            is_grip_fault = isinstance(err, GripVerificationError)
+            grip_fault = grip_fault_in(err)
+            is_grip_fault = grip_fault is not None
             is_hardware_fault = (
                 isinstance(err, (MotorError, MovementError, ToolError))
                 and not is_rotation_clearance_refusal(err)
             )
-            failure_code = err.failure_code if is_grip_fault else EXECUTION_ERROR_CODE
+            failure_code = grip_fault.failure_code if grip_fault is not None else EXECUTION_ERROR_CODE
             cause, message = fault_failure(err, failure_code)
 
             try:

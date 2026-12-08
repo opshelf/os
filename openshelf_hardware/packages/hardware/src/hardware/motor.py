@@ -158,6 +158,8 @@ class MotionWaitState:
     has_moved: bool = False
     home_limit_engaged_at: Optional[float] = None
     home_start_raw: Optional[int] = None
+    # Wait-loop passes, for the loop period an invariant monitor's bus reads may stretch.
+    iterations: int = 0
 
     def reset(self, now: float) -> None:
         self.start_time = now
@@ -311,6 +313,9 @@ class Motor():
         self._params = params
         self._home_limit_input = home_limit_input
         self._motion_guard: Optional[Callable[[Optional[float]], Awaitable[None]]] = None
+        # Sync check, consulted at move entry, every wait-loop iteration and before a safety
+        # resume: returns the exception to stop with, or None. Skipped while homing.
+        self._abort_check: Optional[Callable[[], Optional[BaseException]]] = None
         self._cur_pos = None
         self._stall_timeout = float(getattr(params, "stall_timeout_s", DEFAULT_STALL_TIMEOUT_S))
         self._status = MotorStatus.IDLE
@@ -527,6 +532,25 @@ class Motor():
     def set_motion_guard(self, guard: Optional[Callable[[Optional[float]], Awaitable[None]]]) -> None:
         """Run `guard(target_mm)` before every move, `guard(None)` before a home; it raises to refuse."""
         self._motion_guard = guard
+
+    def set_abort_check(self, check: Optional[Callable[[], Optional[BaseException]]]) -> None:
+        """Install the invariant check: `check()` returns None, or the exception this axis stops
+        with. The drive is stopped with its position kept, and the exception propagates unwrapped."""
+        self._abort_check = check
+
+    def _abort_error(self) -> Optional[BaseException]:
+        # A home is the reset that clears a trip, not a carry.
+        if self._abort_check is None or self._is_homing is True:
+            return None
+        error = self._abort_check()
+        if error is not None:
+            setattr(error, "motion_guard_refusal", True)
+        return error
+
+    def _raise_if_aborted(self) -> None:
+        error = self._abort_error()
+        if error is not None:
+            raise error
 
     def read_home_limit(self) -> Optional[bool]:
         """Engaged state of the home limit switch, or None when the motor has none."""
@@ -1495,6 +1519,7 @@ class Motor():
         homing: bool = False,
     ) -> None:
         self.ensure_not_faulted()
+        self._raise_if_aborted()
 
         if self._motion_guard is not None:
             await self._motion_guard(value)
@@ -1560,6 +1585,7 @@ class Motor():
         accel: Optional[int] = None,
     ) -> bool:
         self.ensure_not_faulted()
+        self._raise_if_aborted()
 
         if self._motion_guard is not None:
             await self._motion_guard(value)
@@ -1577,6 +1603,7 @@ class Motor():
 
     async def jog(self, dist: float, rpm: Optional[int] = None, homing: bool = False) -> MotorStatus:
         self.ensure_not_faulted()
+        self._raise_if_aborted()
 
         if self._motion_guard is not None:
             await self._motion_guard(None)
@@ -1694,6 +1721,13 @@ class Motor():
                     did_cancel_motion = True
                     raise asyncio.CancelledError()
 
+                abort = self._abort_error()
+                if abort is not None:
+                    await self._stop_for_invariant_trip()
+                    did_cancel_motion = True
+                    raise abort
+
+                state.iterations += 1
                 snapshot = await self._read_motion_snapshot()
                 position_delta = await self._update_motion_progress(state)
 
@@ -1738,6 +1772,9 @@ class Motor():
             # The drive is stopped where the pause left it and its encoder is still trusted.
             raise
         except Exception as exc:
+            if _is_guard_refusal(exc):
+                # An invariant trip stopped the drive on purpose; its encoder is still trusted.
+                raise
             await self._fail_motion_monitoring(exc, homing, state, snapshot)
             raise
 
@@ -1945,6 +1982,18 @@ class Motor():
 
         return current_task is not None and current_task.cancelling() > 0
 
+    async def _stop_for_invariant_trip(self) -> None:
+        """Stop a move an invariant tripped. A commanded stop keeps the frame, so the axis stays
+        homed; it parks like a move refused on resume, since no resume will come."""
+        self._logger.warning(
+            "Motion stopped by an invariant trip",
+            extra={"motor_id": self._motor_id, "position_mm": self._cur_pos, "target_mm": self._target_pos},
+        )
+        await self._stop_and_clear_motion()
+        if self._status not in TERMINAL_MOTOR_STATUSES:
+            self._status = MotorStatus.STOPPED
+        await self._park()
+
     async def _cancel_motion(self, *, homing: bool = False) -> None:
         if homing is True:
             self._should_skip_pre_home_once = True
@@ -2067,6 +2116,13 @@ class Motor():
                 f"{self._status.name}"
             )
 
+        if self._pending_motion and (abort := self._abort_error()) is not None:
+            # An invariant tripped during the pause (a tray pulled off while someone reached in).
+            self._clear_pending_motion()
+            self._status = MotorStatus.STOPPED
+            await self._park()
+            raise abort
+
         if self._pending_motion:
             self._logger.info(
                 "Safety guard resume",
@@ -2164,6 +2220,7 @@ class Motor():
                 "homing": homing,
                 "elapsed": time.monotonic() - state.start_time,
                 "has_moved": state.has_moved,
+                "loop_period_ms": round((time.monotonic() - state.start_time) / max(state.iterations, 1) * 1000, 1),
             }
         )
 

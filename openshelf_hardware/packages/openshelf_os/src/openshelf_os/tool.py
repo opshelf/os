@@ -17,6 +17,7 @@ from hardware.laser import LaserSensor
 from hardware.motor import Motor, MotorStatus, MOTOR_WAIT_TIMEOUT, TERMINAL_MOTOR_STATUSES, SETTLED_ON_TARGET_TOLERANCE_MM
 from hardware.servo import GripState, Servo
 from openshelf_os.common import load_config_file
+from openshelf_os.motion_invariants import CarryGuard, TripLatch
 from openshelf_os.exceptions import (
     MotorError, ConfigError,
     GripperError, GripVerificationError, MotionInvariantError, MovementError, MotorWaitTimeoutError,
@@ -353,6 +354,11 @@ def derive_rotation_home_orientation(
 
 
 class Tool:
+    # Set in __init__; the class defaults keep a tool built without it (tests) free of invariants.
+    _carry_guard: Optional[CarryGuard] = None
+    _trip_latch: Optional[TripLatch] = None
+    _in_io_box = False
+
     # Set from gripper.object_detection_enabled in __init__.
     is_grip_detection_enabled: bool = True
 
@@ -411,6 +417,27 @@ class Tool:
                 "Gripper object detection disabled via config; picks and tray returns skip the grip check"
             )
 
+        # One trip latch for every tool axis; see openshelf_os.motion_invariants.
+        self._trip_latch = TripLatch()
+        self._in_io_box = False
+        self._phase_provider: Callable[[], Optional[str]] = lambda: None
+        self._carry_guard = CarryGuard(
+            self._gs,
+            self._trip_latch,
+            mode=self.carry_guard_status if self.carry_guard_status != "unavailable" else "off",
+            phase=lambda: self._phase_provider(),
+            in_io_box=lambda: self._in_io_box,
+            moving_axes=self._moving_axes,
+            logger=self._logger,
+        )
+        if self.carry_guard_status == "unavailable":
+            self._logger.warning(
+                "Carry guard unavailable: gripper object detection is off, so a tray lost in motion goes unseen"
+            )
+        self._gs.on_command = self._on_gripper_command
+        for _axis, motor in self._tool_axis_motors():
+            motor.set_abort_check(self._trip_latch.check)
+
         self._laser_enabled = self._params.laser.enabled
         self._laser_ready = False
         self._laser = None
@@ -427,6 +454,54 @@ class Tool:
                 distance_register_index=laser_cfg.distance_register_index,
                 distance_scale_mm=laser_cfg.distance_scale_mm,
             )
+
+    @property
+    def carry_guard_status(self) -> str:
+        """off, shadow or enforce as configured; unavailable when the gripper cannot see a tray."""
+        gripper = self._params.gripper
+        if gripper.enabled is False or gripper.object_detection_enabled is False:
+            return "unavailable"
+        return gripper.carry_guard
+
+    def _tool_axis_motors(self) -> list[tuple[str, Motor]]:
+        motors = (("x_axis", self._mx), ("y_axis", self._my), ("z_axis", self._mg), ("stage", self._ms), ("rotate", self._mr))
+        return [(axis, motor) for axis, motor in motors if motor is not None]
+
+    def _moving_axes(self) -> tuple[str, ...]:
+        return tuple(axis for axis, motor in self._tool_axis_motors() if motor._status == MotorStatus.MOVING)
+
+    def set_phase_provider(self, provider: Callable[[], Optional[str]]) -> None:
+        """The robot's current operation phase, for the invariant logs."""
+        self._phase_provider = provider
+
+    def _on_gripper_command(self) -> None:
+        # Any finger command ends the carry it was watching and answers an earlier trip.
+        self.clear_motion_trip()
+
+    def clear_motion_trip(self) -> None:
+        """A home or recover is the reset a trip waits for."""
+        if self._carry_guard is not None:
+            self._carry_guard.disarm()
+        if self._trip_latch is not None:
+            self._trip_latch.clear()
+
+    @contextlib.contextmanager
+    def carrying_in_io_box(self):
+        """Marks the tool inside the IO box: a grip lost here is reported as left in the IO box."""
+        self._in_io_box = True
+        try:
+            yield
+        finally:
+            self._in_io_box = False
+
+    async def grip_tray(self, phase: str, *, failure_code: str = GRIP_DROPPED_CODE) -> GripState:
+        """Close on the tray and confirm it; the carry guard then watches it until the next finger
+        command."""
+        state = await self._gs.open()
+        require_grip(state, phase, is_enabled=self.is_grip_detection_enabled, failure_code=failure_code)
+        if self._carry_guard is not None:
+            self._carry_guard.arm(phase)
+        return state
 
     def _emit_init(
         self,
@@ -799,12 +874,7 @@ class Tool:
                 await before_approach()
             await self.rotate_to_position(target_position)
             await self.extend_empty(coordinate, stage_extension_mm=stage_extension_mm)
-            require_grip(
-                await self._gs.open(),
-                "grip",
-                is_enabled=self.is_grip_detection_enabled,
-                failure_code=GRIP_PICK_FAILED_CODE,
-            )
+            await self.grip_tray("grip", failure_code=GRIP_PICK_FAILED_CODE)
             await self.retract(loaded=loaded)
             require_grip(await self._gs.read_state(), "retract", is_enabled=self.is_grip_detection_enabled)
             if after_retract is not None:
@@ -2298,6 +2368,7 @@ class Tool:
         y_pre_home_clearance_mm: Optional[float] = None,
         axes: Optional[Sequence[str]] = None,
     ) -> None:
+        self.clear_motion_trip()
         if isolate is False:
             try:
                 await self._home_sequence(

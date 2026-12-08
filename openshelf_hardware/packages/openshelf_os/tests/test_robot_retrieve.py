@@ -94,6 +94,7 @@ async def test_io_cycle_homes_the_door_first_and_survives_a_failed_final_home(cy
     class Tool:
         _my = SimpleNamespace()
         is_grip_detection_enabled = False
+        carrying_in_io_box = staticmethod(contextlib.nullcontext)
 
         async def get_param(self, name: str) -> tuple[float, float]:
             return (1.0, 2.0)
