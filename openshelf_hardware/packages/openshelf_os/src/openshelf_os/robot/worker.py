@@ -21,6 +21,7 @@ from openshelf_os.faults import (
 )
 from openshelf_os.motion_invariants import IO_BOX_OCCUPIED_THRESHOLD_GRAMS
 from openshelf_os.robot.core import Robot
+from openshelf_os.tool import TOOL_AXES
 from openshelf_os.robot.commands import (
     RobotCommands,
     StopCommand,
@@ -1803,6 +1804,9 @@ class RobotWorker:
         homed_axes = command.axes if isinstance(command, HomeCommand) else None
         if isinstance(command, RecoverCommand):
             homed_axes = list(command.axes or [])
+        if isinstance(command, InitializeCommand):
+            # Initialize homes the tool axes only; a door owed a home still is.
+            homed_axes = list(TOOL_AXES)
         if self._is_crashed:
             self.clear_crash_state(homed_axes)
             logger.info("Crash state cleared after successful %s", command.command)
@@ -1814,6 +1818,8 @@ class RobotWorker:
                 self.clear_emergency_stop_state()
                 logger.info("Emergency stop state cleared after successful %s", command.command)
 
+        if self.needs_home() and isinstance(command, InitializeCommand):
+            self.clear_needs_home_axes(list(TOOL_AXES))
         if self.needs_home() and isinstance(command, (HomeCommand, RecoverCommand)):
             if command.axes is not None:
                 self.clear_needs_home_axes(list(command.axes))

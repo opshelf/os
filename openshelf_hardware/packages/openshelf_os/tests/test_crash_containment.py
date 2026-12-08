@@ -13,9 +13,10 @@ from hardware.exceptions import MotorError as HardwareMotorError
 from openshelf_os.common import AxisCoordinate
 from openshelf_os.exceptions import MovementError
 from openshelf_os.iobox import IOBox
-from openshelf_os.robot.commands import RetrieveItemCommand
+from openshelf_os.robot.commands import InitializeCommand, RetrieveItemCommand
+from openshelf_os.robot.core import Robot
 from openshelf_os.robot.status import RobotCommandSuccessful
-from openshelf_os.robot.worker import RESET_REQUIRED_CODE, RobotWorker, axis_named_in
+from openshelf_os.robot.worker import RESET_REQUIRED_CODE, TRAY_ON_TOOL_CODE, RobotWorker, axis_named_in
 from openshelf_os.tool import TOOL_AXES, Tool
 
 LOCATION = {"side": "front_module", "shelf_idx": 0, "cell_idx": 0}
@@ -127,3 +128,51 @@ def test_a_tool_only_home_outside_the_queue_keeps_the_door_needs_home() -> None:
         assert worker.needs_home() is False
     finally:
         RobotWorker._instance = None
+
+
+@pytest.mark.parametrize("homed", [True, False])
+async def test_initialize_clears_only_what_it_homed(homed: bool) -> None:
+    # Initialize homes the tool axes, and skips even that with a tray on the tool; it used to
+    # clear the crash and every needs-home (doors included) either way.
+    motor = lambda motor_id: SimpleNamespace(_motor_id=motor_id, _is_homed=True)  # noqa: E731
+    tool = SimpleNamespace(
+        _mx=motor(1), _my=motor(2), _mg=motor(3), _ms=motor(4), _mr=motor(5),
+        configure=AsyncMock(return_value=homed),
+    )
+    robot = Robot.__new__(Robot)
+    robot._logger = logging.getLogger("test_crash_containment")
+    robot._operation_context = {}
+    robot._tool = tool
+    robot._io = SimpleNamespace(_md=motor(7))
+    robot.block_motion_for_safety = lambda: None
+    robot.release_motion_safety = lambda: None
+    robot.get_status = AsyncMock(return_value=None)
+    robot.read_tray_held = AsyncMock(return_value=False)
+    RobotWorker._instance = None
+    worker = RobotWorker(robot)
+    events = await worker.subscribe_events()
+    worker.set_needs_home("Failed to open door (motor 7): stalled", axes=["door", "z_axis"])
+    worker.set_crash_state("Failed to open door (motor 7): stalled")
+    await worker.enqueue_command(InitializeCommand())
+    worker._running = True
+    task = asyncio.create_task(worker.process_commands())
+    try:
+        while True:
+            event = json.loads(await asyncio.wait_for(events.get(), timeout=3))
+            if event.get("command") == "initialize":
+                break
+    finally:
+        worker._running = False
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        RobotWorker._instance = None
+
+    if homed:
+        assert event["message"] == "success"
+        assert worker._is_crashed is False
+        assert worker.needs_home_axes() == ["door"]
+    else:
+        assert event["code"] == TRAY_ON_TOOL_CODE
+        assert worker._is_crashed is True
+        assert worker.needs_home_axes() == ["door", "z_axis"]

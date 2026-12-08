@@ -2078,7 +2078,9 @@ class Robot:
                 await self.stop_motion()
                 result: RobotResponse = RobotCommandSuccessful(command=command_name)
             elif isinstance(command, InitializeCommand):
-                await self._tool.configure()
+                if await self._tool.configure() is False:
+                    # A tray on the tool kept the home from running; nothing was reset.
+                    raise TrayOnToolError("Initialize skipped the home: the tool may hold a tray")
                 result = RobotCommandSuccessful(command=command_name)
             elif isinstance(command, IdleCommand):
                 await self.idle()

@@ -607,7 +607,8 @@ class Tool:
                 raise
             self._logger.warning("init laser failed", exc_info=e)
 
-    async def configure(self, isolate: bool = False, home_on_init: bool = True):
+    async def configure(self, isolate: bool = False, home_on_init: bool = True) -> bool:
+        """Configure the tool drives and gripper; True when it also homed the tool axes."""
         try:
             configure_gripper = False
             if self._params.gripper.enabled is True:
@@ -642,8 +643,9 @@ class Tool:
                     failed_config_motors=failed_config_motors,
                     y_pre_home_clearance_mm=Y_STARTUP_HOME_CLEARANCE_MM,
                 )
-            else:
-                self._mark_configured_motors_ready(failed_config_motors)
+                return True
+            self._mark_configured_motors_ready(failed_config_motors)
+            return False
         except Exception as e:
             await self._handle_fault(e)
 
