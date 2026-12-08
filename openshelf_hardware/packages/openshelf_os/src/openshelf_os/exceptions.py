@@ -55,6 +55,12 @@ class MovementError(ToolError):
 
 class RotationClearanceError(MovementError):
     """The rotation guard refused to rotate; it raises before any axis moves."""
+
+
+class YAxisClearanceError(MovementError):
+    """The y-axis guard refused to move or home Y with the stage or Z extended, unhomed or unread;
+    it raises before Y moves (or, on a safety resume, with Y stopped and its position kept)."""
+
 class IOBoxError(OpenshelfError):
     """Exception raised for IO box-related errors."""
     pass

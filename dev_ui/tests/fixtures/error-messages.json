@@ -192,6 +192,7 @@
 	"io_box_occupied": "The IO box is not empty. Take the item off the scale and wait for it to read empty.",
 	"io_door_positions_invalid": "The IO door close position must be less than the open position.",
 	"iobox_axis_jog_failed": "The IO box axis could not jog.",
+	"iobox_jog_session_required": "The tool is extended outside the IO box. Move to an IO box position first, or retract the tool.",
 	"iobox_measure_failed": "The IO box measurement failed. Try again.",
 	"iobox_multi_item_test_failed": "The IO box multi-item test failed.",
 	"iobox_sizer_unavailable": "The IO box measure tool is not available. Try again.",
@@ -366,6 +367,9 @@
 	"wifi_unavailable": "Network settings are not available on this machine.",
 	"worker_error": "The robot stopped the command after an internal error. Check the robot before continuing.",
 	"x_stage_home_required": "The x axis and stage have to home first.",
+	"y_axis_tool_not_retracted": "The stage or z axis is not retracted and homed, so the y axis did not move. Retract or home them first.",
+	"y_jog_requires_retract": "The tool is extended, so the y axis jogs at most {max_mm} mm at a time. Use a smaller step or retract the tool first.",
 	"z_offset_deviation": "These Z offsets are more than {limit} mm from the cell's {reference} mm: {offsets}.",
-	"z_place_extension_missing": "The Z place extension is not set in the robot settings."
+	"z_place_extension_missing": "The Z place extension is not set in the robot settings.",
+	"z_stage_home_required": "The z axis and stage have to home before the y axis."
 }

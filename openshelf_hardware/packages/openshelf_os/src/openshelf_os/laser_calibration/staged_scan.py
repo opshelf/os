@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import contextlib
+
 from openshelf_os.laser_calibration.defaults import (
 	EXPECTED_HOLE_HEIGHT_MM,
 	EXPECTED_HOLE_WIDTH_MM,
@@ -91,6 +93,7 @@ async def run_staged_scan(
 			shelf_edges=shelf_edges,
 		)
 
+	scan_mode = contextlib.ExitStack()
 	try:
 		raise_if_cancelled(should_abort)
 		if scan_started_at is None:
@@ -101,6 +104,8 @@ async def run_staged_scan(
 			)
 
 		await enter_scan_mode(tool, side, scan_config)
+		# Only scan mode runs Y with the tool out at the validated scan pose.
+		scan_mode.enter_context(allow_scan_y_motion(tool))
 		raise_if_cancelled(should_abort)
 		if len(candidates) == 0:
 			if seeded_candidates is not None and len(seeded_candidates) > 0:
@@ -173,6 +178,7 @@ async def run_staged_scan(
 			should_abort=should_abort,
 		)
 	finally:
+		scan_mode.close()
 		core_module.CURRENT_SCAN_LOG_PATH = previous_scan_log_path
 
 		if should_skip_motion_cleanup_on_cancel() is False:

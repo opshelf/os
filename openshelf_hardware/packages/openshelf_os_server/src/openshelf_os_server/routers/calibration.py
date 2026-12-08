@@ -3,6 +3,7 @@ from openshelf_os_server.documentation import BooleanSuccess, response_docs, str
 from fastapi.responses import Response
 
 import asyncio
+import contextlib
 import functools
 import logging
 import re
@@ -40,6 +41,7 @@ from openshelf_os.exceptions import (
 	MovementError,
 	RotationClearanceError,
 	ToolError,
+	YAxisClearanceError,
 )
 from hardware.exceptions import MotorError as HardwareMotorError
 
@@ -339,6 +341,12 @@ class LaserReadingResponse(BaseModel):
 
 
 _current_position: Optional[PositionResponse] = None
+# Largest single y-axis jog while the stage or Z is extended: the 2 cm jog step. The 5 and 10 cm
+# steps, or a target far from where Y actually stands, have to retract first. The tolerance covers
+# the encoder settling a few hundredths off the last target.
+MAX_EXTENDED_CALIBRATION_Y_JOG_MM = 20.0
+Y_JOG_POSITION_TOLERANCE_MM = 0.5
+IOBOX_SESSION_X_TOLERANCE_MM = 1.0
 
 
 def _build_error_detail(
@@ -442,7 +450,8 @@ def _clear_matching_tool_motor_crash_state(worker, axes: list[str]) -> None:
 
 	for axis in axes:
 		if _reason_matches_axis_or_motor(reason, axis, axis_to_motors.get(axis)) is True:
-			worker.clear_crash_state()
+			# Only these axes were homed; an unrelated unhomed axis keeps its needs-home.
+			worker.clear_crash_state(homed_axes=axes)
 			return
 
 
@@ -540,6 +549,7 @@ async def _raise_motor_error(
 		if is_rotation_clearance_refusal(exc):
 			# Nothing moved; only a sibling motor the run cancelled has to home.
 			refusal_axes = fault_needs_home_axes(worker._robot, exc)
+			refusal = classify_hardware_error(exc)
 			if refusal_axes:
 				# Recovery parses the reason for motor names, so it stays exception text, not operator copy.
 				worker.set_needs_home(f"Calibration motion failed: {exc}", axes=refusal_axes)
@@ -547,7 +557,7 @@ async def _raise_motor_error(
 			raise HTTPException(
 				status_code=status.HTTP_409_CONFLICT,
 				detail=_build_error_detail(
-					"rotation_blocked",
+					"rotation_blocked" if refusal is None else refusal[1],
 					params=composed,
 					needs_home=bool(refusal_axes),
 					needs_home_axes=worker.needs_home_axes() if refusal_axes else None,
@@ -571,6 +581,39 @@ async def _raise_motor_error(
 			needs_home_axes=worker.needs_home_axes(),
 		),
 	) from exc
+
+
+async def _calibration_y_jog_scope(tool, target_mm: float, *, iobox_context_ok: bool | None = None):
+	"""The y-axis clearance scope for a calibration jog to `target_mm`.
+
+	Retracted: no scope, the guard passes. Extended (Z in a cell, the stage in the IO box): a
+	bounded step from where Y actually stands, in the context it was calibrated for. Anything
+	else returns `409`; an unhomed stage or Z always does.
+	"""
+	unhomed, extended = await tool.tool_clearance_problems()
+	if unhomed:
+		logger.warning("Calibration y jog refused: %s not homed", ", ".join(unhomed))
+		raise HTTPException(
+			status_code=status.HTTP_409_CONFLICT,
+			detail=_build_error_detail("y_axis_tool_not_retracted"),
+		)
+	if not extended:
+		return contextlib.nullcontext()
+	if iobox_context_ok is False:
+		raise HTTPException(
+			status_code=status.HTTP_409_CONFLICT,
+			detail=_build_error_detail("iobox_jog_session_required"),
+		)
+	current_y_mm = float(await tool._my.get_position(strict=True))
+	if abs(target_mm - current_y_mm) > MAX_EXTENDED_CALIBRATION_Y_JOG_MM + Y_JOG_POSITION_TOLERANCE_MM:
+		raise HTTPException(
+			status_code=status.HTTP_409_CONFLICT,
+			detail=_build_error_detail(
+				"y_jog_requires_retract",
+				params={"max_mm": f"{MAX_EXTENDED_CALIBRATION_Y_JOG_MM:.0f}"},
+			),
+		)
+	return tool.allow_extended_y_motion("calibration y jog")
 
 
 def _side_to_s(side: StorageModuleSide) -> int:
@@ -711,6 +754,8 @@ async def _move_tool_to_coordinate(
 	global _current_position
 
 	tool = worker._robot._tool
+	global _iobox_session_position
+	_iobox_session_position = None
 
 	try:
 		async with manual_motion_guard("calibration_move", worker=worker):
@@ -1080,6 +1125,8 @@ async def move_to_cell(request: MoveRequest) -> PositionResponse:
 
 	worker = await get_robot_worker_or_503()
 
+	_ensure_ready(worker)
+
 	grid = worker._robot._grid
 
 	side_enum = request.side
@@ -1179,7 +1226,8 @@ async def jog_axis(request: JogRequest) -> PositionResponse:
 					raise api_error(status.HTTP_503_SERVICE_UNAVAILABLE, "motor_not_configured", "")
 				await _clear_motors_for_move(tool, gantry=True)
 				new_y = _clamp_value(new_y + request.delta, y_limit, "Y axis", warnings)
-				await tool._my.move_to_position(new_y)
+				with await _calibration_y_jog_scope(tool, new_y):
+					await tool._my.move_to_position(new_y)
 			elif request.axis == "z":
 				if tool._mg is None:
 					raise api_error(status.HTTP_503_SERVICE_UNAVAILABLE, "motor_not_configured", "")
@@ -1200,10 +1248,13 @@ async def jog_axis(request: JogRequest) -> PositionResponse:
 				await _clear_motors_for_move(tool, stage=True)
 				new_slide = _clamp_value(new_slide + request.delta, stage_limit, "stage", warnings)
 				await tool._ms.move_to_position(new_slide)
-	except (MotorError, HardwareMotorError, RotationClearanceError) as e:
+	except (MotorError, HardwareMotorError, RotationClearanceError, YAxisClearanceError) as e:
 		if isinstance(e, RotationClearanceError):
 			logger.warning("Calibration jog refused", exc_info=e)
 			await _raise_motor_error(worker, "rotation_tool_not_clear", e)
+		if isinstance(e, YAxisClearanceError):
+			logger.warning("Calibration jog refused", exc_info=e)
+			await _raise_motor_error(worker, "axis_jog_failed", e)
 		axes: Optional[list[str]] = None
 		if request.axis == "z":
 			axes = ["z_axis"]
@@ -1939,6 +1990,16 @@ class IOBoxDoorMoveRequest(IOBoxDoorPositionRequest):
 
 
 _iobox_current: Optional[IOBoxPositionResponse] = None
+# The IO box position the tool last moved to through /iobox/move; any other calibration move ends it.
+_iobox_session_position: Optional[IOBoxPositionName] = None
+
+
+async def _is_at_iobox_session_position(tool, iobox_current: IOBoxPositionResponse, position: IOBoxPositionName) -> bool:
+	if _iobox_session_position != position or tool._mx is None:
+		return False
+	x_field = IOBOX_POSITION_FIELDS[position]["x"]
+	x_mm = float(await tool._mx.get_position(strict=True))
+	return abs(x_mm - float(getattr(iobox_current, x_field))) <= IOBOX_SESSION_X_TOLERANCE_MM
 
 
 def _get_iobox_door_config(config):
@@ -2151,6 +2212,8 @@ async def move_to_iobox_position(position: IOBoxPositionName) -> IOBoxPositionRe
 	x = getattr(iobox_current, fields["x"])
 	y = getattr(iobox_current, fields["y"])
 
+	global _iobox_session_position
+	_iobox_session_position = None
 	async with manual_motion_guard("calibration_iobox_move", worker=worker):
 		try:
 			await _clear_motors_for_move(tool, gantry=True, gripper=True, stage=True, rotation=True)
@@ -2166,8 +2229,9 @@ async def move_to_iobox_position(position: IOBoxPositionName) -> IOBoxPositionRe
 
 		try:
 			await tool.move(AxisCoordinate(x, y))
-		except (MotorError, HardwareMotorError) as e:
+		except (MotorError, HardwareMotorError, ToolError) as e:
 			await _raise_motor_error(worker, "robot_move_to_iobox_failed", e)
+	_iobox_session_position = position
 	iobox_current.warnings = None
 
 	return iobox_current
@@ -2218,7 +2282,14 @@ async def jog_iobox_axis(request: IOBoxJogRequest) -> IOBoxPositionResponse:
 				await _clear_motors_for_move(tool, gantry=True)
 				new_value = _clamp_value(current_value + request.delta, tool._my._params.lim, "Y axis", warnings)
 				new_value = _round_iobox_calibration_value(new_value)
-				await tool._my.move_to_position(new_value)
+				# Without a move to this IO box position, current_value is a config default and the
+				# tool may be extended into a shelf cell instead.
+				with await _calibration_y_jog_scope(
+					tool,
+					new_value,
+					iobox_context_ok=await _is_at_iobox_session_position(tool, iobox_current, request.position),
+				):
+					await tool._my.move_to_position(new_value)
 			elif request.axis == "z":
 				if tool._mg is None:
 					raise api_error(status.HTTP_503_SERVICE_UNAVAILABLE, "motor_not_configured", "")
@@ -2236,10 +2307,13 @@ async def jog_iobox_axis(request: IOBoxJogRequest) -> IOBoxPositionResponse:
 				new_value = _round_iobox_calibration_value(new_value)
 				await tool._ms.move_to_position(new_value)
 			setattr(iobox_current, field, new_value)
-	except (MotorError, HardwareMotorError, RotationClearanceError) as e:
+	except (MotorError, HardwareMotorError, RotationClearanceError, YAxisClearanceError) as e:
 		if isinstance(e, RotationClearanceError):
 			logger.warning("Calibration IO box jog refused", exc_info=e)
 			await _raise_motor_error(worker, "rotation_tool_not_clear", e)
+		if isinstance(e, YAxisClearanceError):
+			logger.warning("Calibration IO box jog refused", exc_info=e)
+			await _raise_motor_error(worker, "iobox_axis_jog_failed", e)
 		axes: Optional[list[str]] = None
 		if request.axis == "z":
 			axes = ["z_axis"]

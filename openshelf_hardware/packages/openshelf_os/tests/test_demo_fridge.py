@@ -1,3 +1,4 @@
+import contextlib
 import asyncio
 import copy
 import logging
@@ -822,6 +823,7 @@ async def test_io_transfer_accesses_fridge_for_pick_and_carrier_return() -> None
     coord = AxisCoordinate(10, 20, 1)
     tool = SimpleNamespace(
         _my=SimpleNamespace(move_to_position=AsyncMock()),
+        allow_extended_y_motion=lambda _reason: contextlib.nullcontext(),
         get_param=AsyncMock(
             side_effect=lambda name: {
                 "PICKUP_POSITION_L": (40, 50),

@@ -67,6 +67,8 @@ def _mock_worker_for_move(stage_position: float = 0.0):
 	worker = AsyncMock()
 	worker._robot = robot
 	worker.set_needs_home = MagicMock()
+	worker.needs_home = MagicMock(return_value=False)
+	worker.needs_reset = MagicMock(return_value=False)
 	worker.needs_home_axes = MagicMock(return_value=[])
 	worker.get_status_snapshot = AsyncMock(return_value={})
 	worker.refresh_tray_on_tool = AsyncMock(return_value=False)

@@ -31,6 +31,7 @@ def _mock_stage_motor(
     )
     motor.get_position = AsyncMock(return_value=position)
     motor.move_to_position = AsyncMock()
+    motor._is_homed = True
     return motor
 
 
@@ -341,6 +342,7 @@ async def test_retract_homes_stage_when_zero_move_stops_outside_clearance() -> N
     stage_motor.home = AsyncMock()
     stage_motor.idle = AsyncMock()
     z_motor = AsyncMock()
+    z_motor._is_homed = True
     z_motor.move_to_position = AsyncMock()
     z_motor.get_position = AsyncMock(return_value=0.0)
 
@@ -397,7 +399,7 @@ def _tool_for_place(
     def motor(axis: str, *, log_moves: bool = True) -> AsyncMock:
         m = AsyncMock()
         m._is_homed = True
-        m.get_position = AsyncMock(side_effect=lambda: axes[axis])
+        m.get_position = AsyncMock(side_effect=lambda **_: axes[axis])
 
         async def move_to_position(mm: float, **_: object) -> None:
             if log_moves:

@@ -15,12 +15,16 @@ it (lb4a-3, 2026-10-19: a hand-placed tray failed its first pick 1.25mm past the
 
 from __future__ import annotations
 
+import asyncio
+import logging
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
 from openshelf_os.storage import StorageModuleSide
 
 from .core import print_status, raise_if_cancelled
+
+logger = logging.getLogger(__name__)
 
 # The search starts this far shallower than the laser's prediction, where the fingers cannot reach
 # the hole (lb4a-3's edges sat 1.2-3.9mm shallower than predicted), and stops just past it: the hook
@@ -77,20 +81,38 @@ class GripEdgeResult:
 async def probe_grip_at(tool: Any, coordinate: Any, z_offset_mm: float) -> Any:
 	"""The gripper's state with the fingers splayed at z_offset_mm, the tool retracted again after."""
 	probe = type(coordinate)(x=coordinate.x, y=coordinate.y, s=coordinate.s, z_offset=float(z_offset_mm))
-	await tool.extend_empty(probe)
+	try:
+		await tool.extend_empty(probe)
+	except Exception:
+		# The fingers are still in, so the tool may withdraw from wherever the extend stopped.
+		await _retract_after_failed_probe(tool)
+		raise
 
 	try:
 		state = await tool._gs.open()
-	except BaseException:
+	except asyncio.CancelledError:
 		# An abort lands here: keep it propagating, its home re-checks the release.
 		await tool._gs.close()
 		raise
-	# Release before the retract: splayed fingers would drag the tray out with the tool.
+	except Exception:
+		await tool._gs.close()
+		await _retract_after_failed_probe(tool)
+		raise
+	# Release before the retract: splayed fingers would drag the tray out with the tool. A failed
+	# release leaves the tool where it is for the same reason.
 	await tool.release("grip edge probe release")
 
 	await tool.retract_empty()
 
 	return state
+
+
+async def _retract_after_failed_probe(tool: Any) -> None:
+	"""Best effort; a failure is logged and the probe's own error propagates."""
+	try:
+		await tool.retract_empty()
+	except Exception as retract_error:
+		logger.warning("Retract after a failed grip probe failed", exc_info=retract_error)
 
 
 @dataclass

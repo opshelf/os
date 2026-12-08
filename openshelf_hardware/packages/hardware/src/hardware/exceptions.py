@@ -95,3 +95,8 @@ class MotorLimitError(MotorError):
 class MotorConfigError(MotorError):
     """Error in motor configuration."""
     pass
+
+class MotionGuardRefusedResume(MotorError):
+    """The motion guard refused to resume a move after a safety pause; the drive is stopped
+    with its position still trusted. The refusal is the cause."""
+    pass

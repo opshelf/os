@@ -15,7 +15,7 @@ from openshelf_os_server.core.logging_config import get_correlation_id
 from openshelf_os_server.core.manual_motion import manual_motion_guard
 from openshelf_os_server.errors import failure_detail
 from .snapshot_runner import SnapshotRunnerMixin
-from openshelf_os.robot.worker import fault_needs_home_axes
+from openshelf_os.robot.worker import fault_needs_home_axes, unhomed_axes
 
 
 class LaserAutoCalibrationManager(
@@ -223,6 +223,7 @@ class LaserAutoCalibrationManager(
             exc_info=True,
         )
         await self._persist_failure_metadata(error_detail)
+        await self._require_home_unless_retracted(worker)
         # error is operator copy; the exception stays in the log line and run metadata.
         await self._set_terminal_state(
             "failed",
@@ -231,6 +232,32 @@ class LaserAutoCalibrationManager(
                 phase=error_detail.phase, correlation_id=error_detail.correlation_id
             ),
         )
+
+    async def _require_home_unless_retracted(self, worker: RobotWorker) -> None:
+        """A failed run must not leave the stage or Z out with nothing owed: the next gantry move
+        refuses an unhomed axis, and a home is what retracts one whose position is in doubt."""
+        robot = worker._robot
+        axes = unhomed_axes(robot)
+        try:
+            is_retracted = await robot._tool.is_fully_retracted()
+        except Exception as check_error:
+            logger.warning("laser_auto_calibration_retract_check_failed", exc_info=check_error)
+            is_retracted = False
+        if is_retracted is False:
+            axes = sorted(set(axes) | {"z_axis", "stage"})
+        if not axes:
+            return
+        reason = (
+            "Laser auto calibration failed with the tool not retracted"
+            if is_retracted is False
+            else "Laser auto calibration failed with unhomed axes"
+        )
+        # Recovery parses motor names out of the reason, so it stays plain text.
+        worker.set_needs_home(reason, axes=axes)
+        try:
+            await worker.get_status_snapshot(force_refresh=True)
+        except Exception as snapshot_error:
+            logger.warning("laser_auto_calibration_status_refresh_failed", exc_info=snapshot_error)
 
     async def _finish_abort(self, worker: RobotWorker) -> None:
         await _absorb_cancellation()

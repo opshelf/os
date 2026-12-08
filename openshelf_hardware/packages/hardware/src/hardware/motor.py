@@ -22,7 +22,7 @@ if TYPE_CHECKING:
 
 from hardware.exceptions import (
     MotorError, MotorTimeoutError, MotorLimitError,
-    MotorConfigError, MotorSafetyStopError
+    MotorConfigError, MotorSafetyStopError, MotionGuardRefusedResume
 )
 
 MOTOR_MOVE_TIMEOUT = 180.0
@@ -703,12 +703,13 @@ class Motor():
 
         return pos
 
-    async def get_position(self, *, timeout_s: Optional[float] = None) -> float:
+    async def get_position(self, *, timeout_s: Optional[float] = None, strict: bool = False) -> float:
         """Read the encoder position in logical mm.
 
         `timeout_s` bounds the read for latency-critical callers: each transaction gets that
         Modbus timeout with no retries, and a garbage value raises rather than sleeping for a
-        re-read or falling back to the cached position.
+        re-read or falling back to the cached position. `strict` raises instead of falling back
+        when the re-read is still garbage, for safety checks that must not trust a stale value.
         """
         try:
             read_started_at = time.monotonic()
@@ -790,6 +791,11 @@ class Motor():
 
                 if abs(logical_pos) > max_valid:
                     self._last_seen_raw_position = pos
+                    if strict is True:
+                        self._last_raw_position = None
+                        raise MotorError(
+                            f"Garbage position {logical_pos:.2f} from motor {self._motor_id} persists after retry"
+                        )
                     fallback_pos = self._cur_pos if self._cur_pos is not None else 0.0
 
                     now = time.monotonic()
@@ -1557,6 +1563,14 @@ class Motor():
             raise
 
     async def jog(self, dist: float, rpm: Optional[int] = None, homing: bool = False) -> MotorStatus:
+        self.ensure_not_faulted()
+
+        if self._motion_guard is not None:
+            await self._motion_guard(None)
+
+        return await self._jog(dist, rpm=rpm, homing=homing)
+
+    async def _jog(self, dist: float, rpm: Optional[int] = None, homing: bool = False) -> MotorStatus:
         try:
             self.ensure_not_faulted()
 
@@ -1706,6 +1720,9 @@ class Motor():
         except asyncio.CancelledError:
             if did_cancel_motion is False:
                 await asyncio.shield(self._cancel_motion(homing=homing))
+            raise
+        except MotionGuardRefusedResume:
+            # The drive is stopped where the pause left it and its encoder is still trusted.
             raise
         except Exception as exc:
             await self._fail_motion_monitoring(exc, homing, state, snapshot)
@@ -2033,6 +2050,17 @@ class Motor():
                     "paused_s": time.monotonic() - pause_started,
                 },
             )
+
+            if self._motion_guard is not None:
+                # The pause may have outlasted the clearance the move started with.
+                try:
+                    await self._motion_guard(self._target_pos)
+                except Exception as refusal:
+                    self._clear_pending_motion()
+                    self._status = MotorStatus.STOPPED
+                    raise MotionGuardRefusedResume(
+                        f"Motor {self._motor_id} did not resume after the safety pause: {refusal}"
+                    ) from refusal
 
             await self._pending_motion()
 
@@ -2755,7 +2783,8 @@ class Motor():
                 "rpm": rpm,
             },
         )
-        await self.jog(logical_distance_mm, rpm=rpm, homing=False)
+        # home() already ran the motion guard (or skipped it for a provisional unhomed seek).
+        await self._jog(logical_distance_mm, rpm=rpm, homing=False)
 
     async def _restore_homing_overrides(
         self, restore_following_error: bool, restore_peak_current: int | None

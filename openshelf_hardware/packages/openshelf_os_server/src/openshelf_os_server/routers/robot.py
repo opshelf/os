@@ -18,7 +18,8 @@ from pydantic import BaseModel, Field, FiniteFloat, TypeAdapter
 from pydantic import ValidationError as PydanticValidationError
 from openshelf_os.common import ConfigError
 from openshelf_os.config.settings import BARCODE_MAX_LENGTH
-from openshelf_os.exceptions import FridgeSafetyError, RotationClearanceError
+import contextlib
+from openshelf_os.exceptions import FridgeSafetyError, RotationClearanceError, YAxisClearanceError
 from openshelf_os.operating_mode import OperatingMode
 from openshelf_os.storage import CellItem, CellStatus, Dimensions, StorageModuleCellLocation
 from openshelf_os.robot.commands import (
@@ -254,7 +255,18 @@ def _clear_matching_motor_crash_state(worker: RobotWorker, motor_name: str, moto
     if _reason_matches_motor(getattr(worker, "_crash_reason", None), motor_name, motor) is False:
         return
 
-    worker.clear_crash_state()
+    # Only this motor was homed or cleared: another axis's needs-home (an unhomed stage or Z) stays.
+    worker.clear_crash_state(homed_axes=[motor_name])
+
+
+def _extended_y_motion_scope(worker: RobotWorker, motor_name: str, allow_extended_tool: bool, action: str):
+    """The developer-confirmed y-axis clearance override, or no scope at all."""
+    if allow_extended_tool is False or motor_name != "y_axis":
+        return contextlib.nullcontext()
+    logger.warning(
+        "Developer override: y_axis %s with the stage or z axis possibly extended or unhomed", action
+    )
+    return worker._robot._tool.allow_extended_y_motion(f"developer-confirmed y_axis {action}")
 
 
 def _probe_busy_reason(worker: RobotWorker) -> Optional[str]:
@@ -352,6 +364,13 @@ class MotorLimitSwitchesResponse(BaseModel):
 
 class MotorMoveRequest(BaseModel):
     position_mm: FiniteFloat = Field(..., description="Target position in millimeters")
+    allow_extended_tool: bool = Field(
+        default=False,
+        description=(
+            "y_axis only: move even though the stage or Z is extended or unhomed. The developer has "
+            "confirmed the collision risk; otherwise such a move returns `409`."
+        ),
+    )
 
 
 class YDescentTrialRequest(BaseModel):
@@ -1864,19 +1883,22 @@ async def clear_motor_alarm(
     "/debug/motors/{motor_name}/home",
     dependencies=[Depends(require_permissions("robot:control")), Depends(check_robot_enabled)],
     summary="Home one motor",
-    responses=response_docs(model=MotorOperationResponse, errors=(400, 401, 403, 404, 503)),
+    responses=response_docs(model=MotorOperationResponse, errors=(400, 401, 403, 404, 409, 503)),
 )
 async def home_motor(
     motor_name: str,
     skip_pre_home_approach: bool = False,
+    allow_extended_tool: bool = False,
     worker: RobotWorker = Depends(get_robot_worker_or_error),
 ) -> dict:
     """Home one motor.
 
     Runs the selected motor's homing operation with manual-motion guards. This moves
     hardware and may also position the tool for safe rotation. `skip_pre_home_approach=true`
-    is restricted to the Y axis in development mode. Unknown names return `404`; motion that
-    another operation already holds returns `409`.
+    is restricted to the Y axis in development mode. Homing `y_axis` while the stage or Z is
+    extended or unhomed returns `409` (`y_axis_tool_not_retracted`) unless
+    `allow_extended_tool=true` records the developer's confirmation. Unknown names return `404`;
+    motion that another operation already holds returns `409`.
     """
     if skip_pre_home_approach is True:
         if get_operating_mode() != OperatingMode.development:
@@ -1902,6 +1924,7 @@ async def home_motor(
             allow_stopped_recovery=True,
         ):
             await motor.clear_alarm()
+            extended_y_scope = _extended_y_motion_scope(worker, motor_name, allow_extended_tool, "home")
             if motor_name == "rotate":
                 # The full sequence also recovers an unhomed X: a provisional X home gives the
                 # clearance move coordinates, and X re-homes verified once the tool is straight.
@@ -1910,9 +1933,11 @@ async def home_motor(
                 # Homes against the end stop, then parks the door at its closed center.
                 await worker._robot._fridge.home_door()
             elif skip_pre_home_approach is True:
-                await motor.home(skip_pre_home_approach=True)
+                with extended_y_scope:
+                    await motor.home(skip_pre_home_approach=True)
             else:
-                await motor.home()
+                with extended_y_scope:
+                    await motor.home()
             worker.clear_needs_home_axes([motor_name])
             if worker.needs_home() and worker.needs_home_axes() == []:
                 if _reason_matches_motor(worker.needs_home_reason(), motor_name, motor):
@@ -1928,6 +1953,9 @@ async def home_motor(
     except RotationClearanceError as exc:
         logger.warning("Motor home refused", exc_info=exc)
         raise api_error(status.HTTP_409_CONFLICT, "rotation_tool_not_clear") from exc
+    except YAxisClearanceError as exc:
+        logger.warning("Motor home refused", exc_info=exc)
+        raise api_error(status.HTTP_409_CONFLICT, "y_axis_tool_not_retracted", "") from exc
     except Exception as exc:
         logger.error("Motor home failed: %s", exc, exc_info=exc)
         if motor_name == "fridge_door":
@@ -2175,7 +2203,7 @@ async def get_motor_limit_switch(
     "/debug/motors/{motor_name}/move",
     dependencies=[Depends(require_permissions("robot:control")), Depends(check_robot_enabled)],
     summary="Move one motor to a position",
-    responses=response_docs(model=MotorOperationResponse, errors=(401, 403, 404, 503)),
+    responses=response_docs(model=MotorOperationResponse, errors=(401, 403, 404, 409, 503)),
 )
 async def move_motor(
     motor_name: str,
@@ -2185,8 +2213,10 @@ async def move_motor(
     """Move one motor to a position.
 
     Moves the selected motor to `position_mm` using the manual-motion guard. Rotation may
-    require associated stage positioning. Unknown names return `404`; motion that another
-    operation already holds returns `409`; hardware failures return `503`.
+    require associated stage positioning. Moving `y_axis` while the stage or Z is extended or
+    unhomed returns `409` (`y_axis_tool_not_retracted`) unless `allow_extended_tool` records the
+    developer's confirmation. Unknown names return `404`; motion that another operation already
+    holds returns `409`; hardware failures return `503`.
     """
     motor = worker._robot._get_motor_by_name(motor_name)
 
@@ -2218,13 +2248,17 @@ async def move_motor(
                     await worker._robot._tool.restore_safe_rotation_x_position(original_x)
             else:
                 assert motor is not None
-                await motor.move_to_position(request.position_mm)
+                with _extended_y_motion_scope(worker, motor_name, request.allow_extended_tool, "move"):
+                    await motor.move_to_position(request.position_mm)
             return {"success": True, "motor": motor_name, "position_mm": request.position_mm}
     except HTTPException:
         raise
     except FridgeSafetyError as exc:
         logger.warning("Fridge door move refused", exc_info=exc)
         raise api_error(status.HTTP_409_CONFLICT, "tool_not_retracted", "") from exc
+    except YAxisClearanceError as exc:
+        logger.warning("Motor move refused", exc_info=exc)
+        raise api_error(status.HTTP_409_CONFLICT, "y_axis_tool_not_retracted", "") from exc
     except RotationClearanceError as exc:
         logger.warning("Motor move refused", exc_info=exc)
         code = "rotation_tool_not_clear"
@@ -2265,7 +2299,8 @@ async def run_y_descent_trial(
     legs. The axis parks and its configured current and trip return after every leg, whatever
     happened; nothing is saved to the drive. A failed leg is a result, not an error: it comes
     back with its outcome and alarm code, and Y then needs homing. Closing the request does
-    not stop the motion; the emergency stop does. Returns `409` when Y is not homed and `503`
+    not stop the motion; the emergency stop does. Returns `409` when Y is not homed or the stage
+    or Z is not retracted and homed (`y_axis_tool_not_retracted`), and `503`
     when the test settings cannot be applied or restored.
     """
     if get_operating_mode() != OperatingMode.development:
@@ -2294,6 +2329,8 @@ async def run_y_descent_trial(
 
     try:
         async with manual_motion_guard("y_descent_trial", worker=worker, allow_tray_on_tool=True):
+            # Never overridden: the trial climbs and descends Y over its full range.
+            await worker._robot._tool.assert_y_axis_clearance()
             try:
                 result = await run_descent_trial(
                     motor,
@@ -2311,6 +2348,8 @@ async def run_y_descent_trial(
                 if getattr(motor, "_trial_restore_failed", False) is True:
                     worker.set_needs_home("Y descent trial settings not restored on y_axis", axes=["y_axis"])
                 raise
+            except YAxisClearanceError:
+                raise
             except Exception:
                 worker.set_needs_home("Y descent trial failed on y_axis", axes=["y_axis"])
                 raise
@@ -2319,6 +2358,9 @@ async def run_y_descent_trial(
             await worker.get_status_snapshot(force_refresh=True)
     except HTTPException:
         raise
+    except YAxisClearanceError as exc:
+        logger.warning("Y descent trial refused", exc_info=exc)
+        raise api_error(status.HTTP_409_CONFLICT, "y_axis_tool_not_retracted", "") from exc
     except MotorConfigError as exc:
         logger.error("Y descent trial settings failed", exc_info=exc)
         raise api_error(status.HTTP_503_SERVICE_UNAVAILABLE, "motor_trial_settings_failed", "") from exc

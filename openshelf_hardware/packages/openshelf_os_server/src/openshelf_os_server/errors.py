@@ -392,6 +392,9 @@ CODE_MESSAGES: dict[str, str] = {
 	"homing_failed": "Homing failed. Check the motor before homing it again.",
 	"homing_obstructed": "Homing failed. Check for an obstruction, then home it again.",
 	"x_stage_home_required": "The x axis and stage have to home first.",
+	"z_stage_home_required": "The z axis and stage have to home before the y axis.",
+	"y_jog_requires_retract": "The tool is extended, so the y axis jogs at most {max_mm} mm at a time. Use a smaller step or retract the tool first.",
+	"iobox_jog_session_required": "The tool is extended outside the IO box. Move to an IO box position first, or retract the tool.",
 	"startup_failed": "The robot did not start. Check the robot status.",
 	"homing_safety_stopped": "Homing was stopped by a safety guard. Clear it, then home it again.",
 	"homing_stopped": "Homing was stopped before it finished. Home it again.",
@@ -631,6 +634,7 @@ def client_detail(request: Request, detail: dict[str, Any]) -> dict[str, Any]:
 _FAULT_STATUS: dict[str, int] = {
 	"motor_timeout": status.HTTP_504_GATEWAY_TIMEOUT,
 	"rotation_blocked": status.HTTP_409_CONFLICT,
+	"y_axis_tool_not_retracted": status.HTTP_409_CONFLICT,
 	"grip_dropped": status.HTTP_409_CONFLICT,
 	"grip_io_box_failed": status.HTTP_409_CONFLICT,
 	"grip_pick_failed": status.HTTP_409_CONFLICT,

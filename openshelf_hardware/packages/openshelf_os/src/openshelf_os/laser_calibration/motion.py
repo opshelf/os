@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import contextlib
+
 from .core import *
 
 async def get_scan_position(tool: Any) -> tuple[float, float]:
@@ -50,6 +52,34 @@ async def set_y_brake_for_scan_motion(
 	)
 
 
+def validate_scan_pose(tool: Any, *, stage_extension_mm: float, z_extension_mm: float) -> None:
+	"""Refuse a scan pose outside the stage or Z travel before any axis moves.
+
+	Y sweeps the whole scan with the tool held at this pose, so a mistyped pose would drag an
+	over-extended tool across the shelves instead of being clamped silently at the limit.
+	"""
+	for label, motor, value_mm in (
+		("laser_scan_pose_stage_mm", tool._ms, stage_extension_mm),
+		("laser scan z extension (Z_EXTENSION_PLACE + laser_scan_pose_z_delta_from_place_mm)", tool._mg, z_extension_mm),
+	):
+		params = getattr(motor, "_params", None)
+		limit_mm = getattr(params, "lim", None)
+		lower_mm = getattr(params, "lower_lim", 0.0)
+		if isinstance(lower_mm, (int, float)) is False:
+			lower_mm = 0.0
+		if value_mm < float(lower_mm) or (isinstance(limit_mm, (int, float)) and value_mm > float(limit_mm)):
+			raise ValueError(
+				f"{label} resolves to {value_mm:.2f} mm, outside the axis travel "
+				f"{float(lower_mm):.2f}-{limit_mm} mm"
+			)
+
+
+def allow_scan_y_motion(tool: Any) -> contextlib.AbstractContextManager[Any]:
+	"""The y-axis clearance bypass for scan mode; scan sweeps run Y with the tool at the scan pose."""
+	allow = getattr(tool, "allow_extended_y_motion", None)
+	return contextlib.nullcontext() if allow is None else allow("laser scan mode")
+
+
 async def enter_scan_mode(tool: Any, side: StorageModuleSide, scan_config: Any) -> None:
 	await ensure_scan_tool_ready(tool)
 
@@ -71,6 +101,7 @@ async def enter_scan_mode(tool: Any, side: StorageModuleSide, scan_config: Any) 
 		raise ValueError("Z_MOVE_RPM and Z_MOVE_ACCEL parameters are required for laser scan")
 
 	scan_x_mm, scan_y_mm = await get_scan_position(tool)
+	validate_scan_pose(tool, stage_extension_mm=stage_extension_mm, z_extension_mm=z_extension_mm)
 
 	print_status(
 		f"scan_setup=module:{side.value} "

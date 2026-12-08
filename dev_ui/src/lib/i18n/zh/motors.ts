@@ -88,4 +88,11 @@ export const zhMotors: Record<string, string> = {
 	'Moved {motor} to {position} {unit}.': '{motor}已移动到 {position} {unit}。',
 	'Moved the {section} motors.': '已移动{section}电机。',
 	'Moving the {section} motors failed.': '{section}电机移动失败。',
+
+	// y axis tool clearance confirmation
+	'tool not retracted': '工具未缩回',
+	'move y anyway': '仍然移动 Y 轴',
+	'home y anyway': '仍然回零 Y 轴',
+	'Cancelled. The y axis did not move.': '已取消，Y 轴未移动。',
+	'TEST ALL stopped because the {motor} test failed.': '{motor}测试失败，全部测试已停止。',
 };

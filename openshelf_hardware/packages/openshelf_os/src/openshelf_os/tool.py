@@ -1,4 +1,6 @@
 import asyncio
+import contextlib
+import contextvars
 import logging
 import time
 
@@ -15,6 +17,7 @@ from openshelf_os.common import load_config_file
 from openshelf_os.exceptions import (
     MotorError, ConfigError,
     GripperError, GripVerificationError, MovementError, MotorWaitTimeoutError, RotationClearanceError,
+    YAxisClearanceError,
     FridgeSafetyError,
     GRIP_DROPPED_CODE, GRIP_PICK_FAILED_CODE, GRIP_RELEASE_FAILED_CODE
 )
@@ -38,6 +41,13 @@ DEFAULT_ROTATION_STAGE_MAX_EXTENSION_MM = 5.0
 DEFAULT_ROTATION_Z_MAX_EXTENSION_MM = 5.0
 Y_STARTUP_HOME_CLEARANCE_MM = 10.0
 Y_STARTUP_HOME_PEAK_CURRENT = 30
+
+# Set only by the moves that run Y with the tool deliberately extended (IO box transfer, laser
+# scan mode, bounded calibration jogs, developer-confirmed overrides). Tasks created inside the
+# scope inherit it, so it must cover the whole move including its wait.
+_extended_y_motion_reason: contextvars.ContextVar[Optional[str]] = contextvars.ContextVar(
+    "extended_y_motion_reason", default=None
+)
 
 
 async def _finish_despite_cancel(work: Awaitable[Any]) -> tuple[Any, asyncio.CancelledError | None]:
@@ -377,6 +387,9 @@ class Tool:
 
         if self._mx is not None and self._mr is not None:
             self._mx.set_motion_guard(self._assert_rotation_allows_x_motion)
+
+        if self._my is not None and (self._mg is not None or self._ms is not None):
+            self._my.set_motion_guard(self.assert_y_axis_clearance)
 
         self._gpio = gpio
 
@@ -1068,21 +1081,97 @@ class Tool:
             await self._handle_fault(e, phase="gantry.wait", axis_statuses=axis_statuses)
             raise MovementError(f"Gantry wait failed: {str(e)}") from e
 
-    async def _ensure_retracted(self) -> None:
-        if self._mg is None or self._ms is None:
+    def _tool_clearance_limits(self) -> list[tuple[str, Motor, float]]:
+        """(axis, motor, maximum mm) for each enabled tool axis Y may travel past.
+
+        The maximum is the bound a retract certifies (_move_axis_to_retracted_position), floored
+        at the retract target, so every completed retract passes the Y guard.
+        """
+        limits: list[tuple[str, Motor, float]] = []
+        if self._mg is not None:
+            limits.append((
+                "z_axis",
+                self._mg,
+                max(
+                    self._get_float_param("ROTATION_Z_MAX_EXTENSION_MM", DEFAULT_ROTATION_Z_MAX_EXTENSION_MM),
+                    self._get_float_param("Z_RETRACT_POSITION_MM", DEFAULT_Z_RETRACT_TARGET_MM)
+                    + SETTLED_ON_TARGET_TOLERANCE_MM,
+                ),
+            ))
+        if self._ms is not None:
+            limits.append((
+                "stage",
+                self._ms,
+                max(
+                    self._get_float_param("ROTATION_STAGE_MAX_EXTENSION_MM", DEFAULT_ROTATION_STAGE_MAX_EXTENSION_MM),
+                    self._get_float_param("STAGE_RETRACT_POSITION_MM", DEFAULT_STAGE_RETRACT_TARGET_MM)
+                    + SETTLED_ON_TARGET_TOLERANCE_MM,
+                ),
+            ))
+        return limits
+
+    @staticmethod
+    def _is_axis_homed(motor: Motor) -> bool:
+        return getattr(motor, "_is_homed", False) is True
+
+    @staticmethod
+    async def _read_trusted_position(motor: Motor) -> float:
+        # strict: a persistent garbage read raises instead of returning the cached position.
+        return float(await motor.get_position(strict=True))
+
+    async def tool_clearance_problems(self) -> tuple[list[str], list[str]]:
+        """(unhomed axes, extended axes as "axis=pos>max") for the tool axes Y must clear."""
+        unhomed: list[str] = []
+        extended: list[str] = []
+        for axis, motor, maximum_mm in self._tool_clearance_limits():
+            if self._is_axis_homed(motor) is False:
+                unhomed.append(axis)
+                continue
+            position_mm = await self._read_trusted_position(motor)
+            if position_mm > maximum_mm:
+                extended.append(f"{axis}={position_mm:.3f}mm exceeds {maximum_mm:.3f}mm")
+        return unhomed, extended
+
+    def tool_axes_not_retracted(self) -> list[str]:
+        """Tool axes not known retracted from the last tracked positions, without a bus read."""
+        axes: list[str] = []
+        for axis, motor, maximum_mm in self._tool_clearance_limits():
+            position_mm = getattr(motor, "_cur_pos", None)
+            if (
+                self._is_axis_homed(motor) is False
+                or isinstance(position_mm, (int, float)) is False
+                or float(position_mm) > maximum_mm
+            ):
+                axes.append(axis)
+        return axes
+
+    @contextlib.contextmanager
+    def allow_extended_y_motion(self, reason: str):
+        """Let Y move with the stage or Z extended inside this scope; the guard still runs elsewhere."""
+        token = _extended_y_motion_reason.set(reason)
+        self._logger.info("Y-axis tool clearance guard bypassed: %s", reason)
+        try:
+            yield
+        finally:
+            _extended_y_motion_reason.reset(token)
+
+    async def assert_y_axis_clearance(self, target_mm: Optional[float] = None) -> None:
+        if _extended_y_motion_reason.get() is not None:
             return
+        unhomed, extended = await self.tool_clearance_problems()
+        problems = [f"{axis} is not homed" for axis in unhomed] + extended
+        if problems:
+            raise YAxisClearanceError("Unsafe tool clearance for y_axis motion: " + "; ".join(problems))
 
-        SAFE_THRESHOLD = 5.0
-
-        grip_pos = await self._mg.get_position()
-        slide_pos = await self._ms.get_position()
-
-        if grip_pos > SAFE_THRESHOLD or slide_pos > SAFE_THRESHOLD:
-            self._logger.info(
-                "Retracting before gantry move: grip=%.1f, slide=%.1f",
-                grip_pos, slide_pos
+    async def _ensure_retracted(self) -> None:
+        unhomed, extended = await self.tool_clearance_problems()
+        if unhomed:
+            # An unhomed axis reads 0 wherever it stands; retracting to a coordinate cannot help.
+            raise YAxisClearanceError(
+                "Unsafe tool clearance for gantry motion: " + ", ".join(unhomed) + " not homed"
             )
-
+        if extended:
+            self._logger.info("Retracting before gantry move: %s", "; ".join(extended))
             await self.retract_empty()
 
     # ------------------------------------------------------------------ #
@@ -1816,16 +1905,21 @@ class Tool:
         accel: int | None = None,
     ) -> None:
         move_error: BaseException | None = None
-        try:
-            if rpm is None and accel is None:
-                await motor.move_to_position(target_mm)
-            else:
-                await motor.move_to_position(target_mm, rpm=rpm, accel=accel)
-        except Exception as error:
-            move_error = error
+        if self._is_axis_homed(motor) is False:
+            # An unhomed axis reads 0 wherever it stands: a move to the retract target could drive
+            # it further out and then pass the clearance check. Only a home retracts it.
+            move_error = MovementError(f"{axis_name} is not homed")
+        else:
+            try:
+                if rpm is None and accel is None:
+                    await motor.move_to_position(target_mm)
+                else:
+                    await motor.move_to_position(target_mm, rpm=rpm, accel=accel)
+            except Exception as error:
+                move_error = error
 
         if move_error is None:
-            position_mm = float(await motor.get_position())
+            position_mm = await self._read_trusted_position(motor)
             if position_mm <= maximum_mm:
                 return
             move_error = MovementError(
@@ -1848,7 +1942,7 @@ class Tool:
                 extra={"error": str(clear_error)}, exc_info=clear_error)
 
         await motor.home()
-        position_mm = float(await motor.get_position())
+        position_mm = await self._read_trusted_position(motor)
 
         if position_mm > maximum_mm:
             raise MovementError(
@@ -1880,15 +1974,32 @@ class Tool:
 
             original_x = await self.ensure_safe_rotation_x_position()
 
+        did_extend_stage = False
         try:
-            did_extend_stage = await self.ensure_safe_rotation_stage_extension()
-            await rotate_motor.home()
-            await self.rotate_to_home_orientation(
-                should_ensure_safe_stage_extension=False,
-                should_ensure_safe_x_position=False,
-            )
-        finally:
-            await self.restore_safe_rotation_x_position(original_x)
+            try:
+                did_extend_stage = await self.ensure_safe_rotation_stage_extension()
+                await rotate_motor.home()
+                await self.rotate_to_home_orientation(
+                    should_ensure_safe_stage_extension=False,
+                    should_ensure_safe_x_position=False,
+                )
+            finally:
+                await self.restore_safe_rotation_x_position(original_x)
+        except Exception:
+            # The stage extension may have run before the failure (its own clearance check raises
+            # after extending), so a configured extension is retracted whatever the outcome.
+            if self._ms is not None and (
+                did_extend_stage is True
+                or getattr(self._ms._params, "rotation_safe_stage_extension_enabled", False) is True
+            ):
+                try:
+                    await self._ms.home()
+                except Exception as retract_error:
+                    self._emit_init("stage", "failed", "home", code="homing_failed")
+                    self._logger.warning(
+                        "Stage retract after a failed rotation home failed", exc_info=retract_error
+                    )
+            raise
 
         if did_extend_stage is True and self._ms is not None:
             await self._ms.home()
@@ -1950,7 +2061,14 @@ class Tool:
                 await self._home_rotate_sequence()
 
         if should_home("y_axis") and self._my is not None:
-            if isolate is True:
+            if isolate is True and any(
+                self._did_motor_configure_fail(motor, failed_config_motors) is True
+                or any(failed_home_motor is motor for failed_home_motor in failed_home_motors)
+                for motor in (self._mg, self._ms)
+            ):
+                # Y would travel past a stage or Z that may still be extended.
+                self._emit_init("y_axis", "failed", "home", code="z_stage_home_required")
+            elif isolate is True:
                 await self._home_step_isolated(
                     self._my,
                     failed_config_motors,
@@ -1991,6 +2109,11 @@ class Tool:
                     homing_peak_current=Y_STARTUP_HOME_PEAK_CURRENT,
                 )
             return True
+        except YAxisClearanceError as e:
+            if motor is self._my:
+                self._emit_init("y_axis", "failed", "home", code="z_stage_home_required")
+            self._logger.warning("init home step refused: %s", e, exc_info=e)
+            return False
         except Exception as e:
             self._logger.warning("init home step failed: %s", e, exc_info=e)
             return False
@@ -2004,7 +2127,8 @@ class Tool:
             return False
         if self._did_motor_configure_fail(self._mr, failed_config_motors) is True:
             return False
-        failed_home_motors = failed_home_motors or []
+        if failed_home_motors is None:
+            failed_home_motors = []
         if any(
             self._did_motor_configure_fail(motor, failed_config_motors) is True
             or any(failed_home_motor is motor for failed_home_motor in failed_home_motors)
@@ -2016,6 +2140,8 @@ class Tool:
             await self._home_rotate_sequence()
             return True
         except Exception as e:
+            if self._ms is not None and getattr(self._ms, "_is_homed", True) is False:
+                failed_home_motors.append(self._ms)
             self._emit_init("rotate", "failed", "home", code="homing_obstructed")
             self._logger.warning("init rotate home failed: %s", e, exc_info=e)
             return False

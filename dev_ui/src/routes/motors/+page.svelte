@@ -14,6 +14,7 @@
 		getMotorLimitSwitch,
 		ApiError,
 		apiFetch,
+		isToolNotRetractedError,
 		type MotorList,
 		type MotorLimitSwitchState,
 		type MotorInfo,
@@ -23,7 +24,13 @@
 	import ErrorMessage from '$lib/components/ErrorMessage.svelte';
 	import StatusMessage from '$lib/components/StatusMessage.svelte';
 	import { t } from '$lib/i18n.svelte';
-	import { orderSectionMoves, type MotorMove } from '$lib/motor-order';
+	import {
+		extendedToolAxes,
+		orderSectionMoves,
+		runMotorTests,
+		type MotorMove,
+		type MotorTestOutcome
+	} from '$lib/motor-order';
 	import { robotStatus } from '$lib/stores';
 	import { createToastSource, postToast } from '$lib/toasts';
 
@@ -51,6 +58,13 @@
 	const POSITION_POLL_INTERVAL_MS = 1000;
 
 	let activeAction: 'crash' | 'home' | 'clear' | null = null;
+
+	type YAction = 'move' | 'home';
+	const CANCELLED = Symbol('cancelled');
+	let toolDialog: HTMLDialogElement | undefined;
+	let toolDialogAxes: string[] = [];
+	let toolDialogAction: YAction = 'move';
+	let resolveToolDialog: ((confirmed: boolean) => void) | null = null;
 
 	function unitForMotor(motorName: string): string {
 		if (motorName === 'rotate') {
@@ -249,6 +263,121 @@
 		}
 	}
 
+	function configuredToolMotors(): string[] {
+		return motors === null ? [] : motors.tool.map((motor) => motor.name);
+	}
+
+	// A fresh read, not the 1s poll: right after Z or the stage homes the poll can still show
+	// them out. An axis the read cannot answer for drops out and so counts as extended.
+	async function extendedAxesNow(): Promise<string[]> {
+		const currentMm: Record<string, number | undefined> = {};
+
+		for (const [name, position] of Object.entries(motorPositions)) {
+			currentMm[name] = parseFloat(position);
+		}
+
+		try {
+			const probe = await probeMotors();
+
+			if (probe.busy === false) {
+				for (const r of probe.results) {
+					currentMm[r.motor_name] =
+						r.responsive === true && r.position_mm !== null ? r.position_mm : undefined;
+				}
+			}
+		} catch {
+			// Keep the last poll; the backend guard still refuses an unsafe move.
+		}
+
+		return extendedToolAxes(configuredToolMotors(), currentMm, $robotStatus?.needs_home_axes ?? []);
+	}
+
+	function askExtendedTool(axes: string[], action: YAction): Promise<boolean> {
+		if (toolDialog === undefined) {
+			return Promise.resolve(false);
+		}
+
+		toolDialogAxes = axes;
+		toolDialogAction = action;
+		const dialog = toolDialog;
+
+		return new Promise((resolve) => {
+			resolveToolDialog = resolve;
+			dialog.showModal();
+		});
+	}
+
+	function closeToolDialog(confirmed: boolean): void {
+		const resolve = resolveToolDialog;
+		resolveToolDialog = null;
+
+		if (toolDialog?.open === true) {
+			toolDialog.close();
+		}
+
+		resolve?.(confirmed);
+	}
+
+	function didClickToolDialog(event: MouseEvent): void {
+		if (event.target === toolDialog) {
+			closeToolDialog(false);
+		}
+	}
+
+	// false: Y may move without bypassing the backend guard; true: the developer confirmed
+	// moving Y with the tool out.
+	async function confirmToolClearance(action: YAction): Promise<boolean | typeof CANCELLED> {
+		const axes = await extendedAxesNow();
+
+		if (axes.length === 0) {
+			return false;
+		}
+
+		return (await askExtendedTool(axes, action)) === true ? true : CANCELLED;
+	}
+
+	// The backend knows what the page cannot (an untrusted position), so its refusal asks too.
+	async function runYAxis<T>(
+		allow: boolean,
+		action: YAction,
+		run: (allow: boolean) => Promise<T>
+	): Promise<T | typeof CANCELLED> {
+		try {
+			return await run(allow);
+		} catch (err) {
+			if (allow === true || isToolNotRetractedError(err) === false) {
+				throw err;
+			}
+
+			const axes = await extendedAxesNow();
+			const named = axes.length > 0 ? axes : extendedToolAxes(configuredToolMotors(), {}, []);
+
+			if ((await askExtendedTool(named, action)) === false) {
+				return CANCELLED;
+			}
+
+			return run(true);
+		}
+	}
+
+	async function withToolClearance<T>(
+		motorName: string,
+		action: YAction,
+		run: (allow: boolean) => Promise<T>
+	): Promise<T | typeof CANCELLED> {
+		if (motorName !== 'y_axis') {
+			return run(false);
+		}
+
+		const allow = await confirmToolClearance(action);
+
+		if (allow === CANCELLED) {
+			return CANCELLED;
+		}
+
+		return runYAxis(allow, action, run);
+	}
+
 	async function didClickCrash(motorName: string): Promise<void> {
 		activeMotor = motorName;
 		activeAction = 'crash';
@@ -306,9 +435,13 @@
 		message = '';
 
 		try {
-			const result = await homeMotor(motorName);
+			const result = await withToolClearance(motorName, 'home', (allow) =>
+				homeMotor(motorName, { allowExtendedTool: allow })
+			);
 
-			if (result.success === true) {
+			if (result === CANCELLED) {
+				message = t('Cancelled. The y axis did not move.');
+			} else if (result.success === true) {
 				message = t('Homed {motor}.', { motor: motorLabel(motorName) });
 			} else {
 				error = t('Failed to home {motor}.', { motor: motorLabel(motorName) });
@@ -365,16 +498,25 @@
 		}
 	}
 
-	async function testSingleMotor(motorName: string): Promise<void> {
+	async function testSingleMotor(motorName: string): Promise<MotorTestOutcome> {
 		testingMotor = motorName;
 
 		try {
-			// Far enough to release the min switch; on rotate it stays engaged past 3 deg.
-			await moveMotor(motorName, 10);
-			await expectMinLimit(motorName, false);
-			await homeMotor(motorName);
-			await expectMinLimit(motorName, true);
+			const result = await withToolClearance(motorName, 'move', async (allow) => {
+				const options = { allowExtendedTool: allow };
+				// Far enough to release the min switch; on rotate it stays engaged past 3 deg.
+				await moveMotor(motorName, 10, options);
+				await expectMinLimit(motorName, false);
+				await homeMotor(motorName, options);
+				await expectMinLimit(motorName, true);
+			});
+
+			if (result === CANCELLED) {
+				return 'cancelled';
+			}
+
 			testResults[motorName] = 'ok';
+			return 'ok';
 		} catch (err) {
 			testResults[motorName] = 'err';
 			postToast(
@@ -383,6 +525,7 @@
 					? err.message
 					: t('The {motor} test failed.', { motor: motorLabel(motorName) })
 			);
+			return 'err';
 		}
 	}
 
@@ -412,8 +555,10 @@
 		message = '';
 
 		try {
-			await testSingleMotor(motorName);
-			message = t('The {motor} test is complete.', { motor: motorLabel(motorName) });
+			message =
+				(await testSingleMotor(motorName)) === 'cancelled'
+					? t('Cancelled. The y axis did not move.')
+					: t('The {motor} test is complete.', { motor: motorLabel(motorName) });
 		} finally {
 			testingMotor = null;
 			isTesting = false;
@@ -445,17 +590,32 @@
 		error = '';
 		message = '';
 
-		const allMotors = [...motors.io, ...motors.tool];
+		try {
+			const stopped = await runMotorTests(
+				[...motors.io, ...motors.tool].map((motor) => motor.name),
+				testSingleMotor
+			);
 
-		for (const motor of allMotors) {
-			await testSingleMotor(motor.name);
+			if (stopped !== null) {
+				if (stopped.outcome === 'cancelled') {
+					message = t('Cancelled. The y axis did not move.');
+				} else {
+					postToast(
+						'error',
+						t('TEST ALL stopped because the {motor} test failed.', {
+							motor: motorLabel(stopped.stoppedAt)
+						})
+					);
+				}
+				return;
+			}
+
+			await testGripper();
+			message = t('Test complete.');
+		} finally {
+			testingMotor = null;
+			isTesting = false;
 		}
-
-		await testGripper();
-
-		testingMotor = null;
-		isTesting = false;
-		message = t('Test complete.');
 	}
 
 	async function didClickHomeAll(): Promise<void> {
@@ -486,10 +646,33 @@
 		message = '';
 
 		try {
+			// Asked before the first motor so Cancel leaves the whole section still.
+			let allowY = false;
+
+			if (sectionMotors.some((motor) => motor.name === 'y_axis')) {
+				const decision = await confirmToolClearance('home');
+
+				if (decision === CANCELLED) {
+					message = t('Cancelled. The y axis did not move.');
+					return;
+				}
+				allowY = decision;
+			}
+
 			for (const motor of sectionMotors) {
 				activeMotor = motor.name;
 				activeAction = 'home';
-				const result = await homeMotor(motor.name);
+				const result =
+					motor.name === 'y_axis'
+						? await runYAxis(allowY, 'home', (allow) =>
+								homeMotor(motor.name, { allowExtendedTool: allow })
+							)
+						: await homeMotor(motor.name);
+
+				if (result === CANCELLED) {
+					message = t('Cancelled. The y axis did not move.');
+					return;
+				}
 
 				if (result.success !== true) {
 					error = t('Failed to home {motor}.', { motor: motorLabel(motor.name) });
@@ -578,9 +761,31 @@
 		message = '';
 
 		try {
+			let allowY = false;
+
+			if (ordered.some((target) => target.name === 'y_axis')) {
+				const decision = await confirmToolClearance('move');
+
+				if (decision === CANCELLED) {
+					message = t('Cancelled. The y axis did not move.');
+					return;
+				}
+				allowY = decision;
+			}
+
 			for (const target of ordered) {
 				movingMotor = target.name;
-				const result = await moveMotor(target.name, target.positionMm);
+				const result =
+					target.name === 'y_axis'
+						? await runYAxis(allowY, 'move', (allow) =>
+								moveMotor(target.name, target.positionMm, { allowExtendedTool: allow })
+							)
+						: await moveMotor(target.name, target.positionMm);
+
+				if (result === CANCELLED) {
+					message = t('Cancelled. The y axis did not move.');
+					return;
+				}
 
 				if (result.success !== true) {
 					error = t('Failed to move {motor}.', { motor: motorLabel(target.name) });
@@ -620,9 +825,13 @@
 		message = '';
 
 		try {
-			const result = await moveMotor(motorName, positionMm);
+			const result = await withToolClearance(motorName, 'move', (allow) =>
+				moveMotor(motorName, positionMm, { allowExtendedTool: allow })
+			);
 
-			if (result.success === true) {
+			if (result === CANCELLED) {
+				message = t('Cancelled. The y axis did not move.');
+			} else if (result.success === true) {
 				message = t('Moved {motor} to {position} {unit}.', {
 					motor: motorLabel(motorName),
 					position: positionMm,
@@ -1252,6 +1461,24 @@
 	<ErrorMessage message={error} />
 {/if}
 
+<dialog
+	class="tool-dialog"
+	bind:this={toolDialog}
+	on:click={didClickToolDialog}
+	on:close={() => closeToolDialog(false)}
+>
+	<p class="dialog-title">
+		{t('tool not retracted')}: {toolDialogAxes.map((axis) => t(motorLabel(axis))).join(', ')}
+	</p>
+	<div class="dialog-actions">
+		<button type="button" on:click={() => closeToolDialog(false)}>{t('cancel')}</button>
+		<div class="dialog-spacer"></div>
+		<button type="button" on:click={() => closeToolDialog(true)}>
+			{toolDialogAction === 'home' ? t('home y anyway') : t('move y anyway')}
+		</button>
+	</div>
+</dialog>
+
 <style>
 	.actions {
 		margin-bottom: 1.5rem;
@@ -1312,5 +1539,34 @@
 
 	.status-testing {
 		color: orange;
+	}
+
+	.tool-dialog {
+		margin: auto;
+		min-width: 24em;
+		max-width: min(36em, 90vw);
+		padding: 1.5em;
+		border: 2px solid black;
+		box-shadow: 4px 4px 0 rgba(0, 0, 0, 0.25);
+		text-transform: uppercase;
+	}
+
+	.tool-dialog::backdrop {
+		background-color: rgba(0, 0, 0, 0.4);
+	}
+
+	.dialog-title {
+		margin: 0;
+	}
+
+	.dialog-actions {
+		display: flex;
+		gap: 1em;
+		align-items: center;
+		margin-top: 1.5em;
+	}
+
+	.dialog-spacer {
+		flex: 1;
 	}
 </style>

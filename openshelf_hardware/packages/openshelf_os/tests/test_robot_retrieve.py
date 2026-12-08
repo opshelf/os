@@ -1,3 +1,4 @@
+import contextlib
 import asyncio
 import logging
 from types import SimpleNamespace
@@ -96,6 +97,9 @@ async def test_io_cycle_homes_the_door_first_and_survives_a_failed_final_home(cy
 
         async def get_param(self, name: str) -> tuple[float, float]:
             return (1.0, 2.0)
+
+        def allow_extended_y_motion(self, _reason: str):
+            return contextlib.nullcontext()
 
         def __getattr__(self, name: str):
             async def step(*_args, **_kwargs) -> None:

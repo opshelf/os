@@ -32,6 +32,7 @@
 		storeItem,
 		retrieveItem,
 		moveMotor,
+		homeMotor,
 		getRotationAngles,
 		rotateToAngle,
 		type StorageBin,
@@ -1557,8 +1558,10 @@
 	}
 
 	// Gantry jog to the selected cell's calibrated x/y plus the tool rotation for the
-	// selected side, the same front/back orientation the cell calibration panel applies (z
-	// untouched). Hardware only: 503 in mock mode, like the quick/cycle tests.
+	// selected side, the same front/back orientation the cell calibration panel applies.
+	// Z then the stage home first (the tool's own retract order) so Y never sweeps an extended
+	// tool; the Y move never asks the backend to skip its clearance guard. Hardware only: 503
+	// in mock mode.
 	async function didMoveToCell(): Promise<void> {
 		if (isMovingToCell) {
 			return;
@@ -1569,6 +1572,8 @@
 		}
 		isMovingToCell = true;
 		try {
+			await homeMotor('z_axis');
+			await homeMotor('stage');
 			await moveMotor('x_axis', point.x);
 			await moveMotor('y_axis', point.y);
 			const angles = await getRotationAngles();

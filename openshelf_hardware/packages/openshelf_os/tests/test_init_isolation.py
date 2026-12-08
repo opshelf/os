@@ -104,15 +104,74 @@ async def test_isolated_home_keeps_the_provisional_x_home_when_rotate_fails():
 async def test_isolated_home_keeps_the_provisional_x_home_when_rotate_dependency_fails():
     tool = _make_tool()
     tool._mr = AsyncMock()
-    tool._emit_init = lambda *args, **kwargs: None
+    emitted: list[tuple] = []
+    tool._emit_init = lambda *args, **kwargs: emitted.append((*args, kwargs.get("code")))
     events = _record_home_order(tool)
     tool._ms.home.side_effect = RuntimeError("stage fault")
 
     await tool.home(isolate=True)
 
     assert "rotate" not in events
-    assert events == ["z_axis", "x_axis", "y_axis"]
+    # Y would travel past a stage that may still be extended.
+    assert events == ["z_axis", "x_axis"]
+    assert ("y_axis", "failed", "home", "z_stage_home_required") in emitted
     assert tool._mx.home.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_isolated_home_skips_y_when_z_fails_to_configure():
+    tool = _make_tool()
+    emitted: list[tuple] = []
+    tool._emit_init = lambda *args, **kwargs: emitted.append((*args, kwargs.get("code")))
+    events = _record_home_order(tool)
+
+    await tool.home(isolate=True, failed_config_motors=[tool._mg])
+
+    assert events == ["stage", "x_axis"]
+    assert ("y_axis", "failed", "home", "z_stage_home_required") in emitted
+
+
+@pytest.mark.asyncio
+async def test_isolated_home_skips_y_when_rotate_fail_leaves_stage_unhomed():
+    tool = _make_tool()
+    tool._mr = AsyncMock()
+    tool._mr.home.side_effect = MotorError("rotate fault")
+    tool._ms._params = SimpleNamespace(rotation_safe_stage_extension_enabled=True)
+    tool.ensure_safe_rotation_x_position = AsyncMock(return_value=None)
+    tool.restore_safe_rotation_x_position = AsyncMock()
+    tool.ensure_safe_rotation_stage_extension = AsyncMock(return_value=True)
+    tool._assert_rotation_clearance = AsyncMock()
+    emitted: list[tuple] = []
+    tool._emit_init = lambda *args, **kwargs: emitted.append((*args, kwargs.get("code")))
+    events: list[str] = []
+    tool._mg.home.side_effect = lambda **_: events.append("z_axis")
+    def home_x(provisional: bool = False) -> None:
+        events.append("x_axis")
+        tool._mx._is_homed = True
+        tool._mx._is_home_provisional = provisional
+
+    tool._mx.home.side_effect = home_x
+    tool._my.home.side_effect = lambda **_: events.append("y_axis")
+
+    stage_calls = 0
+
+    async def stage_home(**_):
+        nonlocal stage_calls
+        stage_calls += 1
+        if stage_calls == 1:
+            events.append("stage")
+            tool._ms._is_homed = True
+            return
+        tool._ms._is_homed = False
+        raise MotorError("stage retract fault")
+
+    tool._ms.home.side_effect = stage_home
+
+    await tool.home(isolate=True)
+
+    assert events == ["z_axis", "stage", "x_axis"]
+    assert ("stage", "failed", "home", "homing_failed") in emitted
+    assert ("y_axis", "failed", "home", "z_stage_home_required") in emitted
 
 
 @pytest.mark.asyncio

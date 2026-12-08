@@ -22,6 +22,7 @@ from openshelf_os.exceptions import (
     GripVerificationError,
     MotorWaitTimeoutError,
     RotationClearanceError,
+    YAxisClearanceError,
 )
 
 EXECUTION_ERROR_CODE = "execution_error"
@@ -48,6 +49,7 @@ FAULT_MESSAGES: dict[str, str] = {
     "safety_stopped": "A safety guard stopped the robot before it finished. Clear it, then reset the robot.",
     STORE_FAILED_CODE: "The robot could not store the item. Check the robot before continuing.",
     WORKER_ERROR_CODE: "The robot stopped the command after an internal error. Check the robot before continuing.",
+    "y_axis_tool_not_retracted": "The stage or z axis is not retracted and homed, so the y axis did not move. Retract or home them first.",
 }
 
 _CHAIN_LIMIT = 5
@@ -81,6 +83,8 @@ def fault_code(exc: BaseException) -> Optional[str]:
             return current.failure_code
         if isinstance(current, RotationClearanceError):
             return "rotation_blocked"
+        if isinstance(current, YAxisClearanceError):
+            return "y_axis_tool_not_retracted"
         if isinstance(current, ModbusConnectionError):
             return "motor_bus_disconnected"
         if isinstance(current, (HardwareMotorTimeoutError, MotorWaitTimeoutError)):

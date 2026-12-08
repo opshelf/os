@@ -192,6 +192,7 @@ async def test_failed_session_keeps_the_exception_out_of_the_client_snapshot(cap
     manager = LaserAutoCalibrationManager()
     manager._snapshot.current_stage = 'scan'
     worker = SimpleNamespace(
+        _robot=SimpleNamespace(_tool=SimpleNamespace(is_fully_retracted=AsyncMock(return_value=False))),
         set_needs_home=MagicMock(),
         get_status_snapshot=AsyncMock(return_value={'port': '/dev/ttyUSB0'}),
         refresh_tray_on_tool=AsyncMock(return_value=False),
@@ -214,6 +215,9 @@ async def test_failed_session_keeps_the_exception_out_of_the_client_snapshot(cap
     assert record.exc_info is not None
     assert record.error_detail['error'] == 'motor 3 timed out on /dev/ttyUSB0'
     assert record.error_detail['fault_context'] == {'alarm_code': 24}
+    # A run that failed with the tool still out must not leave it there with nothing owed.
+    worker.set_needs_home.assert_called_once()
+    assert worker.set_needs_home.call_args.kwargs['axes'] == ['stage', 'z_axis']
 
 
 @pytest.mark.asyncio

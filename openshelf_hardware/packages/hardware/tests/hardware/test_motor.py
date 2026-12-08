@@ -16,7 +16,13 @@ from hardware.motor import (
     Motor,
     MotorStatus,
 )
-from hardware.exceptions import MotorConfigError, MotorError, MotorLimitError, MotorSafetyStopError
+from hardware.exceptions import (
+    MotionGuardRefusedResume,
+    MotorConfigError,
+    MotorError,
+    MotorLimitError,
+    MotorSafetyStopError,
+)
 from hardware.servo import GripObject, Servo
 
 def make_motor_params(**overrides):
@@ -874,11 +880,59 @@ async def test_motion_guard_refuses_move_and_home_before_any_motion(mock_control
     with pytest.raises(RuntimeError, match="tool rotated"):
         await motor.move_to_position(10.0)
     with pytest.raises(RuntimeError, match="tool rotated"):
+        await motor.move_to_position_no_wait(10.0)
+    with pytest.raises(RuntimeError, match="tool rotated"):
         await motor.home()
+    # A relative jog moves the axis just as far; it must not slip past the guard.
+    with pytest.raises(RuntimeError, match="tool rotated"):
+        await motor.jog(5.0)
 
-    assert guard.await_args_list == [call(10.0), call(None)]
+    assert guard.await_args_list == [call(10.0), call(10.0), call(None), call(None)]
     motor._start_absolute_move.assert_not_awaited()
     motor._move_near_home.assert_not_awaited()
+    motor.set_param.assert_not_awaited()
+    mock_controller.write_single_register.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_safety_pause_does_not_resume_a_move_the_guard_now_refuses(mock_controller):
+    # Y paused by the light curtain; the stage was extended meanwhile. Resuming blindly would
+    # drive Y past it. The refusal keeps Y's position: the drive is stopped where it paused.
+    guard = AsyncMock(side_effect=[None, RuntimeError("stage extended")])
+    motor = Motor(mock_controller, make_motor_params(), safety=SimpleNamespace(blocked=True, wait_clear=AsyncMock()))
+    motor.set_motion_guard(guard)
+    motor._is_homed = True
+    motor._target_pos = 40.0
+    resume = AsyncMock()
+    motor._pending_motion = resume
+    motor.stop = AsyncMock(return_value=MotorStatus.STOPPED)
+    motor._read_motion_snapshot = AsyncMock(
+        return_value=MotionSnapshot(status_word=0, is_complete=False, has_fault_bit=False)
+    )
+    motor._update_motion_progress = AsyncMock(return_value=None)
+
+    await guard(40.0)  # the guard that let the move start
+    with pytest.raises(MotionGuardRefusedResume) as raised:
+        await motor.wait_for_move()
+
+    assert isinstance(raised.value.__cause__, RuntimeError)
+    assert guard.await_args_list[-1] == call(40.0)
+    resume.assert_not_awaited()
+    assert motor._pending_motion is None
+    assert motor.is_homed() is True
+
+
+@pytest.mark.asyncio
+async def test_strict_position_read_raises_on_persistent_garbage_instead_of_the_cached_value(mock_controller):
+    # A clearance check must not pass on a cached (or 0.0) stand-in for an unreadable encoder.
+    motor = Motor(mock_controller, make_motor_params(physical_to_logical=lambda value: value))
+    motor._cur_pos = 0.0
+    # 125000 pulses = 1000 mm, far past twice the 100 mm limit.
+    mock_controller.read_holding_register_block.return_value = (1, 125000 - 65536)
+
+    assert await motor.get_position() == 0.0
+    with pytest.raises(MotorError, match="Garbage position"):
+        await motor.get_position(strict=True)
 
 
 @pytest.mark.asyncio

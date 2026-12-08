@@ -1,5 +1,6 @@
 import { getAccessToken, loginAsDeveloper, refreshAccessToken } from './auth';
 import { errorText, t } from './i18n.svelte';
+import { motorHomePath, motorMoveBody, type ExtendedToolOption } from './motor-order';
 
 export function getApiBase(): string {
 	const override = import.meta.env.VITE_API_BASE_URL;
@@ -1238,10 +1239,19 @@ export async function clearMotorAlarm(motorName: string): Promise<{ success: boo
 	});
 }
 
-export async function homeMotor(motorName: string): Promise<{ success: boolean }> {
-	return apiFetch<{ success: boolean }>(`/robot/debug/motors/${motorName}/home`, {
+// allowExtendedTool lets Y move or home with the stage or Z out; pass it only after the developer
+// confirmed. Without it a 409 y_axis_tool_not_retracted (ApiError.detail.code) refuses the motion.
+export async function homeMotor(
+	motorName: string,
+	options?: ExtendedToolOption
+): Promise<{ success: boolean }> {
+	return apiFetch<{ success: boolean }>(motorHomePath(motorName, options), {
 		method: 'POST'
 	});
+}
+
+export function isToolNotRetractedError(err: unknown): boolean {
+	return err instanceof ApiError && err.status === 409 && err.detail?.code === 'y_axis_tool_not_retracted';
 }
 
 export interface MotorProbeResult {
@@ -1280,12 +1290,13 @@ export async function getMotorLimitSwitch(motorName: string): Promise<MotorLimit
 
 export async function moveMotor(
 	motorName: string,
-	positionMm: number
+	positionMm: number,
+	options?: ExtendedToolOption
 ): Promise<{ success: boolean }> {
 	return apiFetch<{ success: boolean }>(`/robot/debug/motors/${motorName}/move`, {
 		method: 'POST',
 		headers: { 'Content-Type': 'application/json' },
-		body: JSON.stringify({ position_mm: positionMm })
+		body: JSON.stringify(motorMoveBody(positionMm, options))
 	});
 }
 

@@ -52,6 +52,7 @@ from openshelf_os.exceptions import (
     MotorError,
     MovementError,
     RotationClearanceError,
+    YAxisClearanceError,
     ToolError,
 )
 
@@ -195,8 +196,23 @@ def _is_caused_by(err: BaseException, cls: type[BaseException]) -> bool:
 
 
 def is_rotation_clearance_refusal(err: BaseException) -> bool:
-    """The rotation guard refused before rotating, so no axis lost its position."""
-    return _is_caused_by(err, RotationClearanceError)
+    """The rotation or y-axis clearance guard refused before moving, so no axis lost its position."""
+    return _is_caused_by(err, RotationClearanceError) or _is_caused_by(err, YAxisClearanceError)
+
+
+def with_tool_clearance_axes(robot: Any, axes: list[str]) -> list[str]:
+    """Add the stage and Z to a y-axis home requirement while they are not known retracted.
+
+    Y homing travels past them, so recovery homes them first (every home orders the tool axes
+    before Y) instead of offering a lone y-axis home the guard would refuse.
+    """
+    if "y_axis" not in axes:
+        return axes
+    tool = getattr(robot, "_tool", None)
+    not_retracted = getattr(tool, "tool_axes_not_retracted", None)
+    if not_retracted is None:
+        return axes
+    return sorted(set(axes) | set(not_retracted()))
 
 
 def fault_needs_home_axes(robot: Any, err: BaseException) -> Optional[list[str]]:
@@ -210,6 +226,10 @@ def fault_needs_home_axes(robot: Any, err: BaseException) -> Optional[list[str]]
     if not isinstance(err, GripVerificationError) and not is_rotation_clearance_refusal(err):
         return None
 
+    return unhomed_axes(robot)
+
+
+def unhomed_axes(robot: Any) -> list[str]:
     return sorted(
         axis
         for axis, motor in _axis_motors(robot).items()
@@ -1286,6 +1306,8 @@ class RobotWorker:
             axes = self._infer_needs_home_axes(reason)
         elif not axes:
             return
+        if axes:
+            axes = with_tool_clearance_axes(self._robot, axes)
 
         # A wider requirement invalidates the crash code of the fault that set it: a grip code
         # tells the operator to reset the tool alone, which is wrong once a stop, a power cycle or
