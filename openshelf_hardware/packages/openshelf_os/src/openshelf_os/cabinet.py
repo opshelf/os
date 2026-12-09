@@ -166,7 +166,9 @@ class Cabinet:
             if self._gpio.has_pin(pin_name) is False
         ]
         if missing:
-            raise ConfigError("Cabinet GPIO pins are not configured: " + ", ".join(missing))
+            raise ConfigError(
+                "Cabinet GPIO pins are not configured: " + ", ".join(missing)
+            )
 
         self._door_latches = {
             name: CabinetDoorLatch(
@@ -247,7 +249,9 @@ class Cabinet:
             try:
                 door_latch.set_passive()
             except Exception as exc:
-                LOG.error("Cabinet %s latch did not return to passive", name, exc_info=exc)
+                LOG.error(
+                    "Cabinet %s latch did not return to passive", name, exc_info=exc
+                )
                 if first_error is None:
                     first_error = exc
         # If either latch fails, raise the first error after both have been tried.
@@ -259,7 +263,9 @@ class Cabinet:
         del event
         self._handle_door_state(self.get_door_state(), debounce=True)
 
-    def _handle_door_state(self, state: dict[str, bool], *, debounce: bool = False) -> None:
+    def _handle_door_state(
+        self, state: dict[str, bool], *, debounce: bool = False
+    ) -> None:
         """Take a freshly read door state, applying it at once or after the debounce.
 
         A reading equal to the current state drops any pending change, so a switch that

@@ -6,7 +6,9 @@ from openshelf_os.cabinet import Cabinet
 
 
 class Pin:
-    def __init__(self, value: bool = False, *, fail_writing: bool | None = None) -> None:
+    def __init__(
+        self, value: bool = False, *, fail_writing: bool | None = None
+    ) -> None:
         self.value = value
         self.fail_writing = fail_writing
 
