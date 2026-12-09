@@ -77,8 +77,8 @@ class LaserSensor:
 
         return registers
 
-    async def read_distance_mm(self, *, timeout_s: Optional[float] = None) -> float:
-        """Read one distance; `timeout_s` bounds it to a single transaction with no retries."""
+    async def read_sample(self, *, timeout_s: Optional[float] = None) -> tuple[tuple[int, ...], float]:
+        """One transaction: the registers it read, and the distance the configured register carries."""
         registers = await self.read_registers(timeout_s=timeout_s)
         raw_distance = registers[self.distance_register_index]
         distance_mm = float(raw_distance) * self.distance_scale_mm
@@ -91,6 +91,12 @@ class LaserSensor:
                 "distance_mm": distance_mm,
             },
         )
+
+        return registers, distance_mm
+
+    async def read_distance_mm(self, *, timeout_s: Optional[float] = None) -> float:
+        """Read one distance; `timeout_s` bounds it to a single transaction with no retries."""
+        _, distance_mm = await self.read_sample(timeout_s=timeout_s)
 
         return distance_mm
 
