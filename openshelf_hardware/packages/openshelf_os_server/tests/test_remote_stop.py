@@ -1,6 +1,5 @@
 """Remote stop: a supervisor away from the machine must be able to stop all motion through the
-e-stop path (never the command queue), over HTTP and the WebSocket, with a dead-man in supervised
-mode, and the stop must clear with a normal reset home."""
+e-stop path (never the command queue), over HTTP and the WebSocket, and the stop must clear with a normal reset home."""
 
 import asyncio
 import json
@@ -267,7 +266,6 @@ async def test_websocket_stop_aborts_manual_motion_and_is_audited(
 	assert motor.homed is False
 	assert get_manual_motion_operation() is None
 	assert worker._emergency_stop_reason == "Remote stop pressed (admin@opshelf.com)"
-	await socket.send({"type": "release"})
 	await socket.disconnect(1000)
 	await asyncio.gather(*remote_stop_module._background_tasks)
 	async with AsyncSessionLocal() as db:
@@ -276,53 +274,19 @@ async def test_websocket_stop_aborts_manual_motion_and_is_audited(
 
 
 @pytest.mark.anyio
-async def test_supervised_session_stops_the_robot_when_heartbeats_stop(
+async def test_a_dropped_socket_leaves_the_robot_running(
 	seeded_db, auth_headers: dict[str, str], worker: RobotWorker
 ) -> None:
 	socket = _Socket(headers=auth_headers)
 	await socket.expect("ready")
-	await socket.send({"type": "supervise", "deadman_ms": 300})
-	await socket.expect("supervising")
-	for seq in range(6):
-		await socket.send({"type": "heartbeat", "seq": seq})
-		await asyncio.sleep(0.1)
-	assert worker._is_emergency_stopped is False
+	await socket.send({"type": "heartbeat", "seq": 7})
+	assert (await socket.expect("heartbeat"))["seq"] == 7
 
-	reply = await socket.expect("stopped")
-
-	assert reply["source"] == "deadman:heartbeat_lost"
-	assert worker._robot._motion_safety.blocked is True
-	assert worker._emergency_stop_reason == "Remote stop: supervisor heartbeat lost (admin@opshelf.com)"
-	await socket.disconnect(1000)
-
-
-@pytest.mark.anyio
-@pytest.mark.parametrize(
-	("supervised", "close_code", "stops"),
-	[
-		(True, 1006, True),
-		# Outside a supervised session a dropped socket changes nothing.
-		(False, 1006, False),
-		# uvicorn closes every socket with 1012 on shutdown or reload; the worker's shutdown owns motion.
-		(True, 1012, False),
-	],
-)
-async def test_socket_drop_stops_the_robot_only_in_a_supervised_session(
-	seeded_db, auth_headers: dict[str, str], worker: RobotWorker, supervised: bool, close_code: int, stops: bool
-) -> None:
-	socket = _Socket(headers=auth_headers)
-	await socket.expect("ready")
-	if supervised:
-		await socket.send({"type": "supervise", "deadman_ms": 5000})
-		await socket.expect("supervising")
-
-	await socket.disconnect(close_code)
+	await socket.disconnect(1006)
 	await asyncio.gather(*remote_stop_module._background_tasks)
 
-	assert worker._is_emergency_stopped is stops
-	assert worker._robot._motion_safety.blocked is stops
-	if stops:
-		assert worker._emergency_stop_reason == "Remote stop: supervisor connection lost (admin@opshelf.com)"
+	assert worker._is_emergency_stopped is False
+	assert worker._robot._motion_safety.blocked is False
 
 
 @pytest.mark.anyio

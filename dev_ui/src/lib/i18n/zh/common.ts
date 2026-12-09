@@ -20,7 +20,7 @@ export const zhCommon: Record<string, string> = {
 	'The developer sign-in failed.': '开发者登录失败。',
 	'Recovering the tool.': '正在回收工具。',
 	'Remote stop': '远程停止',
-	'Stopped remotely. Reset the robot to continue.': '已远程停止。复位机器人后继续。',
+	'Motors stopped.': '电机已停止。',
 	'The remote stop did not reach the robot. Use the emergency stop at the machine.': '远程停止未送达机器人。使用设备上的急停。',
 	retry: '重试',
 	barcode: '条码',

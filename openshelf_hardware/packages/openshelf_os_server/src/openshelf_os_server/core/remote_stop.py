@@ -4,9 +4,8 @@ It stops all motion through the worker's e-stop path (interlock block, running c
 queue discarded, needs-home), never through the command queue. It is not an emergency stop and
 does not replace the physical e-stop or a person at the machine.
 
-The WebSocket session keeps a pre-opened channel for the press. In supervised mode it is also a
-dead-man: missed heartbeats or a dropped socket stop the robot. Outside a supervised session a
-dropped socket changes nothing.
+The WebSocket session keeps a pre-opened channel for the press. A dropped socket changes nothing;
+the client shows the stop as unavailable until it reconnects.
 """
 
 from __future__ import annotations
@@ -27,13 +26,6 @@ from openshelf_os_server.settings import get_operating_mode, get_settings
 logger = logging.getLogger(__name__)
 
 WS_ENDPOINT = "/api/robot/remote-stop/ws"
-DEADMAN_DEFAULT_MS = 1500
-DEADMAN_MIN_MS = 300
-DEADMAN_MAX_MS = 10000
-WATCHDOG_TICK_S = 0.05
-# uvicorn closes every socket with 1012 when the service shuts down or reloads; the worker's own
-# shutdown handles motion then, and a dead-man trip would record the running command as failed.
-SERVICE_RESTART_CLOSE_CODE = 1012
 
 _background_tasks: set[asyncio.Task[Any]] = set()
 
@@ -121,39 +113,14 @@ async def _apply_remote_stop(reason: str, source: str) -> dict[str, Any]:
 	}
 
 
-async def current_stop_state() -> dict[str, Any]:
-	"""Whether the robot is stopped now, so a client reconnecting after a dropped socket learns
-	that its own dead-man (or anyone's stop) fired while it was away."""
-	if get_operating_mode() == OperatingMode.mock:
-		return {"stopped": False, "stop_code": None}
-	try:
-		worker = await get_robot_worker()
-	except ValueError:
-		return {"stopped": False, "stop_code": None}
-	is_stopped = getattr(worker, "_is_emergency_stopped", False) is True
-	return {"stopped": is_stopped, "stop_code": getattr(worker, "_emergency_stop_code", None) if is_stopped else None}
-
-
-def clamp_deadman_ms(value: Any) -> int:
-	try:
-		ms = int(value)
-	except (TypeError, ValueError):
-		return DEADMAN_DEFAULT_MS
-	return max(DEADMAN_MIN_MS, min(DEADMAN_MAX_MS, ms))
-
-
 class RemoteStopSession:
-	"""One remote stop WebSocket. Client messages (JSON text):
-	{"type": "stop"}; {"type": "heartbeat", "seq": n}; {"type": "supervise", "deadman_ms": n};
-	{"type": "release"}. Supervision arms the dead-man; release disarms it before a clean close."""
+	"""One remote stop WebSocket. Client messages (JSON text): {"type": "stop"}, and
+	{"type": "heartbeat", "seq": n} as a keepalive that is echoed back."""
 
 	def __init__(self, websocket: WebSocket, user: Any) -> None:
 		self.websocket = websocket
 		self.user = user
 		self.label = getattr(user, "email", None) or f"user {getattr(user, 'id', '?')}"
-		self.supervised = False
-		self.window_s = DEADMAN_DEFAULT_MS / 1000
-		self.last_beat = time.monotonic()
 		self._send_lock = asyncio.Lock()
 
 	async def _send(self, payload: dict[str, Any]) -> None:
@@ -210,41 +177,13 @@ class RemoteStopSession:
 		)
 		self._audit(request_body, 200, result)
 
-	async def _trip(self, cause: str) -> None:
-		self.supervised = False
-		reason = (
-			f"Remote stop: supervisor heartbeat lost ({self.label})"
-			if cause == "heartbeat_lost"
-			else f"Remote stop: supervisor connection lost ({self.label})"
-		)
-		logger.warning("Remote stop dead-man tripped", extra={"cause": cause, "user": self.label})
-		# Shielded with its reply and audit row: the session may close while it runs.
-		await asyncio.shield(_spawn(self._stop(reason, f"deadman:{cause}", {"type": "deadman", "cause": cause})))
-
-	async def _watch(self) -> None:
-		while True:
-			await asyncio.sleep(WATCHDOG_TICK_S)
-			if self.supervised is True and time.monotonic() - self.last_beat > self.window_s:
-				await self._trip("heartbeat_lost")
-
 	async def run(self) -> None:
-		await self._send({"type": "ready", "supervised": False, "deadman_ms": DEADMAN_DEFAULT_MS, **await current_stop_state()})
-		watchdog = asyncio.create_task(self._watch())
-		try:
-			while True:
-				message = await self.websocket.receive()
-				if message["type"] == "websocket.disconnect":
-					code = message.get("code", 1000)
-					if self.supervised is True:
-						if code == SERVICE_RESTART_CLOSE_CODE:
-							logger.info("Remote stop session closed by the service restart; no dead-man trip")
-						else:
-							watchdog.cancel()
-							await self._trip("disconnected")
-					return
-				await self._handle(message.get("text"))
-		finally:
-			watchdog.cancel()
+		await self._send({"type": "ready"})
+		while True:
+			message = await self.websocket.receive()
+			if message["type"] == "websocket.disconnect":
+				return
+			await self._handle(message.get("text"))
 
 	async def _handle(self, text: Optional[str]) -> None:
 		try:
@@ -255,22 +194,6 @@ class RemoteStopSession:
 		if kind == "stop":
 			await asyncio.shield(_spawn(self._stop(f"Remote stop pressed ({self.label})", "ws", {"type": "stop"})))
 		elif kind == "heartbeat":
-			self.last_beat = time.monotonic()
 			await self._send({"type": "heartbeat", "seq": data.get("seq"), "server_time": time.time()})
-		elif kind == "supervise":
-			ms = clamp_deadman_ms(data.get("deadman_ms", DEADMAN_DEFAULT_MS))
-			self.window_s = ms / 1000
-			self.last_beat = time.monotonic()
-			self.supervised = True
-			logger.info("Remote stop supervision armed", extra={"user": self.label, "deadman_ms": ms})
-			await self._send({"type": "supervising", "deadman_ms": ms})
-			self._audit({"type": "supervise", "deadman_ms": ms}, 200, {"supervised": True})
-		elif kind == "release":
-			was_supervised = self.supervised
-			self.supervised = False
-			await self._send({"type": "released"})
-			if was_supervised is True:
-				logger.info("Remote stop supervision released", extra={"user": self.label})
-				self._audit({"type": "release"}, 200, {"supervised": False})
 		else:
 			await self._send({"type": "error", "code": "bad_request", "message": ""})

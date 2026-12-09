@@ -1,7 +1,8 @@
 // Remote stop: a software stop for a supervisor away from the machine. Not an emergency stop.
 // The socket is opened ahead of time so a press costs one frame on an open connection; the
-// HTTP route is the fallback when the socket is down or does not answer in time. The socket is
-// never supervised here: a reload or a throttled background tab must not stop the robot.
+// button is disabled while it is down. The HTTP route covers a socket that does not answer in
+// time. A dropped socket never stops the robot.
+import { writable } from 'svelte/store';
 import { apiFetch, buildAuthenticatedWsUrl } from './api';
 import { ensureValidToken, isAuthenticated } from './auth';
 
@@ -11,6 +12,7 @@ const KEEPALIVE_MS = 15000;
 const RECONNECT_MAX_MS = 5000;
 
 let socket: WebSocket | null = null;
+export const isRemoteStopConnected = writable(false);
 let ackWaiters: Array<(acked: boolean) => void> = [];
 
 function settleAcks(acked: boolean): void {
@@ -43,6 +45,7 @@ export function connectRemoteStop(): () => void {
 		socket = ws;
 		ws.onopen = () => {
 			retryMs = 500;
+			isRemoteStopConnected.set(true);
 			keepalive = setInterval(() => {
 				if (ws.readyState === WebSocket.OPEN) {
 					ws.send(JSON.stringify({ type: 'heartbeat' }));
@@ -68,6 +71,7 @@ export function connectRemoteStop(): () => void {
 			}
 			if (socket === ws) {
 				socket = null;
+				isRemoteStopConnected.set(false);
 			}
 			settleAcks(false);
 			if (closed === false) {
@@ -86,6 +90,7 @@ export function connectRemoteStop(): () => void {
 		}
 		socket?.close(1000);
 		socket = null;
+		isRemoteStopConnected.set(false);
 	};
 }
 
@@ -103,15 +108,16 @@ function waitForAck(): Promise<boolean> {
 	});
 }
 
-/** Stop all motion: over the open socket, else (or without an answer in time) over HTTP. */
+/** Stop all motion over the open socket; over HTTP when the socket does not answer in time. */
 export async function pressRemoteStop(): Promise<void> {
 	const ws = socket;
-	if (ws !== null && ws.readyState === WebSocket.OPEN) {
-		const ack = waitForAck();
-		ws.send(JSON.stringify({ type: 'stop' }));
-		if (await ack) {
-			return;
-		}
+	if (ws === null || ws.readyState !== WebSocket.OPEN) {
+		throw new Error('');
+	}
+	const ack = waitForAck();
+	ws.send(JSON.stringify({ type: 'stop' }));
+	if (await ack) {
+		return;
 	}
 	await apiFetch('/robot/remote-stop', { method: 'POST' });
 }

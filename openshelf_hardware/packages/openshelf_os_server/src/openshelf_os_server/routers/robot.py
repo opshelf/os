@@ -1387,9 +1387,8 @@ async def remote_stop(
 @router.websocket("/remote-stop/ws")
 async def remote_stop_socket(websocket: WebSocket) -> None:
     """Remote stop channel. Authenticate with `?token=` or a bearer header; needs `robot:control`
-    (close 4401 / 4403). Send `{"type":"stop"}` to stop, `{"type":"supervise","deadman_ms":1500}`
-    to arm the dead-man (heartbeats `{"type":"heartbeat","seq":n}` must then arrive within the
-    window, and a dropped socket stops the robot), and `{"type":"release"}` before a clean close."""
+    (close 4401 / 4403). Send `{"type":"stop"}` to stop; `{"type":"heartbeat","seq":n}` is a
+    keepalive echoed back. A dropped socket does not stop the robot."""
     await websocket.accept()
     user = await get_websocket_user(websocket)
     if user is None:

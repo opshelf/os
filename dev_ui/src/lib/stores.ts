@@ -9,8 +9,6 @@ export type WorkerStatusPayload = {
 	queued_operations?: Array<{ command?: Record<string, unknown>; timestamp?: string }>;
 	is_emergency_stopped?: boolean;
 	emergency_stop_reason?: string | null;
-	// 'remote_stop' for a remote stop, 'emergency_stop' for the physical button
-	emergency_stop_code?: string | null;
 	needs_home?: boolean;
 	needs_home_reason?: string | null;
 	needs_home_axes?: string[];
