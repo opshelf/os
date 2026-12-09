@@ -10,6 +10,7 @@ from typing import Any, AsyncIterator, Awaitable, Callable, Dict, Iterable, Lite
 from hardware.controller import SharedModbusController as Controller
 from hardware.curtain import MotionSafetyInterlock
 from hardware.motor import MotorStatus
+from hardware.scale import ScaleReading
 from openshelf_os.cabinet import Cabinet
 from openshelf_os.common import AxisCoordinate, ConfigError, load_config_file, CONFIG_PATH, resolve_grid_path
 from openshelf_os.demo_side_rename import migrate_demo_side_rename
@@ -2176,7 +2177,7 @@ class Robot:
             raise ConfigError("The scale is not available on this machine.")
         return self._io._scale
 
-    async def get_scale_data(self) -> Dict[str, Any]:
+    async def get_scale_data(self) -> ScaleReading:
         return await self._require_scale().read_weight_data()
 
     async def get_scale_calibration_status(self) -> Dict[str, Any]:

@@ -149,7 +149,7 @@ async def is_io_box_occupied(worker: RobotWorker) -> bool:
         )
         return occupied
     try:
-        weight = abs(float((await worker.get_scale_data())["weight"]))
+        weight = (await worker.get_scale_data()).weight
     except Exception as exc:
         logger.warning("Scale read failed during IO box check; treating as empty: %s", exc, exc_info=exc)
         log_io_box_guard(logger, "bin", "read_failed")

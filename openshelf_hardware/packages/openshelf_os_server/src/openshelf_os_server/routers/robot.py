@@ -45,6 +45,7 @@ from openshelf_os.robot.core import POWER_CYCLE_HOLD_S, V24_POWER_RAILS
 from openshelf_os.robot.y_descent_trial import run_descent_trial
 from hardware.exceptions import MotorConfigError
 from hardware.motor import Motor, Y_MIN_TARGET_MM
+from hardware.scale import ScaleRawRegisters, ScaleStatusFlags
 from openshelf_os.robot.worker import (
     SCALE_OCCUPIED_THRESHOLD_GRAMS,
     TRAY_ON_TOOL_ALLOWED_COMMANDS,
@@ -129,8 +130,8 @@ class ScannerStatusResponse(BaseModel):
 class ScaleReadingResponse(BaseModel):
     weight_grams: float = Field(description="Live gross scale reading in grams")
     decimal_position: int
-    status: dict[str, bool | int]
-    raw_registers: dict[str, int]
+    status: ScaleStatusFlags
+    raw_registers: ScaleRawRegisters
 
 
 class ScaleCalibrationStatusResponse(BaseModel):
@@ -1038,7 +1039,7 @@ async def _ensure_io_box_clear(worker: RobotWorker, request_id: str | None) -> N
             )
         else:
             scale_data = await worker.get_scale_data()
-            weight = abs(scale_data["weight"])
+            weight = scale_data.weight
             occupied = weight > SCALE_OCCUPIED_THRESHOLD_GRAMS
             log_io_box_guard(
                 logger,
@@ -1617,11 +1618,12 @@ async def simulate_io_box(request: IoBoxSimulationRequest) -> SuccessResponse:
     "/debug/scale",
     dependencies=[Depends(get_current_user)],
     summary="Read live scale registers",
-    responses=response_docs(model=ScaleReadingResponse, errors=(401, 404, 503)),
+    response_model=ScaleReadingResponse,
+    responses=response_docs(errors=(401, 404, 503)),
 )
 async def get_scale_reading(
     worker: RobotWorker | None = Depends(get_command_worker_for_mode),
-) -> dict:
+) -> ScaleReadingResponse:
     """Read live scale registers.
 
     Reads current scale weight in grams, stability/validity flags, decimal position, and raw
@@ -1630,19 +1632,21 @@ async def get_scale_reading(
     communication failure returns `503`.
     """
     if get_operating_mode() == OperatingMode.mock:
-        return {"weight_grams": 350.0, "decimal_position": 1,
-                "status": {"stable": True, "valid": True, "zero": False, "overload": False, "raw": 17},
-                "raw_registers": {"weight_hi": 0, "weight_lo": 3500, "decimals": 1, "status": 17}}
+        return ScaleReadingResponse(
+            weight_grams=350.0,
+            decimal_position=1,
+            status=ScaleStatusFlags(stable=True, zero=False, overload=False, valid=True, raw=17),
+            raw_registers=ScaleRawRegisters(weight_hi=0, weight_lo=3500, decimals=1, status=17),
+        )
     try:
         assert worker is not None
         data = await worker.get_scale_data()
-        weight_abs = abs(data["weight"])
-        return {
-            "weight_grams": weight_abs,
-            "decimal_position": data["decimal_position"],
-            "status": data["status"],
-            "raw_registers": data["raw_registers"],
-        }
+        return ScaleReadingResponse(
+            weight_grams=data.weight,
+            decimal_position=data.decimal_position,
+            status=data.status,
+            raw_registers=data.raw_registers,
+        )
     except ConfigError as exc:
         _raise_scale_config_error(exc)
     except Exception as exc:

@@ -49,6 +49,7 @@ from openshelf_os.barcode_service import (
     describe_missing_scanner,
 )
 from hardware.exceptions import MotorSafetyStopError
+from hardware.scale import ScaleReading
 from openshelf_os.exceptions import (
     GripVerificationError,
     MotionInvariantError,
@@ -606,7 +607,7 @@ class RobotWorker:
     def drain_motor_time(self) -> float:
         return self._robot.drain_motor_time()
 
-    async def get_scale_data(self) -> Dict[str, Any]:
+    async def get_scale_data(self) -> ScaleReading:
         async with self._scale_lock:
             return await self._robot.get_scale_data()
 
@@ -702,7 +703,7 @@ class RobotWorker:
                 return None
             try:
                 data = await asyncio.wait_for(self.get_scale_data(), SCALE_PRE_RETRIEVE_READ_TIMEOUT_SECONDS)
-                weight = abs(float(data["weight"]))
+                weight = data.weight
             except Exception as err:
                 # Where the pre-extend check enforces, an unread box would be refused there anyway,
                 # after a full pick and travel; refuse it here instead.
@@ -725,35 +726,20 @@ class RobotWorker:
         self._latest_scale_status = None
         self._latest_scale_status_monotonic = None
 
-    def _build_scale_status_from_data(self, data: Dict[str, Any]) -> ScaleStatus:
-        status_payload = data.get("status") if isinstance(data.get("status"), dict) else {}
-        raw_weight = data.get("weight")
-        weight_grams: Optional[float] = None
-
-        if raw_weight is not None:
-            try:
-                weight_grams = abs(float(raw_weight))
-            except (TypeError, ValueError):
-                weight_grams = None
-
-        decimal_position = data.get("decimal_position")
-        if decimal_position is not None:
-            try:
-                decimal_position = int(decimal_position)
-            except (TypeError, ValueError):
-                decimal_position = None
+    def _build_scale_status_from_data(self, data: ScaleReading) -> ScaleStatus:
+        weight_grams = data.weight
 
         return ScaleStatus(
             enabled=True,
             available=True,
             weight_grams=weight_grams,
-            stable=status_payload.get("stable") is True,
-            valid=status_payload.get("valid") is True,
-            overload=status_payload.get("overload") is True,
-            zero=status_payload.get("zero") is True,
-            occupied=weight_grams is not None and weight_grams > SCALE_OCCUPIED_THRESHOLD_GRAMS,
+            stable=data.status.stable,
+            valid=data.status.valid,
+            overload=data.status.overload,
+            zero=data.status.zero,
+            occupied=weight_grams > SCALE_OCCUPIED_THRESHOLD_GRAMS,
             threshold_grams=SCALE_OCCUPIED_THRESHOLD_GRAMS,
-            decimal_position=decimal_position,
+            decimal_position=data.decimal_position,
             updated_at=datetime.now(timezone.utc).isoformat(),
         )
 
