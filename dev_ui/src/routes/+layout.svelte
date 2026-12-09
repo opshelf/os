@@ -44,6 +44,7 @@
 	// the first row fits the robot's 1024px wide screen
 	const moreLinks: NavLink[] = [
 		{ href: '/scale', label: 'scale' },
+		{ href: '/lasers', label: 'lasers' },
 		{ href: '/sizer', label: 'sizer', requiresSizer: true },
 		{ href: '/scanner', label: 'scanner' },
 		{ href: '/printer', label: 'printer' },

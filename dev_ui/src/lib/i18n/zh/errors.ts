@@ -314,6 +314,7 @@ export const ZH_ERRORS: Record<string, string> = {
 	'label_not_target_item': '扫描的标签不是要取出的物品。',
 	'laser_calibration_scope_conflict': '激光自动校准已按其他范围运行。',
 	'laser_start_failed': '激光未启动。检查其连接。',
+	'laser_tray_start_failed': '托盘激光未启动。检查其连接。',
 	'light_curtain_start_failed': '安全光栅未启动。检查其连接。',
 	'motor_bus_connect_failed': '电机总线未连接。检查线缆和电源。',
 	'motor_bus_offline': '电机总线未连接。',

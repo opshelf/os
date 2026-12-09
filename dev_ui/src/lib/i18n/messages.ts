@@ -16,6 +16,7 @@ import { zhCalibrationA } from './zh/calibration-a.ts';
 import { zhCalibrationB } from './zh/calibration-b.ts';
 import { zhScaleSizer } from './zh/scale-sizer.ts';
 import { zhTools } from './zh/tools.ts';
+import { zhLasers } from './zh/lasers.ts';
 import { ZH_BACKEND, ZH_ERRORS } from './zh/errors.ts';
 
 export type Lang = 'en' | 'zh';
@@ -36,7 +37,8 @@ export const ZH_FRAGMENTS: Record<string, Record<string, string>> = {
 	'calibration-a': zhCalibrationA,
 	'calibration-b': zhCalibrationB,
 	'scale-sizer': zhScaleSizer,
-	tools: zhTools
+	tools: zhTools,
+	lasers: zhLasers
 };
 
 export const ZH_TEXT: Record<string, string> = Object.assign({}, ...Object.values(ZH_FRAGMENTS), ZH_BACKEND);
