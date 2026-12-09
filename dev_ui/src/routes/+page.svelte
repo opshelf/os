@@ -452,18 +452,13 @@
 						</td>
 					</tr>
 					<tr>
-						<td class="label-cell">{t('sentry error reporting')}</td>
+						<td class="label-cell">{t('sentry reporting')}</td>
 						<td class="value-cell">
 							<div class="status-action-cell">
 								<span
 									>{sentryReporting === null
 										? t('loading...')
-										: t(
-												sentryReporting.initialized
-													? '{state}'
-													: '{state} (sdk not initialized)',
-												{ state: t(sentryReporting.enabled ? 'enabled' : 'disabled') }
-											)}</span
+										: t(sentryReporting.enabled ? 'enabled' : 'disabled')}</span
 								>
 								<button
 									disabled={sentryReporting === null || isUpdatingSentryReporting === true}
