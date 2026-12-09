@@ -1,8 +1,8 @@
 """Cabinet door latches and the door monitor that feeds the robot's safety guard.
 
 The cabinet has a top and a bottom door, each with an electric latch (an unlock output)
-and a door-closed switch (an input). Releasing pulses the unlock outputs briefly and then
-returns them to passive, so the latches hold again as soon as the doors are shut.
+and a door-closed switch (an input). Releasing pulses each unlock output in turn and then
+returns it to passive, so the latches hold again as soon as the doors are shut.
 """
 
 from __future__ import annotations
@@ -221,16 +221,18 @@ class Cabinet:
         return self.get_status()
 
     async def release(self) -> dict[str, dict[str, bool]]:
-        """Pulse both latches open, then return them to passive and report the status.
+        """Pulse each latch open in turn, top then bottom, and report the status.
 
-        The pulse lasts `_release_pulse_s`. Every latch is returned to passive however the
-        pulse ends: cancelled, or cut short by a failed unlock write.
+        Each pulse lasts `_release_pulse_s` and ends before the next begins, so the two
+        latches never draw current at the same time. Every latch is returned to passive
+        however the release ends: cancelled, or cut short by a failed write.
         """
         door_latches = self._require_door_latches()
         try:
             for door_latch in door_latches.values():
                 door_latch.release()
-            await asyncio.sleep(self._release_pulse_s)
+                await asyncio.sleep(self._release_pulse_s)
+                door_latch.set_passive()
         finally:
             self._set_latches_passive(door_latches)
         return self.get_status()

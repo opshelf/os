@@ -1,3 +1,4 @@
+import asyncio
 from types import SimpleNamespace
 
 import pytest
@@ -36,22 +37,51 @@ def make_cabinet(**pins: Pin) -> Cabinet:
     return cabinet
 
 
-async def test_failed_unlock_write_returns_every_latch_to_passive() -> None:
+async def test_release_never_energizes_both_latches_at_once() -> None:
+    top, bottom = Pin(), Pin()
+    pulsed: list[str] = []
+
+    def recording(name: str, pin: Pin):
+        def write(value: bool) -> None:
+            pin.value = value
+            assert not (top.value and bottom.value), "both latches energized together"
+            if value:
+                pulsed.append(name)
+
+        return write
+
+    top.write = recording("top", top)
+    bottom.write = recording("bottom", bottom)
+    cabinet = make_cabinet(cabinet_top_unlock=top, cabinet_bot_unlock=bottom)
+
+    await cabinet.release()
+
+    assert pulsed == ["top", "bottom"]
+    assert top.value is False and bottom.value is False
+
+
+async def test_cancelled_release_returns_the_energized_latch_to_passive() -> None:
     top = Pin()
-    cabinet = make_cabinet(cabinet_top_unlock=top, cabinet_bot_unlock=Pin(fail_writing=True))
+    cabinet = make_cabinet(cabinet_top_unlock=top)
+    cabinet._release_pulse_s = 10
+    task = asyncio.create_task(cabinet.release())
+    await asyncio.sleep(0)
+    assert top.value is True
 
-    with pytest.raises(OSError):
-        await cabinet.release()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
 
-    # The top latch was energized before the bottom write failed.
     assert top.value is False
 
 
 async def test_failed_passive_write_still_returns_the_other_latch_to_passive() -> None:
-    bottom = Pin()
-    cabinet = make_cabinet(cabinet_top_unlock=Pin(fail_writing=False), cabinet_bot_unlock=bottom)
+    bottom = Pin(True)
+    cabinet = make_cabinet(
+        cabinet_top_unlock=Pin(True, fail_writing=False), cabinet_bot_unlock=bottom
+    )
 
     with pytest.raises(OSError):
-        await cabinet.release()
+        await cabinet.set_passive()
 
     assert bottom.value is False
