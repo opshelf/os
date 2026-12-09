@@ -25,7 +25,7 @@ GAP_DEPTH_THRESHOLD_MM = 0.1
 class ShelfSurfaceEdge:
 	x_mm: float
 	y_mm: float
-	# Hole segments its probe rows found; None until probed, and for the seeded floor edge.
+	# Hole segments its probe rows found; None until probed.
 	candidate_count: int | None = None
 
 
@@ -107,12 +107,14 @@ def walk_shelf_edges_from_line(
 
 	An edge sits half a brim above the first gap under a confirmed run of material. A lone
 	non-positive bin inside material is a dropout, not a gap. A gap the size of a tray opening
-	whose material below ends within SHELF_FACE_BELOW_OPENING_MAX_MM is the opening, not the
-	space under the brim, so the edge moves to the end of that material.
+	with a confirmed run under it that ends within SHELF_FACE_BELOW_OPENING_MAX_MM, followed by
+	more than an opening's worth of gap, is the opening, not the space under the brim, so the
+	edge moves to the end of that run.
 
 	Returns the edges found so far and the index of the first position the walk would read
-	that `is_unobserved` rejects, or None once the walk completes. Positions the post-edge skip
-	jumps over are never reported.
+	that `is_unobserved` rejects, or None once the walk completes. Telling an opening from the
+	space under a brim reads up to two openings and a face past a run's end; positions the
+	post-edge skip jumps over beyond that are never reported.
 	"""
 	if len(depth_values) != len(y_positions):
 		raise ValueError("depth_values length does not match y_positions")
@@ -153,8 +155,23 @@ def walk_shelf_edges_from_line(
 
 		end_idx = findMaterialEnd(position_idx)
 
-		if end_idx >= count or abs(y_positions[position_idx] - y_positions[end_idx]) > SHELF_FACE_BELOW_OPENING_MAX_MM:
+		if (
+			end_idx >= count
+			or end_idx - position_idx < min_positive_run_length
+			or abs(y_positions[position_idx] - y_positions[end_idx]) > SHELF_FACE_BELOW_OPENING_MAX_MM
+		):
 			return None
+
+		# The face and brim under an opening end the shelf, so the space under them is longer than an
+		# opening. A short tray wall under a brim is followed by the tray's own opening instead.
+		bottom_y_mm = y_positions[end_idx - 1]
+		gap_idx = end_idx
+
+		while gap_idx < count and abs(bottom_y_mm - y_positions[gap_idx]) <= SHELF_OPENING_GAP_MAX_MM:
+			if isPositive(gap_idx) is True:
+				return None
+
+			gap_idx += 1
 
 		return end_idx
 

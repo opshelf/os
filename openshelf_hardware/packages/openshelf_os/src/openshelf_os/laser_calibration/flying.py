@@ -1702,8 +1702,8 @@ async def resolve_shelf_edges_from_line(
 
 	An empty bin holds no measurement, and the detector would otherwise read it as a gap that
 	closes the positive run, inventing an edge whose post-edge skip can hide a real shelf. Only
-	bins the edge walk would read are probed, so positions the post-edge skip jumps over stay
-	empty. Probed depths are written back into `depth_values`; a probe
+	bins the edge walk would read are probed, so positions the post-edge skip jumps over without
+	reading stay empty. Probed depths are written back into `depth_values`; a probe
 	that still reads nothing counts as a measured non-positive depth.
 	"""
 	resampled_indices: set[int] = set()

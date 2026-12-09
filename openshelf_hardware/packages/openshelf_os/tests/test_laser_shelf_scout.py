@@ -67,6 +67,23 @@ async def test_scout_keeps_the_edges_of_a_column_without_openings(post_edge_skip
 	assert edges == [1051.0, 849.0, 751.0, 601.0, 451.0, 299.0, 147.0, 1.0]
 
 
+# lb4-2's 247-shelf tray (10mm wall, 29mm opening, 19mm face and brim) under lb4a-4's 866-858 brim
+# at its 100mm pitch: the 37mm gap under that brim is opening-sized, but the short wall below it
+# is followed by the tray's own opening, not the space under a shelf.
+@pytest.mark.asyncio
+@pytest.mark.parametrize('post_edge_skip_mm', [80.0, 40.0, 0.0])
+async def test_scout_keeps_a_brim_whose_tray_below_starts_with_a_short_wall(post_edge_skip_mm: float) -> None:
+	material_mm = [(866.0, 858.0), (819.0, 809.0), (779.0, 760.0)]
+	depth_values = [
+		100.0 if any(bottom_mm <= y_mm <= top_mm for top_mm, bottom_mm in material_mm) else 0.0
+		for y_mm in SCOUT_Y_POSITIONS
+	]
+
+	edges = await _scout_edges(depth_values, post_edge_skip_mm)
+
+	assert edges == [849.0, 751.0]
+
+
 @pytest.mark.asyncio
 async def test_capture_shelf_candidates_reports_a_shelf_whose_probe_rows_find_no_hole(tmp_path: Path) -> None:
 	bounds = ScanBounds(x_min=0.0, x_max=200.0, y_min=0.0, y_max=1000.0)

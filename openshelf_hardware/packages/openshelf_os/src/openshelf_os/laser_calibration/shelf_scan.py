@@ -380,16 +380,16 @@ async def capture_shelf_candidates(
 				candidates=candidates,
 			)
 
-		# A scouted edge whose probe rows found nothing loses its whole shelf in the fine pass;
-		# report it instead of dropping it silently. The seeded floor edge is only a guess.
-		if shelf_edge is not lower_boundary_edge:
-			shelf_edge.candidate_count = len(candidates) - shelf_candidate_start_idx
+		# A shelf edge whose probe rows found nothing loses its whole shelf in the fine pass;
+		# report it instead of dropping it silently.
+		shelf_edge.candidate_count = len(candidates) - shelf_candidate_start_idx
 
-			if shelf_edge.candidate_count == 0:
-				print_status(
-					f"shelf_without_candidates shelf={shelf_idx}/{len(filtered_shelf_edges)} "
-					f"y={shelf_edge.y_mm:.2f}"
-				)
+		if shelf_edge.candidate_count == 0:
+			print_status(
+				f"shelf_without_candidates shelf={shelf_idx}/{len(filtered_shelf_edges)} "
+				f"y={shelf_edge.y_mm:.2f}"
+				+ (" seeded" if shelf_edge is lower_boundary_edge else "")
+			)
 
 	if len(horizontal_wall_depth_values) == 0:
 		return coarse_scan, 0.0, [], filtered_shelf_edges
