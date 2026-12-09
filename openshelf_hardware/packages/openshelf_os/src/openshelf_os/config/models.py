@@ -589,6 +589,14 @@ class LaserConfig(BaseModel):
         return self
 
 
+class TrayLaserConfig(LaserConfig):
+    """lb5-1 experiment (never merged): a second W9000 on the tool head for tray presence. Same
+    drive and registers as the calibration laser, a different measuring range, so only the Modbus
+    unit differs by default; it rides the calibration laser's bus."""
+
+    device_id: int = Field(10, ge=0, le=255)
+
+
 class ModbusBusConfig(BaseModel):
     port: str = Field(..., min_length=1)
     baudrate: int = Field(..., gt=0)
@@ -727,6 +735,7 @@ class Tool(BaseModel):
     gripper: Gripper = Field(default_factory=Gripper)
     motion_invariants: MotionInvariants = Field(default_factory=MotionInvariants)
     laser: LaserConfig = Field(default_factory=LaserConfig)  # type: ignore[arg-type]
+    laser_tray: TrayLaserConfig = Field(default_factory=TrayLaserConfig)  # type: ignore[arg-type]
 
     @model_validator(mode="after")
     def _validate_pickup_positions_within_motor_limits(self) -> "Tool":

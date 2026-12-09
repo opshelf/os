@@ -73,6 +73,18 @@ def config_requirement_issues(config: RootConfig, requirements: Optional[List[st
         elif config.robot.bus.laser is None:
             issues.append(("robot.bus.laser", "robot.bus.laser is required when robot.tool.laser.enabled is True"))
 
+    # lb5-1 experiment (never merged): the tray laser rides the calibration laser's bus.
+    if config.robot.tool.laser_tray.enabled is True:
+        if config.robot.bus is None:
+            issues.append(("robot.bus", "robot.bus is required when robot.tool.laser_tray.enabled is True"))
+        elif config.robot.bus.laser is None:
+            issues.append(
+                (
+                    "robot.bus.laser",
+                    "robot.bus.laser is required when robot.tool.laser_tray.enabled is True",
+                )
+            )
+
     return issues
 
 

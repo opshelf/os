@@ -451,19 +451,28 @@ class Tool:
         self._laser_enabled = self._params.laser.enabled
         self._laser_ready = False
         self._laser = None
+        # lb5-1 experiment (never merged): a second W9000 on the tool head for tray presence.
+        self._laser_tray_enabled = self._params.laser_tray.enabled
+        self._laser_tray_ready = False
+        self._laser_tray = None
         self._failed_config_motors: List[Motor] = []
 
         if self._laser_enabled is True:
-            laser_cfg = self._params.laser
-            self._laser = LaserSensor(
-                modbus_controller=self._lasercontroller,
-                device_id=laser_cfg.device_id,
-                read_function_code=laser_cfg.read_function_code,
-                register_address=laser_cfg.register_address,
-                register_count=laser_cfg.register_count,
-                distance_register_index=laser_cfg.distance_register_index,
-                distance_scale_mm=laser_cfg.distance_scale_mm,
-            )
+            self._laser = self._build_laser(self._params.laser)
+
+        if self._laser_tray_enabled is True:
+            self._laser_tray = self._build_laser(self._params.laser_tray)
+
+    def _build_laser(self, laser_cfg: c.LaserConfig) -> LaserSensor:
+        return LaserSensor(
+            modbus_controller=self._lasercontroller,
+            device_id=laser_cfg.device_id,
+            read_function_code=laser_cfg.read_function_code,
+            register_address=laser_cfg.register_address,
+            register_count=laser_cfg.register_count,
+            distance_register_index=laser_cfg.distance_register_index,
+            distance_scale_mm=laser_cfg.distance_scale_mm,
+        )
 
     @property
     def carry_guard_status(self) -> str:
@@ -594,17 +603,35 @@ class Tool:
     async def _configure_laser_isolated(self, isolate: bool) -> None:
         if self._laser is None:
             self._logger.info("Laser disabled via config")
+        else:
+            self._emit_init("laser", "configuring")
+            try:
+                await self._laser.initialize()
+                self._laser_ready = True
+                self._emit_init("laser", "ready")
+            except Exception as e:
+                self._emit_init("laser", "failed", code="laser_start_failed")
+                if isolate is False:
+                    raise
+                self._logger.warning("init laser failed", exc_info=e)
+
+        await self._configure_tray_laser()
+
+    async def _configure_tray_laser(self) -> None:
+        """lb5-1 experiment (never merged). Its failure never blocks startup: the machine still
+        runs, and the dev UI lasers page reports the tray laser as not ready."""
+        if self._laser_tray is None:
+            self._logger.info("Tray laser disabled via config")
             return
-        self._emit_init("laser", "configuring")
+
+        self._emit_init("laser_tray", "configuring")
         try:
-            await self._laser.initialize()
-            self._laser_ready = True
-            self._emit_init("laser", "ready")
+            await self._laser_tray.initialize()
+            self._laser_tray_ready = True
+            self._emit_init("laser_tray", "ready")
         except Exception as e:
-            self._emit_init("laser", "failed", code="laser_start_failed")
-            if isolate is False:
-                raise
-            self._logger.warning("init laser failed", exc_info=e)
+            self._emit_init("laser_tray", "failed", code="laser_tray_start_failed")
+            self._logger.warning("init tray laser failed", exc_info=e)
 
     async def configure(self, isolate: bool = False, home_on_init: bool = True) -> bool:
         """Configure the tool drives and gripper; True when it also homed the tool axes."""
@@ -966,6 +993,16 @@ class Tool:
     # ------------------------------------------------------------------ #
     #  Laser
     # ------------------------------------------------------------------ #
+
+    def laser_sensors(self) -> List[tuple[str, LaserSensor, bool]]:
+        """(component, sensor, ready) for every fitted laser, calibration laser first. Feeds the
+        lb5-1 tray-laser experiment page; nothing else reads it."""
+        fitted: List[tuple[str, LaserSensor, bool]] = []
+        if self._laser is not None:
+            fitted.append(("laser", self._laser, self._laser_ready))
+        if self._laser_tray is not None:
+            fitted.append(("laser_tray", self._laser_tray, self._laser_tray_ready))
+        return fitted
 
     async def get_laser_distance(self, *, timeout_s: Optional[float] = None) -> Optional[float]:
         if self._laser_enabled is False or self._laser is None:

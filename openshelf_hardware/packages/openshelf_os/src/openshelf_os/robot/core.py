@@ -300,8 +300,7 @@ class Robot:
         if scale_enabled is True and self._scalebus is not self._motorbus:
             names.append("scale_bus")
 
-        laser_config = self._config.get("robot.tool.laser", None)
-        laser_enabled = getattr(laser_config, "enabled", False) if laser_config is not None else False
+        laser_enabled = self._any_tool_laser_enabled()
         if (
             laser_enabled is True
             and self._laserbus is not self._motorbus
@@ -316,6 +315,8 @@ class Robot:
             names.append(str(motor["name"]))
         if self._tool._laser is not None:
             names.append("laser")
+        if self._tool._laser_tray is not None:
+            names.append("laser_tray")
         for motor in info.get("io", []):
             names.append(str(motor["name"]))
         if getattr(self._io, "_scale_enabled", False) is True:
@@ -326,6 +327,15 @@ class Robot:
             names.append("cabinet")
 
         return names
+
+    def _any_tool_laser_enabled(self) -> bool:
+        """Either tool-head laser needs the laser bus (lb5-1 adds the tray laser)."""
+        for key in ("robot.tool.laser", "robot.tool.laser_tray"):
+            section = self._config.get(key, None)
+            if getattr(section, "enabled", False) is True:
+                return True
+
+        return False
 
     def _is_curtain_enabled(self) -> bool:
         io_params = getattr(self._io, "_params", None)
@@ -345,8 +355,7 @@ class Robot:
 
         io_scale_config = self._config.get("robot.io.scale", None)
         scale_enabled = getattr(io_scale_config, "enabled", True) if io_scale_config is not None else True
-        laser_config = self._config.get("robot.tool.laser", None)
-        laser_enabled = getattr(laser_config, "enabled", False) if laser_config is not None else False
+        laser_enabled = self._any_tool_laser_enabled()
 
         scale_bus_ready = True
         if scale_enabled is True:
