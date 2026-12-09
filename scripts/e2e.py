@@ -45,11 +45,10 @@ robot state and stops. It never homes after a crash, emergency stop, tray on the
 safety trip; a person checks the machine first. Ctrl-C does the same.
 
 Remote stop: once the device name is confirmed it opens the device's remote stop socket
-(scripts/remote_stop.py) and arms it before anything moves: Space or Esc stops all motion at once,
-and a dropped connection or a hung script stops the robot after --deadman-ms. It is a software
-stop for a supervisor watching remotely, not an emergency stop, and never replaces the person at
+(scripts/remote_stop.py) and keeps it open before anything moves: Space or Esc stops all motion at
+once. A dropped connection does not stop the robot. It is a software stop for a supervisor watching remotely, not an emergency stop, and never replaces the person at
 the machine. After a remote stop the run ends without homing. The device must run an os with
-/api/robot/remote-stop/ws (with --deploy it is armed once the deploy lands); --no-remote-stop
+/api/robot/remote-stop/ws (with --deploy it opens once the deploy lands); --no-remote-stop
 runs without it.
 
 Deploy (--deploy BRANCH[@SHA]): the branch must be pushed to origin. The device checkout
@@ -775,36 +774,32 @@ class Run:
         if typed != self.args.device:
             raise Refused("confirmation did not match; nothing moved")
 
-    def arm_remote_stop(self, *, before_deploy: bool = False) -> None:
+    def open_remote_stop(self, *, before_deploy: bool = False) -> None:
         if self.args.no_remote_stop or self.remote_stop is not None or (self.local and self.mock):
             return
         assert self.api is not None
         token = self.api.headers.get("Authorization", "").removeprefix("Bearer ") or None
-        guard = RemoteStop(self.api.base_url, token, deadman_ms=self.args.deadman_ms)
+        guard = RemoteStop(self.api.base_url, token)
         try:
             guard.start()
         except OSError as exc:
             if before_deploy:
-                self.say(f"remote stop unavailable before the deploy ({exc}); arming it once the deploy lands")
+                self.say(f"remote stop unavailable before the deploy ({exc}); opening it once the deploy lands")
                 return
             raise Refused(
                 f"remote stop unavailable ({exc}); the device needs /api/robot/remote-stop/ws, or pass --no-remote-stop"
             ) from exc
-        guard.arm()
         self.remote_stop = guard
         self.api.remote_stop = guard
 
-    def release_remote_stop(self) -> None:
+    def close_remote_stop(self) -> None:
         guard = self.remote_stop
         if guard is None:
             return
         if self.api is not None:
             self.api.remote_stop = None
         guard.close()
-        self.report["remote_stop"] = {
-            "stopped": guard.stop_reason,
-            "unsupervised_gaps_s": [round(gap, 1) for gap in guard.unsupervised_gaps],
-        }
+        self.report["remote_stop"] = {"stopped": guard.stop_reason}
         self.remote_stop = None
 
     def deploy(self) -> None:
@@ -1191,13 +1186,13 @@ class Run:
                 self.report["result"] = "preflight passed"
                 return 0
             self.confirm()
-            self.arm_remote_stop(before_deploy=bool(args.deploy))
+            self.open_remote_stop(before_deploy=bool(args.deploy))
             if args.deploy:
                 if self.device is None:
                     raise Refused("--deploy needs a device, not --api")
                 self.deploy()
                 self.preflight()
-                self.arm_remote_stop()
+                self.open_remote_stop()
             for name, action in self.plan():
                 self.moved = True
                 self.run_step(name, action)
@@ -1238,8 +1233,7 @@ class Run:
             if code == 0 and any(r["status"] == "regression" for r in rows):
                 code = 2
                 self.report["result"] = "passed with timing regression"
-            # Release supervision before the tunnel goes, or the dropped socket stops the robot.
-            self.release_remote_stop()
+            self.close_remote_stop()
             self.report["finished_at"] = now_iso()
             self.write_report()
             if self.device is not None:
@@ -1300,7 +1294,6 @@ def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
     parser.add_argument("--remote", default=os.environ.get("OPSHELF_REMOTE") or default_remote(), help="provision remote helper")
     parser.add_argument("--out-dir", default=str(SCRATCH), help=f"baseline and report directory (default {SCRATCH})")
     parser.add_argument("--no-remote-stop", action="store_true", help="run without the remote stop (devices without /api/robot/remote-stop/ws)")
-    parser.add_argument("--deadman-ms", type=int, default=1500, help="remote stop dead-man window: no heartbeat for this long stops the robot")
     parser.add_argument("--api", help="talk to this API URL directly instead of a device (local development or mock API)")
     parser.add_argument("--email", help="sign in as this user (needed by an authenticated API, e.g. mock mode)")
     parser.add_argument("--pin", default=os.environ.get("OPSHELF_PIN"), help="PIN for --email (or OPSHELF_PIN)")

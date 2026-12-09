@@ -7,20 +7,18 @@ replaces the physical e-stop or a person at the machine.
 It keeps the device's remote stop WebSocket (/api/robot/remote-stop/ws) open before any motion,
 reads the terminal in cbreak mode on a thread, and sends the stop the moment Space or Esc is
 pressed (HTTP POST /api/robot/remote-stop when the socket is down). Ctrl-C keeps its meaning:
-cbreak leaves SIGINT to the calling script. Armed (supervised), it heartbeats every quarter of the
-dead-man window, so a dropped connection or a hung script stops the robot on the server side.
-After any stop, `check()` raises RemoteStopped and the calling script must not move the robot.
+cbreak leaves SIGINT to the calling script. A dropped connection or a hung script does not stop
+the robot. After any stop, `check()` raises RemoteStopped and the calling script must not move
+the robot.
 
 As a module:
 
     with RemoteStop("http://127.0.0.1:18000", token=None) as guard:
-        guard.arm()            # supervised from here on
         ...                    # call guard.check() between steps
-        guard.release()        # before a clean exit; closing also releases
 
 As a stop pad (no motion of its own):
 
-    scripts/remote_stop.py --api-url http://127.0.0.1:18000 [--supervise] [--deadman-ms 1500]
+    scripts/remote_stop.py --api-url http://127.0.0.1:18000
 """
 
 from __future__ import annotations
@@ -43,7 +41,6 @@ from typing import Any, Callable, Optional
 
 WS_PATH = "/api/robot/remote-stop/ws"
 HTTP_PATH = "/api/robot/remote-stop"
-DEADMAN_DEFAULT_MS = 1500
 STOP_KEYS = {b" ": "space", b"\x1b": "esc"}
 CONNECT_TIMEOUT_S = 5.0
 HTTP_TIMEOUT_S = 5.0
@@ -51,6 +48,8 @@ HTTP_TIMEOUT_S = 5.0
 # accepts the frame and never answers).
 ACK_TIMEOUT_S = 0.3
 RECONNECT_MAX_S = 2.0
+# Keeps proxies (relay nginx, ssh tunnel) from closing an idle socket.
+KEEPALIVE_S = 10.0
 
 
 class RemoteStopped(BaseException):
@@ -163,25 +162,19 @@ class RemoteStop:
 		api_url: str,
 		token: Optional[str] = None,
 		*,
-		deadman_ms: int = DEADMAN_DEFAULT_MS,
 		keyboard: bool = True,
 		log: Callable[[str], None] = lambda line: print(line, file=sys.stderr, flush=True),
 	) -> None:
 		self.api_url = api_url.rstrip("/")
 		self.token = token
-		self.deadman_ms = deadman_ms
 		self.keyboard = keyboard
 		self.log = log
 		self.stopped = threading.Event()
 		self.stop_reason: Optional[str] = None
-		self.supervised = False
-		# Time without an open socket while armed: the dead-man could not cover it.
-		self.unsupervised_gaps: list[float] = []
 		self._socket: Optional[_Socket] = None
 		self._connected = threading.Event()
 		self._closing = threading.Event()
 		self._pending_stop_at: Optional[float] = None
-		self._wake = threading.Event()
 		self._threads: list[threading.Thread] = []
 		self._tty_state: Any = None
 
@@ -200,30 +193,14 @@ class RemoteStop:
 		if not self._connected.wait(wait_s):
 			self.close()
 			raise ConnectionError(f"remote stop socket did not open at {self.api_url}{WS_PATH}")
-		self._spawn(self._heartbeat_loop, "remote-stop-heartbeat")
+		self._spawn(self._keepalive_loop, "remote-stop-keepalive")
 		if self.keyboard:
 			self._start_keyboard()
 
-	def arm(self) -> None:
-		"""Supervised mode: missed heartbeats or a dropped socket stop the robot."""
-		self.supervised = True
-		self._send({"type": "supervise", "deadman_ms": self.deadman_ms})
-		self._wake.set()
-		self.log(f"remote stop armed: Space or Esc stops the robot; dead-man {self.deadman_ms} ms")
-
-	def release(self) -> None:
-		"""Leave supervised mode before a clean exit, so closing does not stop the robot."""
-		if self.supervised:
-			self.supervised = False
-			self._send({"type": "release"})
-
 	def close(self) -> None:
-		self.release()
 		self._closing.set()
-		self._wake.set()
 		sock = self._socket
 		if sock is not None:
-			time.sleep(0.05)  # let the release frame go out before the close
 			sock.close()
 		self._restore_tty()
 
@@ -284,26 +261,18 @@ class RemoteStop:
 
 	def _socket_loop(self) -> None:
 		backoff = 0.2
-		lost_at: Optional[float] = None
 		while not self._closing.is_set():
 			try:
 				sock = _Socket(self.api_url, self.token)
 			except OSError as exc:
-				if lost_at is None and self.supervised:
-					lost_at = time.monotonic()
 				self.log(f"remote stop socket: {exc}; retrying")
 				time.sleep(backoff)
 				backoff = min(backoff * 2, RECONNECT_MAX_S)
 				continue
 			backoff = 0.2
+			if self._connected.is_set():
+				self.log("remote stop socket back")
 			self._socket = sock
-			if self.supervised:
-				self._send({"type": "supervise", "deadman_ms": self.deadman_ms})
-			if lost_at is not None:
-				gap = time.monotonic() - lost_at
-				self.unsupervised_gaps.append(gap)
-				self.log(f"remote stop socket back after {gap:.1f} s unsupervised")
-				lost_at = None
 			self._connected.set()
 			try:
 				while True:
@@ -314,43 +283,24 @@ class RemoteStop:
 				self._socket = None
 				if self._closing.is_set():
 					return
-				if self.supervised:
-					lost_at = time.monotonic()
 				self.log(f"remote stop socket lost: {exc}; reconnecting")
 
 	def _on_message(self, message: dict[str, Any]) -> None:
 		kind = message.get("type")
-		if kind == "ready" and self.supervised and message.get("stopped") is True and not self.stopped.is_set():
-			# Reconnected while armed into a stopped robot: the dead-man fired on the dropped
-			# socket (or someone else stopped it) while the trip reply could not reach us.
-			self.stop_reason = f"remote stop (robot found stopped on reconnect: {message.get('stop_code')})"
-			self.stopped.set()
-			self.log(f"\nREMOTE STOP: the robot was stopped while the socket was down ({message.get('stop_code')})")
-		elif kind == "stopped":
-			source = message.get("source")
-			if source != "ws" or not self.stopped.is_set():
-				# A dead-man trip, or a stop from another client on this session.
-				self.stop_reason = f"remote stop ({source})"
-				self.stopped.set()
+		if kind == "stopped":
 			if self._pending_stop_at is not None:
 				rtt = (time.monotonic() - self._pending_stop_at) * 1000
 				self._pending_stop_at = None
 				self.log(f"REMOTE STOP confirmed: round trip {rtt:.0f} ms, server {message.get('server_ms')} ms")
-			else:
-				self.log(f"\nREMOTE STOP by the server ({source}): {message.get('message')}")
 		elif kind == "error":
 			self.log(f"remote stop error: {message.get('code')}")
 			if self._pending_stop_at is not None:
 				self._pending_stop_at = None
 				self._http_stop()
 
-	def _heartbeat_loop(self) -> None:
+	def _keepalive_loop(self) -> None:
 		seq = 0
-		while not self._closing.is_set():
-			# Unarmed, a slow keepalive for the proxies; armed, four beats per dead-man window.
-			interval = max(self.deadman_ms / 4000, 0.05) if self.supervised else 10.0
-			self._wake.wait(interval)
-			self._wake.clear()
+		while not self._closing.wait(KEEPALIVE_S):
 			seq += 1
 			self._send({"type": "heartbeat", "seq": seq})
 
@@ -358,7 +308,7 @@ class RemoteStop:
 
 	def _start_keyboard(self) -> None:
 		if not sys.stdin.isatty():
-			self.log("remote stop: stdin is not a terminal; no stop key (the dead-man still applies)")
+			self.log("remote stop: stdin is not a terminal; no stop key")
 			return
 		import termios  # noqa: PLC0415
 		import tty  # noqa: PLC0415
@@ -367,6 +317,7 @@ class RemoteStop:
 		self._tty_state = termios.tcgetattr(fd)
 		tty.setcbreak(fd)
 		self._spawn(lambda: self._keyboard_loop(fd), "remote-stop-keyboard")
+		self.log("remote stop ready: Space or Esc stops the robot")
 
 	def _keyboard_loop(self, fd: int) -> None:
 		while not self._closing.is_set():
@@ -396,12 +347,10 @@ def main(argv: Optional[list[str]] = None) -> int:
 	parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 	parser.add_argument("--api-url", required=True, help="Device API base, e.g. http://127.0.0.1:18000 (a remote -f forward)")
 	parser.add_argument("--token", default=os.environ.get("OPSHELF_TOKEN"), help="Bearer token (env OPSHELF_TOKEN); development mode needs none")
-	parser.add_argument("--supervise", action="store_true", help="Arm the dead-man: losing this pad stops the robot")
-	parser.add_argument("--deadman-ms", type=int, default=DEADMAN_DEFAULT_MS)
 	parser.add_argument("--stop-now", action="store_true", help="Send one remote stop and exit")
 	args = parser.parse_args(argv)
 
-	guard = RemoteStop(args.api_url, args.token, deadman_ms=args.deadman_ms, keyboard=not args.stop_now)
+	guard = RemoteStop(args.api_url, args.token, keyboard=not args.stop_now)
 	try:
 		guard.start()
 	except OSError as exc:
@@ -414,9 +363,7 @@ def main(argv: Optional[list[str]] = None) -> int:
 			while guard._pending_stop_at is not None and time.monotonic() < deadline:
 				time.sleep(0.01)
 			return 0
-		if args.supervise:
-			guard.arm()
-		print("Remote stop pad: Space or Esc stops the robot; Ctrl-C exits (releasing supervision first).", file=sys.stderr)
+		print("Remote stop pad: Space or Esc stops the robot; Ctrl-C exits.", file=sys.stderr)
 		while True:
 			time.sleep(0.5)
 	except KeyboardInterrupt:
