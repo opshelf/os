@@ -15,8 +15,8 @@ and every reset, gantry moves, a stage extension at IDLE_POSITION, the IO door, 
 Run it only with someone at the machine, hand on the emergency stop, the cabinet and IO box empty.
 
 Remote stop: before anything moves it opens the device's remote stop socket (scripts/remote_stop.py)
-and arms it: Space or Esc stops all motion at once, and a dropped connection or a hung script stops
-the robot after --deadman-ms. It is a software stop for a supervisor watching remotely, not an
+and keeps it open: Space or Esc stops all motion at once. A dropped connection does not stop the
+robot. It is a software stop for a supervisor watching remotely, not an
 emergency stop, and never replaces the person at the machine. After a remote stop nothing moves
 again: no restore, no reset; the person at the machine checks it, then run --restore-only.
 Ctrl-C keeps its meaning (restore and reset). The device must run an os with
@@ -1305,13 +1305,12 @@ def main(argv: Optional[list[str]] = None) -> int:
 		if args.no_remote_stop:
 			print("\nWARNING: running without the remote stop (--no-remote-stop)")
 		else:
-			remote_stop = RemoteStop(api_url, args.token, deadman_ms=args.deadman_ms)
+			remote_stop = RemoteStop(api_url, args.token)
 			try:
 				remote_stop.start()
 			except OSError as exc:
 				remote_stop = None
 				raise Abort(f"remote stop unavailable ({exc}); the device needs /api/robot/remote-stop/ws, or pass --no-remote-stop") from exc
-			remote_stop.arm()
 			api.remote_stop = remote_stop
 		remote_stopped = False
 		if remote.available:
@@ -1358,13 +1357,9 @@ def main(argv: Optional[list[str]] = None) -> int:
 		print(f"\nABORTED: {exc}")
 		exit_code = 1
 	finally:
-		# Release supervision before the forward goes, or the dropped socket stops the robot.
 		if remote_stop is not None:
 			remote_stop.close()
-			report["remote_stop"] = {
-				"stopped": remote_stop.stop_reason,
-				"unsupervised_gaps_s": [round(gap, 1) for gap in remote_stop.unsupervised_gaps],
-			}
+			report["remote_stop"] = {"stopped": remote_stop.stop_reason}
 		if forward is not None:
 			forward.terminate()
 	report["checks"] = [r.__dict__ for r in run.results]
@@ -1413,7 +1408,6 @@ def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
 	parser.add_argument("--cycle-target", default=None, help="Cycle test target: SIDE, SHELF, SIDE:SHELF, ... (default every enabled cell)")
 	parser.add_argument("--output", default=None, help="Run directory (report, saved config, logs); default guard-checks-<device>-<time>")
 	parser.add_argument("--no-remote-stop", action="store_true", help="Run without the remote stop (devices without /api/robot/remote-stop/ws)")
-	parser.add_argument("--deadman-ms", type=int, default=1500, help="Remote stop dead-man window: no heartbeat for this long stops the robot")
 	parser.add_argument("--restore-only", default=None, help="Restore the config saved in this run directory and reset the robot")
 	args = parser.parse_args(argv)
 	if args.cycle_loops < 1:
