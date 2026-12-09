@@ -671,6 +671,8 @@ export interface LaserAutoCalibrationShelfEdge {
 		side: string;
 	x_mm: number;
 	y_mm: number;
+	// 0: the probe rows found no hole on this shelf, so the fine pass skips it.
+	candidate_count?: number | null;
 }
 
 export interface LaserAutoCalibrationCandidate {

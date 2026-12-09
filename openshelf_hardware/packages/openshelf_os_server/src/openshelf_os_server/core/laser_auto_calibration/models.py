@@ -42,6 +42,8 @@ class LaserAutoCalibrationShelfEdge(BaseModel):
     side: StorageModuleSide
     x_mm: float
     y_mm: float
+    # 0 means the probe rows found no hole on this shelf, so the fine pass skips it.
+    candidate_count: int | None = None
 
 
 class LaserAutoCalibrationCandidate(BaseModel):

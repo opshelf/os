@@ -235,6 +235,7 @@ def load_staged_scan_state(
 			ShelfSurfaceEdge(
 				x_mm=float(edge["x_mm"]),
 				y_mm=float(edge["y_mm"]),
+				candidate_count=edge.get("candidate_count"),
 			)
 			for edge in metadata.get("shelf_edges", [])
 		]

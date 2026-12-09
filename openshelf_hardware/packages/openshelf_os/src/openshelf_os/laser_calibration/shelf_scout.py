@@ -11,6 +11,12 @@ SHELF_BRIM_HEIGHT_MM = 14.0
 SHELF_MIN_SPACING_MM = 40.0
 SHELF_EDGE_TOP_MARGIN_MM = 5.0
 SHELF_SCOUT_POST_EDGE_SKIP_MM = 40.0
+# Where the scout column crosses a tray opening it reads wall, the opening as a gap, then the face
+# and brim below it (lb4-2 front x=950, 2026-12-09: 27-29mm openings with ~21mm of face and brim
+# under them put two edges ~48mm high and their probe rows on solid face).
+SHELF_OPENING_GAP_MIN_MM = 20.0
+SHELF_OPENING_GAP_MAX_MM = 40.0
+SHELF_FACE_BELOW_OPENING_MAX_MM = 40.0
 # The laser reads 0 with no return; anything at or below 10 counts (0.1mm) is a gap.
 GAP_DEPTH_THRESHOLD_MM = 0.1
 
@@ -19,6 +25,8 @@ GAP_DEPTH_THRESHOLD_MM = 0.1
 class ShelfSurfaceEdge:
 	x_mm: float
 	y_mm: float
+	# Hole segments its probe rows found; None until probed, and for the seeded floor edge.
+	candidate_count: int | None = None
 
 
 SampleDepth = Callable[..., Awaitable[float | None]]
@@ -57,21 +65,6 @@ def build_shelf_scout_x_positions(
 	return positions
 
 
-def build_shelf_edge_for_transition(
-	*,
-	x_mm: float,
-	transition_y_mm: float,
-	positive_run_length: int,
-	brim_height_mm: float = SHELF_BRIM_HEIGHT_MM,
-	min_positive_run_length: int = SHELF_EDGE_CONFIRMATION_COUNT,
-) -> ShelfSurfaceEdge | None:
-	if positive_run_length < min_positive_run_length:
-		return None
-
-	center_y_mm = float(transition_y_mm) - (float(brim_height_mm) / 2.0)
-	return ShelfSurfaceEdge(x_mm=x_mm, y_mm=center_y_mm)
-
-
 def filter_shelf_edges(
 	*,
 	edges: list[ShelfSurfaceEdge],
@@ -95,6 +88,11 @@ def filter_shelf_edges(
 	return filtered_edges
 
 
+class _UnobservedPosition(Exception):
+	def __init__(self, position_idx: int) -> None:
+		self.position_idx = position_idx
+
+
 def walk_shelf_edges_from_line(
 	*,
 	x_mm: float,
@@ -103,72 +101,100 @@ def walk_shelf_edges_from_line(
 	brim_height_mm: float = SHELF_BRIM_HEIGHT_MM,
 	min_positive_run_length: int = SHELF_EDGE_CONFIRMATION_COUNT,
 	post_edge_skip_mm: float = 0.0,
-	stop_after_first_edge: bool = False,
 	is_unobserved: Callable[[int], bool] | None = None,
 ) -> tuple[list[ShelfSurfaceEdge], int | None]:
 	"""Walk a shelf scan line, pausing on unobserved positions.
 
+	An edge sits half a brim above the first gap under a confirmed run of material. A lone
+	non-positive bin inside material is a dropout, not a gap. A gap the size of a tray opening
+	whose material below ends within SHELF_FACE_BELOW_OPENING_MAX_MM is the opening, not the
+	space under the brim, so the edge moves to the end of that material.
+
 	Returns the edges found so far and the index of the first position the walk would read
 	that `is_unobserved` rejects, or None once the walk completes. Positions the post-edge skip
-	jumps over, or that lie past the first edge when stopping there, are never reported.
+	jumps over are never reported.
 	"""
 	if len(depth_values) != len(y_positions):
 		raise ValueError("depth_values length does not match y_positions")
 
-	descending = len(y_positions) < 2 or y_positions[-1] <= y_positions[0]
+	count = len(y_positions)
+	descending = count < 2 or y_positions[-1] <= y_positions[0]
 	detected_edges: list[ShelfSurfaceEdge] = []
-	position_idx = 0
-	run_start_idx: int | None = None
-	run_end_idx: int | None = None
 
-	while position_idx < len(y_positions):
-		y_mm = y_positions[position_idx]
-
+	def isPositive(position_idx: int) -> bool:
 		if is_unobserved is not None and is_unobserved(position_idx) is True:
-			return detected_edges, position_idx
+			raise _UnobservedPosition(position_idx)
 
-		if is_positive_depth(depth_values[position_idx]) is True:
-			if run_start_idx is None:
-				run_start_idx = position_idx
+		return is_positive_depth(depth_values[position_idx])
 
-			run_end_idx = position_idx
-			position_idx += 1
-			continue
+	def findMaterialEnd(position_idx: int) -> int:
+		while position_idx < count:
+			if isPositive(position_idx) is False and (
+				position_idx + 1 >= count or isPositive(position_idx + 1) is False
+			):
+				return position_idx
 
-		if run_start_idx is None or run_end_idx is None:
-			position_idx += 1
-			continue
-
-		edge = build_shelf_edge_for_transition(
-			x_mm=x_mm,
-			transition_y_mm=y_mm,
-			positive_run_length=run_end_idx - run_start_idx + 1,
-			brim_height_mm=brim_height_mm,
-			min_positive_run_length=min_positive_run_length,
-		)
-
-		if edge is None:
-			run_start_idx = None
-			run_end_idx = None
-			position_idx += 1
-			continue
-
-		detected_edges.append(edge)
-
-		if stop_after_first_edge is True:
-			break
-
-		skip_target_y_mm = y_mm - post_edge_skip_mm if descending is True else y_mm + post_edge_skip_mm
-
-		while position_idx < len(y_positions) and (
-			(y_positions[position_idx] > skip_target_y_mm)
-			if descending is True
-			else (y_positions[position_idx] < skip_target_y_mm)
-		):
 			position_idx += 1
 
-		run_start_idx = None
-		run_end_idx = None
+		return count
+
+	def findEndBelowOpening(gap_idx: int) -> int | None:
+		top_y_mm = y_positions[gap_idx - 1]
+		position_idx = gap_idx
+
+		while position_idx < count and isPositive(position_idx) is False:
+			if abs(top_y_mm - y_positions[position_idx]) > SHELF_OPENING_GAP_MAX_MM:
+				return None
+
+			position_idx += 1
+
+		if position_idx >= count or abs(top_y_mm - y_positions[position_idx]) < SHELF_OPENING_GAP_MIN_MM:
+			return None
+
+		end_idx = findMaterialEnd(position_idx)
+
+		if end_idx >= count or abs(y_positions[position_idx] - y_positions[end_idx]) > SHELF_FACE_BELOW_OPENING_MAX_MM:
+			return None
+
+		return end_idx
+
+	position_idx = 0
+
+	try:
+		while position_idx < count:
+			if isPositive(position_idx) is False:
+				position_idx += 1
+				continue
+
+			gap_idx = findMaterialEnd(position_idx)
+
+			if gap_idx >= count:
+				break
+
+			if gap_idx - position_idx < min_positive_run_length:
+				position_idx = gap_idx + 1
+				continue
+
+			end_below_opening_idx = findEndBelowOpening(gap_idx)
+
+			if end_below_opening_idx is not None:
+				gap_idx = end_below_opening_idx
+
+			transition_y_mm = y_positions[gap_idx]
+			detected_edges.append(
+				ShelfSurfaceEdge(x_mm=x_mm, y_mm=float(transition_y_mm) - (float(brim_height_mm) / 2.0))
+			)
+			skip_target_y_mm = transition_y_mm - post_edge_skip_mm if descending is True else transition_y_mm + post_edge_skip_mm
+			position_idx = gap_idx + 1
+
+			while position_idx < count and (
+				(y_positions[position_idx] > skip_target_y_mm)
+				if descending is True
+				else (y_positions[position_idx] < skip_target_y_mm)
+			):
+				position_idx += 1
+	except _UnobservedPosition as unobserved:
+		return detected_edges, unobserved.position_idx
 
 	return detected_edges, None
 
@@ -181,68 +207,3 @@ def sample_scan_position_mm(sample: Any) -> float:
 		return float(depth_position_mm)
 
 	return float(sample.position_mm)
-
-
-class ShelfEdgeStopPredicate:
-	"""Streaming twin of the confirmation rule in walk_shelf_edges_from_line.
-
-	Returns True on the first sample that closes a positive run spanning at least
-	`min_positive_run_length * grid_step_mm` of travel, so a moving pass can stop at the edge
-	instead of flying the whole window. The post-pass detector bins the samples onto the scout
-	grid and counts consecutive positive grid points; a span of that many grid steps always
-	holds that many grid points (sample spacing below one step keeps them binned to the run's
-	own samples), so the pass never stops on a run the detector would reject. An unconfirmed
-	run still resets the run, and the confirmation itself is conservative: it can only delay
-	the stop, never skip an edge the detector would have found.
-
-	The tracked run belongs to one pass. Reset it when a pass is restarted and the samples it
-	was following are discarded, otherwise the previous run's span confirms a short new one.
-	"""
-
-	def __init__(
-		self,
-		*,
-		min_positive_run_length: int = SHELF_EDGE_CONFIRMATION_COUNT,
-		grid_step_mm: float = SHELF_SCOUT_STEP_MM,
-	) -> None:
-		self._min_run_span_mm = float(min_positive_run_length) * float(grid_step_mm)
-		self._run_start_mm: float | None = None
-		self._run_end_mm: float | None = None
-
-	def reset(self) -> None:
-		self._run_start_mm = None
-		self._run_end_mm = None
-
-	def __call__(self, samples: list[Any]) -> bool:
-		if len(samples) == 0:
-			return False
-
-		depth_mm = samples[-1].depth_mm
-
-		if is_positive_depth(depth_mm) is True:
-			position_mm = sample_scan_position_mm(samples[-1])
-
-			if self._run_start_mm is None:
-				self._run_start_mm = position_mm
-
-			self._run_end_mm = position_mm
-			return False
-
-		if self._run_start_mm is None or self._run_end_mm is None:
-			return False
-
-		is_confirmed = abs(self._run_end_mm - self._run_start_mm) >= self._min_run_span_mm
-		self.reset()
-
-		return is_confirmed
-
-
-def build_shelf_edge_stop_predicate(
-	*,
-	min_positive_run_length: int = SHELF_EDGE_CONFIRMATION_COUNT,
-	grid_step_mm: float = SHELF_SCOUT_STEP_MM,
-) -> ShelfEdgeStopPredicate:
-	return ShelfEdgeStopPredicate(
-		min_positive_run_length=min_positive_run_length,
-		grid_step_mm=grid_step_mm,
-	)

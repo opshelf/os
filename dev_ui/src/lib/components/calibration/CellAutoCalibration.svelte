@@ -86,6 +86,16 @@
 	});
 
 	const gripperResult = $derived(measuredGripperResult ?? snapshot?.gripper_open_position ?? null);
+	const shelvesWithoutCandidates = $derived.by(() => {
+		const bySide: [number[], number[]] = [[], []];
+		for (const edge of snapshot?.shelf_edges ?? []) {
+			const side = sideIndex(edge.side);
+			if (edge.candidate_count === 0 && side !== null) {
+				bySide[side].push(edge.y_mm);
+			}
+		}
+		return bySide;
+	});
 
 	const isStartDisabled = $derived.by(() => {
 		if (isConnecting === true || isStreamOpen === true || isStreamReconnecting === true) {
@@ -834,6 +844,13 @@
 						<td>{snapshot?.front_candidate_count ?? 0}</td>
 						<td>{snapshot?.back_candidate_count ?? 0}</td>
 					</tr>
+					{#if shelvesWithoutCandidates[0].length > 0 || shelvesWithoutCandidates[1].length > 0}
+						<tr class="warning">
+							<td>{t('shelves without candidates (y)')}</td>
+							<td>{shelvesWithoutCandidates[0].map((y) => y.toFixed(0)).join(', ') || '-'}</td>
+							<td>{shelvesWithoutCandidates[1].map((y) => y.toFixed(0)).join(', ') || '-'}</td>
+						</tr>
+					{/if}
 					<tr>
 						<td>{t('confirmed cells')}</td>
 						<td>{snapshot?.front_detected_cell_count ?? 0}</td>
@@ -862,6 +879,10 @@
 <style>
 	.result-table {
 		margin-top: 1.5em;
+	}
+
+	.warning td {
+		color: #c40000;
 	}
 
 	.actions {

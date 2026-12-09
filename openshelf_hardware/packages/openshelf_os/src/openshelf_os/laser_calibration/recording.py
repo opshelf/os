@@ -328,6 +328,7 @@ def persist_staged_metadata(
 			{
 				"x_mm": edge.x_mm,
 				"y_mm": edge.y_mm,
+				"candidate_count": edge.candidate_count,
 			}
 			for edge in (shelf_edges or [])
 		],

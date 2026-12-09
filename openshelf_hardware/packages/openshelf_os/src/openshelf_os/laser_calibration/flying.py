@@ -1613,17 +1613,15 @@ async def scan_shelf_scout_line_flying(
 	progress_every: int = FLYING_SCAN_PROGRESS_EVERY,
 	progress_printer: Optional[Callable[[str], None]] = None,
 	capture_latency_s: Optional[float] = None,
-	stop_after_first_edge: bool = False,
-	stop_when: Optional[Callable[[list[FlyingScanSample]], bool]] = None,
 	sample_depth: SampleDepth = sample_laser_depth,
 	settle_ms: int = 0,
 	samples_per_point: int = 1,
 ) -> tuple[list[Optional[float]], list[ShelfSurfaceEdge], FlyingScanLine]:
-	# A pass that never stops early covers the whole line whichever way it flies, and the edge walk
-	# below runs over the grid in its own order, so fly from the end nearer the gantry and save
-	# the trip to the far end and back.
+	# The pass covers the whole line whichever way it flies, and the edge walk below runs over the
+	# grid in its own order, so fly from the end nearer the gantry and save the trip to the far end
+	# and back.
 	flight_positions = y_positions
-	can_fly_either_way = stop_when is None and stop_after_first_edge is False and len(y_positions) > 1
+	can_fly_either_way = len(y_positions) > 1
 	y_motor = getattr(tool, "_my", None)
 
 	if can_fly_either_way is True and y_motor is not None:
@@ -1644,7 +1642,6 @@ async def scan_shelf_scout_line_flying(
 		progress_every=progress_every,
 		progress_printer=progress_printer,
 		capture_latency_s=capture_latency_s,
-		stop_when=stop_when,
 	)
 
 	if flight_positions is not y_positions:
@@ -1687,7 +1684,6 @@ async def scan_shelf_scout_line_flying(
 		resample_depth=didResampleDepth,
 		post_edge_skip_mm=post_edge_skip_mm,
 		min_positive_run_length=min_positive_run_length,
-		stop_after_first_edge=stop_after_first_edge,
 		**brim_height_kwargs,
 	)
 
@@ -1706,8 +1702,8 @@ async def resolve_shelf_edges_from_line(
 
 	An empty bin holds no measurement, and the detector would otherwise read it as a gap that
 	closes the positive run, inventing an edge whose post-edge skip can hide a real shelf. Only
-	bins the edge walk would read are probed, so skipped positions and the unflown tail of an
-	early-stopped pass stay empty. Probed depths are written back into `depth_values`; a probe
+	bins the edge walk would read are probed, so positions the post-edge skip jumps over stay
+	empty. Probed depths are written back into `depth_values`; a probe
 	that still reads nothing counts as a measured non-positive depth.
 	"""
 	resampled_indices: set[int] = set()
