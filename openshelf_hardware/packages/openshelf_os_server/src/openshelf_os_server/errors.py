@@ -417,6 +417,7 @@ CODE_MESSAGES: dict[str, str] = {
 	"label_not_target_item": "The scanned label is not the item to take.",
 	"laser_calibration_scope_conflict": "Laser auto calibration is already running with a different scope.",
 	"laser_start_failed": "The laser did not start. Check that it is connected.",
+	"laser_tray_start_failed": "The tray laser did not start. Check that it is connected.",
 	"light_curtain_start_failed": "The light curtain did not start. Check its connection.",
 	"motor_bus_connect_failed": "The motor bus did not connect. Check its cable and power.",
 	"motor_bus_offline": "The motor bus is not connected.",

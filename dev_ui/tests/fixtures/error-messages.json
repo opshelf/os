@@ -223,6 +223,7 @@
 	"laser_read_failed": "The laser distance could not be read. Check that the laser is connected and its path is clear.",
 	"laser_scope_invalid": "The laser calibration cannot start with these settings. Check the scope and the robot settings.",
 	"laser_start_failed": "The laser did not start. Check that it is connected.",
+	"laser_tray_start_failed": "The tray laser did not start. Check that it is connected.",
 	"light_curtain_start_failed": "The light curtain did not start. Check its connection.",
 	"location_add_failed": "The location could not be added.",
 	"location_not_found": "That location does not exist.",

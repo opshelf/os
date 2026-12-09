@@ -10,7 +10,8 @@ from dataclasses import asdict
 import json
 import math
 import re
-from datetime import datetime
+import time
+from datetime import datetime, timezone
 from typing import Any, AsyncGenerator, Callable, Iterable, List, Literal, NoReturn, Optional, cast
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
@@ -102,7 +103,14 @@ from openshelf_os_server.core.bin_storage import (
     validate_direct_store_reservation,
 )
 from openshelf_os_server.routers.common import SuccessResponse
-from openshelf_os_server.errors import api_error, error_detail, hardware_api_error, strip_legacy_debug
+from openshelf_os_server.errors import (
+    CODE_MESSAGES,
+    api_error,
+    error_detail,
+    failure_detail,
+    hardware_api_error,
+    strip_legacy_debug,
+)
 from openshelf_os_server.settings import get_settings, get_operating_mode
 from openshelf_os_server.database.session import get_db
 from openshelf_os_server.database.models import AccessLevel, Item, ItemLocation, StorageBinItem, User
@@ -2833,4 +2841,166 @@ async def get_robot_event_log(
         ],
         latest_seq=latest_seq,
         next_since=rows[-1].seq if rows else since,
+    )
+
+# --------------------------------------------------------------------------- #
+#  lb5-1 tray-laser experiment (branch lb5-1-second-laser, never merged)
+# --------------------------------------------------------------------------- #
+
+# One transaction, no retries: a laser that stopped answering costs this per read instead of
+# holding the shared laser bus through the controller's retry loop.
+LASER_READ_TIMEOUT_S = 0.5
+
+
+class LaserReading(BaseModel):
+    component: Literal["laser", "laser_tray"]
+    device_id: int
+    ready: bool
+    ok: bool
+    distance_mm: Optional[float] = None
+    registers: List[int] = Field(default_factory=list)
+    latency_ms: Optional[float] = None
+    error: Optional[str] = None
+    fault_code: Optional[str] = None
+
+
+class LaserSampleResponse(BaseModel):
+    seq: int
+    sampled_at: datetime
+    reads_per_s: Optional[float] = None
+    readings: List[LaserReading]
+
+
+_laser_sample_seq = 0
+_laser_sample_window: list[float] = []
+
+
+def _laser_reads_per_s(now: float) -> Optional[float]:
+    """Samples delivered per second over the last second, so the page can show its own rate."""
+    _laser_sample_window.append(now)
+    while _laser_sample_window and now - _laser_sample_window[0] > 1.0:
+        _laser_sample_window.pop(0)
+    if len(_laser_sample_window) < 2:
+        return None
+    return round((len(_laser_sample_window) - 1) / (now - _laser_sample_window[0]), 2)
+
+
+async def _read_tool_lasers() -> List[LaserReading]:
+    """Read every fitted tool-head laser once. A failing laser reports itself in its row, so one
+    dead sensor still leaves the other readable."""
+    worker = await get_robot_worker_or_error()
+    readings: List[LaserReading] = []
+    for component, sensor, is_ready in worker._robot._tool.laser_sensors():
+        if is_ready is False:
+            readings.append(
+                LaserReading(
+                    component=component,
+                    device_id=sensor.device_id,
+                    ready=False,
+                    ok=False,
+                    error=CODE_MESSAGES["laser_start_failed"],
+                    fault_code="laser_start_failed",
+                )
+            )
+            continue
+
+        started_at = time.perf_counter()
+        try:
+            registers, distance_mm = await sensor.read_sample(timeout_s=LASER_READ_TIMEOUT_S)
+        except Exception as exc:
+            # Repeats on every tick of the stream, so no traceback per line.
+            logger.warning("tool laser read failed (%s): %s", component, exc)
+            fault, sentence = failure_detail(exc, "laser_read_failed")
+            readings.append(
+                LaserReading(
+                    component=component,
+                    device_id=sensor.device_id,
+                    ready=True,
+                    ok=False,
+                    error=sentence,
+                    fault_code=fault,
+                    latency_ms=round((time.perf_counter() - started_at) * 1000.0, 1),
+                )
+            )
+            continue
+
+        readings.append(
+            LaserReading(
+                component=component,
+                device_id=sensor.device_id,
+                ready=True,
+                ok=True,
+                distance_mm=distance_mm,
+                registers=list(registers),
+                latency_ms=round((time.perf_counter() - started_at) * 1000.0, 1),
+            )
+        )
+
+    return readings
+
+
+async def _next_laser_sample() -> LaserSampleResponse:
+    global _laser_sample_seq
+    now = time.monotonic()
+    _laser_sample_seq += 1
+    return LaserSampleResponse(
+        seq=_laser_sample_seq,
+        sampled_at=datetime.now(timezone.utc),
+        reads_per_s=_laser_reads_per_s(now),
+        readings=await _read_tool_lasers(),
+    )
+
+
+@router.get(
+    "/lasers",
+    dependencies=[Depends(get_relay_or_current_user)],
+    response_model=LaserSampleResponse,
+    summary="Read both tool-head lasers once",
+    responses=response_docs(errors=(401, 503)),
+)
+async def read_tool_lasers() -> LaserSampleResponse:
+    """Read both tool-head lasers once.
+
+    Returns one row per fitted laser: the calibration laser and, on machines with the lb5-1
+    experiment configured, the tray laser. A laser that is not fitted is absent; one that is
+    fitted and fails answers its own row with ok=false. Does not home or move.
+    """
+    return await _next_laser_sample()
+
+
+@router.get(
+    "/lasers/stream",
+    dependencies=[Depends(get_relay_or_current_user_for_stream)],
+    summary="Stream both tool-head laser readings",
+    responses=response_docs(
+        errors=(401, 503),
+        existing=stream_docs(
+            "text/event-stream",
+            "One JSON sample per SSE data frame; the loop reads as fast as the laser bus answers.",
+            'data: {"seq":1,"sampled_at":"2026-12-09T12:00:00+00:00","reads_per_s":38.4,"readings":[]}\\n\\n',
+        ),
+    ),
+    response_class=Response,
+)
+async def stream_tool_lasers(request: Request, interval_ms: int = Query(0, ge=0, le=10000)) -> EventSourceResponse:
+    """Stream both tool-head laser readings.
+
+    Server-Sent Events (text/event-stream), one JSON sample per frame, read back to back as
+    fast as the laser bus answers; interval_ms paces the loop when the shared bus needs the
+    bandwidth. A failing read is reported inside its row, so the stream survives a disconnected
+    laser. Nothing here moves the robot; close the connection to stop it.
+    """
+    async def event_generator() -> AsyncGenerator[dict[str, str], None]:
+        while True:
+            if await request.is_disconnected() is True:
+                break
+            yield {"data": (await _next_laser_sample()).model_dump_json()}
+            if interval_ms > 0:
+                await asyncio.sleep(interval_ms / 1000.0)
+
+    return EventSourceResponse(
+        event_generator(),
+        ping=15,
+        send_timeout=30,
+        headers={"Cache-Control": "no-cache"},
     )

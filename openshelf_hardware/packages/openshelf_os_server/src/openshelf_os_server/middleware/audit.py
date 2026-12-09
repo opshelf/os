@@ -38,6 +38,7 @@ ALWAYS_EXCLUDED_ENDPOINTS = frozenset([
     "/api/health/cameras",
     "/api/robot/debug/motors/probe",
     "/api/calibration/laser/stream",
+    "/api/robot/lasers/stream",
 ])
 SUCCESSFUL_READ_METHODS = frozenset(["GET", "HEAD"])
 # Reads that had to move to POST so the barcode can travel in the body; they stay unaudited
