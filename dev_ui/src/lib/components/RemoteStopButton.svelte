@@ -48,26 +48,23 @@
 	}}
 	onclick={didClick}
 >
-	{t('Remote stop')}
+	{t('STOP')}
 </button>
 
 <style>
-	/* styled like an error toast */
 	.remote-stop {
 		position: fixed;
 		left: var(--page-margin);
 		bottom: var(--page-margin);
 		/* above the connection overlay and the toasts: the stop must stay reachable */
 		z-index: 1002;
-		border: none;
-		background-color: #c40000;
-		color: white;
 		touch-action: manipulation;
 	}
 
-	.remote-stop:disabled {
-		background-color: rgba(196, 0, 0, 0.3);
-		color: white;
+	/* disabled keeps the regular disabled look */
+	.remote-stop:enabled {
+		border-color: #c40000;
+		color: #c40000;
 	}
 
 	:global(main) {
