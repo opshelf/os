@@ -328,6 +328,10 @@ class IOBox:
         no stable reading within timeout_s: an unread box is not an empty one."""
         return await self._scale.read_settled(timeout_s)
 
+    async def zero_scale_if_empty(self, timeout_s: float) -> str:
+        """Zero the scale if it settles reading empty; see `ScaleManager.zero_if_empty`. Never raises."""
+        return await self._scale.zero_if_empty(timeout_s)
+
     def _is_door_motion_safety_explicitly_clear(self) -> bool:
         if self._curtain_state is not False or self._md is None:
             return False

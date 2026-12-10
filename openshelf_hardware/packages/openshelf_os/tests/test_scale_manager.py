@@ -191,3 +191,34 @@ async def test_the_poll_calls_on_change_only_for_changes_and_restarting_replaces
 
     await manager.stop()
     assert manager._poll_task is None
+
+
+# ---------------------------------------------------------------- #
+#  zero_if_empty
+# ---------------------------------------------------------------- #
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("weight", "outcome", "zeroed"),
+    [
+        # Zeroing a load would hide it from the IO box guards.
+        (120.0, "occupied", False),
+        # A negative empty box means the last zero had a load on it; it reads occupied
+        # through the absolute weight until it is zeroed.
+        (-40.0, "zeroed", True),
+    ],
+)
+async def test_zero_if_empty_never_zeroes_a_load_but_clears_a_bad_zero(weight, outcome, zeroed):
+    manager, fake = _manager([_reading(weight)])
+    zero_calls = 0
+
+    async def zero() -> bool:
+        nonlocal zero_calls
+        zero_calls += 1
+        return True
+
+    fake.zero = zero
+
+    assert await manager.zero_if_empty(timeout_s=1.0) == outcome
+    assert (zero_calls == 1) is zeroed

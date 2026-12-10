@@ -1667,12 +1667,30 @@ class Robot:
             self._io.release_door_hold()
         await self._close_io_box_and_return(coord, expect_occupied=False, phase="io_pick.close_door")
         self.set_operation_context(phase="io_pick.place_back_at_shelf_coordinate")
+        # The robot has just emptied the IO box, so the scale is zeroed here, before the next
+        # item goes in. It runs alongside the place and never fails the store.
         await run_together(
             self._access_storage_cell("place", coord, location, loaded=True),
             self._io.home_door_after_cycle(),
+            self._zero_scale_after_pick(),
         )
         self.set_operation_context(phase="io_pick.clear_alarms")
         await self._tool.clear_alarms()
+
+    async def _zero_scale_after_pick(self) -> None:
+        """Zero the scale on the box io_pick just emptied, if it settles reading empty.
+
+        A box that still reads a load is left alone (the outcome check reports it), and a
+        failed or unsettled zero is only logged: the next store's weight is then read against
+        the previous zero.
+        """
+        try:
+            timeout_s = self._tool.motion_invariants.io_box_settle_timeout_s
+            outcome = await self._io.zero_scale_if_empty(timeout_s)
+        except Exception as exc:
+            self._logger.warning("Scale zero after io_pick failed", exc_info=exc)
+            return
+        self._logger.info("Scale zero after io_pick", extra={"outcome": outcome})
 
     async def _close_io_box_and_return(self, coord: AxisCoordinate, *, expect_occupied: bool, phase: str) -> None:
         """Close the door while the gantry returns, with the outcome check in front (enforce: no

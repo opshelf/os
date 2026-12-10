@@ -62,6 +62,7 @@ def _robot(*, invariants: MotionInvariants, weight_grams: float = 0.0) -> tuple[
         door_open_target_mm=lambda: 65.0,
         read_settled_weight=AsyncMock(return_value=(weight_grams, 0.4)),
         get_weight=AsyncMock(return_value=None),
+        zero_scale_if_empty=AsyncMock(return_value="zeroed"),
     )
     robot = Robot.__new__(Robot)
     robot._logger = logging.getLogger("test_io_box_invariants")
@@ -140,6 +141,17 @@ async def test_a_store_that_leaves_the_item_in_the_io_box_stops_before_the_door_
     assert raised.value.code == IO_BOX_UNEXPECTED_CHANGE_CODE
     assert raised.value.axes == ()
     assert "close_door" not in steps
+
+
+async def test_a_failed_scale_zero_after_the_pick_never_fails_the_store() -> None:
+    # The item is already on the tray: failing here would leave it stored but not recorded.
+    robot, steps = _robot(invariants=MotionInvariants())
+    robot._io.zero_scale_if_empty = AsyncMock(side_effect=RuntimeError("scale bus down"))
+
+    await robot.io_pick(AxisCoordinate(x=10, y=20, s=0))
+
+    robot._io.zero_scale_if_empty.assert_awaited_once()
+    assert steps[-2:] == ["place", "clear_alarms"]
 
 
 @pytest.mark.parametrize("readings", [[65.0, 64.0, 40.0], [None] * 5])

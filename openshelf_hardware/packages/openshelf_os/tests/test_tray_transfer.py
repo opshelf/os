@@ -1,6 +1,7 @@
 """A tray return must hold the tray at grip and after retract."""
 import contextlib
 import asyncio
+import logging
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, call
 
@@ -9,6 +10,7 @@ from hardware.servo import GripState
 
 from openshelf_os.exceptions import GRIP_IO_BOX_FAILED_CODE
 from openshelf_os.common import AxisCoordinate
+from openshelf_os.config.models import MotionInvariants
 from openshelf_os.exceptions import GripperError, GripVerificationError
 from openshelf_os.robot.core import Robot
 from openshelf_os.tool import Tool, require_grip, require_release
@@ -287,6 +289,11 @@ async def test_io_cycles_stage_z_only_while_a_tray_may_carry_an_item(cycle, flag
     robot._tool.extend_IO = AsyncMock()
     robot._tool._gs.read_state = AsyncMock(return_value=GripState(0x71, 0x9000, 0x90, 0x40))
     robot._io.home_door_after_cycle = AsyncMock()
+    robot._io.zero_scale_if_empty = AsyncMock(return_value="zeroed")
+    robot._tool.motion_invariants = MotionInvariants(**{name: "off" for name in (
+        'position_continuity', 'bus_liveness', 'io_door_position', 'io_box_clear_before_extend', 'io_box_outcome',
+    )})
+    robot._logger = logging.getLogger("test_tray_transfer")
     await getattr(robot, cycle)(AxisCoordinate(10, 20))
     for step, loaded in flags.items():
         assert getattr(robot._tool, step).await_args.kwargs["loaded"] is loaded, step

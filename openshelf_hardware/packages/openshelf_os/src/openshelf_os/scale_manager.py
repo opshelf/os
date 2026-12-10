@@ -154,6 +154,11 @@ class ScaleManager:
         `RuntimeError` when the bus is not ready or a read fails, and `TimeoutError` when no
         stable sample arrives within `timeout_s`.
         """
+        data, waited = await self._read_stable(timeout_s)
+        return data.absolute_weight, waited
+
+    async def _read_stable(self, timeout_s: float) -> tuple[ScaleReading, float]:
+        """The first stable sample and the seconds waited for it; raises as `read_settled` does."""
         if self._bus_ready is False:
             raise RuntimeError("Scale bus is not available")
 
@@ -162,10 +167,44 @@ class ScaleManager:
             data = await self.read()
             waited = time.monotonic() - started
             if data.status.stable is True:
-                return data.absolute_weight, waited
+                return data, waited
             if waited >= timeout_s:
                 raise TimeoutError(f"Scale did not settle within {timeout_s:.1f}s")
             await asyncio.sleep(IO_BOX_WEIGH_POLL_SECONDS)
+
+    async def zero_if_empty(self, timeout_s: float) -> str:
+        """Zero the scale when it settles reading empty; for a box the robot has just emptied.
+
+        Zeroes when the stable signed weight is at most the occupancy threshold. A negative
+        reading always qualifies: it means less on the pan than at the last zero, so that zero
+        was taken with something on the pan. Anything heavier is left alone, since zeroing it
+        would hide a real load from the IO box guards. Never raises; returns what happened:
+        `zeroed`, `occupied`, `unsettled` or `failed`.
+        """
+        try:
+            data, _ = await self._read_stable(timeout_s)
+        except TimeoutError:
+            LOG.info("Scale zero skipped: the scale did not settle", extra={"timeout_s": timeout_s})
+            return "unsettled"
+        except Exception as exc:
+            LOG.warning("Scale zero skipped: the scale could not be read", exc_info=exc)
+            return "failed"
+
+        if data.weight > SCALE_OCCUPIED_THRESHOLD_GRAMS:
+            LOG.warning("Scale zero skipped: the emptied IO box still reads a load", extra={"weight_grams": data.weight})
+            return "occupied"
+
+        try:
+            sent = await self.zero()
+        except Exception as exc:
+            LOG.warning("Scale zero command failed", extra={"weight_grams": data.weight}, exc_info=exc)
+            return "failed"
+        if sent is not True:
+            LOG.warning("Scale zero command was not accepted", extra={"weight_grams": data.weight})
+            return "failed"
+
+        LOG.info("Scale zeroed on an empty IO box", extra={"weight_before_grams": data.weight})
+        return "zeroed"
 
     async def read(self) -> ScaleReading:
         """Read one sample; use `absolute_weight` for how much is on the pan.
@@ -403,3 +442,7 @@ class DisabledScaleManager:
     async def read_settled(self, timeout_s: float) -> tuple[float | None, float]:
         """(None, 0.0): nothing to read, which the IO box guards skip rather than refuse."""
         return None, 0.0
+
+    async def zero_if_empty(self, timeout_s: float) -> str:
+        """`no_scale`: there is nothing to zero."""
+        return "no_scale"
