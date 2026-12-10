@@ -430,6 +430,71 @@ async def test_robot_initialization_blocks_startup_scans_before_worker_exposure(
 
 
 @pytest.mark.anyio
+async def test_ensure_recovery_user_repairs_a_person_owned_row(
+    seeded_db: AsyncGenerator[None, None],
+) -> None:
+    # users.py blocks duplicate emails but not reserved system addresses, so a
+    # person can own recovery@opshelf.com. Startup must restore the admin role
+    # and is_system/is_active, and replace the former owner's PIN hash so their
+    # old PIN no longer authenticates through the reserved address.
+    seeded_pin = "4321"
+    settings = get_settings()
+    auth = AuthService(settings.auth.jwt_secret, settings.auth.jwt_algorithm)
+
+    async with AsyncSessionLocal() as db:
+        # Random-order runs can leave recovery-address rows behind; audit rows
+        # referencing a user must be deleted first.
+        leftover_ids = list(
+            (
+                await db.execute(
+                    select(User.id).where(
+                        func.lower(User.email) == RECOVERY_SYSTEM_USER_EMAIL
+                    )
+                )
+            ).scalars()
+        )
+        for row_id in leftover_ids:
+            await db.execute(delete(AuditLog).where(AuditLog.user_id == row_id))
+            await db.execute(delete(User).where(User.id == row_id))
+        operator_role_id = (
+            await db.execute(select(Role.id).where(Role.name == "operator"))
+        ).scalar_one()
+        admin_role_id = (
+            await db.execute(select(Role.id).where(Role.name == "admin"))
+        ).scalar_one()
+        seeded = User(
+            email=RECOVERY_SYSTEM_USER_EMAIL,
+            first_name="Former",
+            last_name="Owner",
+            pin_hash=auth.hash_pin(seeded_pin),
+            role_id=operator_role_id,
+            is_active=False,
+            is_system=False,
+        )
+        db.add(seeded)
+        await db.flush()
+        seeded_id = seeded.id
+        await db.commit()
+
+    try:
+        await main_module._ensure_recovery_user()
+
+        async with AsyncSessionLocal() as db:
+            repaired = (
+                await db.execute(select(User).filter(User.id == seeded_id))
+            ).scalar_one()
+            assert repaired.role_id == admin_role_id
+            assert repaired.is_system is True
+            assert repaired.is_active is True
+            assert auth.verify_pin(seeded_pin, repaired.pin_hash) is False
+    finally:
+        async with AsyncSessionLocal() as db:
+            await db.execute(delete(AuditLog).where(AuditLog.user_id == seeded_id))
+            await db.execute(delete(User).where(User.id == seeded_id))
+            await db.commit()
+
+
+@pytest.mark.anyio
 async def test_recovery_user_repair_matches_reserved_email_case_insensitively(
     seeded_db: AsyncGenerator[None, None],
 ) -> None:
