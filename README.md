@@ -172,7 +172,7 @@ the device pin is a 4-digit value derived from the shared fleet key and the devi
 
 the startup repair owns the row on every start: it matches the reserved address case-insensitively, marks the row `is_system`, reactivates it, restores the admin role, resets the pin hash when a person ever owned the address, and canonicalizes the stored address. a database holding two case variants of the address is skipped and left for an operator to resolve.
 
-failure shapes: a device pin login that finds no active recovery account answers `503` with code `recovery_user_missing`. a missing, empty, or unreadable key disables the pin path entirely, normal logins stay unaffected, and the api logs `device_pin_key_unavailable` once per process. the key is re-read on every attempt, so a key provisioned later takes effect without a restart.
+failure shapes: a device pin login that finds no active recovery account answers `503` with code `recovery_user_missing`. a missing, empty, or unreadable key disables the pin path entirely, normal logins stay unaffected, and the api logs `device_pin_key_unavailable` once per process for a missing or empty key, or once per distinct error for an unreadable key. the key is re-read on every attempt, so a key provisioned later takes effect without a restart.
 
 ### relay service authentication
 

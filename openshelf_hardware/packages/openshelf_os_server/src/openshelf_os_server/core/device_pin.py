@@ -91,7 +91,7 @@ def device_pin_matches(candidate: str, now: float | None = None) -> bool:
     ):
         return False
     key = _read_fleet_key()
-    if key is None or not key:
+    if key is None:
         return False
     # Same resolution as the fleet dashboard sees (DEVICE_ID env, file, hostname),
     # already normalized by get_device_id().
