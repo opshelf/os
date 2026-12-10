@@ -115,6 +115,9 @@ class SharedModbusController:
         unit_id = int(unit_id)
         self._unit_ready_at[unit_id] = max(self._unit_ready_at.get(unit_id, 0.0), time.monotonic() + seconds)
 
+    def release_unit(self, unit_id: int) -> None:
+        self._unit_ready_at.pop(int(unit_id), None)
+
     def _hold_off_s(self, unit_id: int) -> float:
         """Seconds until a frame to `unit_id` may go out: its busy window or the port's quiet window."""
         return max(self._unit_ready_at.get(unit_id, 0.0), self._quiet_until) - time.monotonic()

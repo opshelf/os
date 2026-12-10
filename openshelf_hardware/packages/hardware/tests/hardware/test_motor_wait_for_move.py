@@ -326,6 +326,7 @@ def _unit_holds(controller):
 
     controller.hold_unit = Mock(side_effect=hold_unit)
     controller.is_unit_busy = Mock(side_effect=lambda unit_id: held.get(unit_id, 0.0) > time.monotonic())
+    controller.release_unit = Mock(side_effect=lambda unit_id: held.pop(unit_id, None))
     return held
 
 
@@ -427,3 +428,62 @@ async def test_a_cancel_during_the_trip_hold_stops_the_seek_at_once(mock_control
     assert time.monotonic() - cancelled_at < 0.2
     motor.stop.assert_awaited_once()
     assert motor.is_homed() is False
+
+
+@pytest.mark.asyncio
+async def test_a_safety_block_during_the_trip_hold_stops_the_seek_at_once(mock_controller):
+    """The hold arms off one switch read; a curtain block inside it must still stop the door on
+    the next pass, not after the hold."""
+    _unit_holds(mock_controller)
+    motor, _reads = _door_seek(mock_controller, hold_s=5.0, positions=[0.0, 1.0, 2.0, 2.5])
+    motor._safety = Mock(blocked=False, wait_clear=AsyncMock(side_effect=asyncio.Event().wait))
+
+    task = asyncio.create_task(motor.wait_for_move(timeout=30.0, homing=True))
+    deadline = time.monotonic() + 2.0
+    while not mock_controller.hold_unit.called and time.monotonic() < deadline:
+        await asyncio.sleep(0.005)
+    assert mock_controller.hold_unit.called
+    motor._safety.blocked = True
+    blocked_at = time.monotonic()
+    while not motor.stop.await_count and time.monotonic() - blocked_at < 1.0:
+        await asyncio.sleep(0.005)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert motor.stop.await_count >= 1
+    assert time.monotonic() - blocked_at < 1.0
+
+
+@pytest.mark.asyncio
+async def test_a_stop_lifts_the_trip_hold_so_its_frame_goes_out_now(mock_controller):
+    held = _unit_holds(mock_controller)
+    motor = Motor(mock_controller, make_motor_params(motor_id=31), home_trip_hold_s=5.0)
+    state = MotionWaitState(start_time=time.monotonic(), last_movement_time=time.monotonic(), has_moved=True)
+    motor._arm_home_trip_hold(state)
+    assert mock_controller.is_unit_busy(31) is True
+    busy_at_write: list[bool] = []
+    mock_controller.write_single_register = AsyncMock(
+        side_effect=lambda *_a, **_k: busy_at_write.append(mock_controller.is_unit_busy(31))
+    )
+
+    await motor.stop()
+
+    assert busy_at_write == [False]
+    assert 31 not in held
+
+
+@pytest.mark.asyncio
+async def test_a_stop_after_the_trip_hold_leaves_other_busy_windows_alone(mock_controller):
+    """Once the hold has run out, a later busy window (the alarm-history reset's) is not lifted."""
+    held = _unit_holds(mock_controller)
+    motor = Motor(mock_controller, make_motor_params(motor_id=31), home_trip_hold_s=0.01)
+    state = MotionWaitState(start_time=time.monotonic(), last_movement_time=time.monotonic(), has_moved=True)
+    motor._arm_home_trip_hold(state)
+    await asyncio.sleep(0.02)
+    mock_controller.hold_unit(31, 5.0)
+
+    await motor.stop()
+
+    mock_controller.release_unit.assert_not_called()
+    assert mock_controller.is_unit_busy(31) is True

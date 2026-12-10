@@ -284,3 +284,7 @@ async def test_a_held_unit_waits_while_other_units_keep_the_port():
     assert sent[9] - started < 0.05
     assert sent[31] - started >= 0.2
     assert controller.is_unit_busy(31) is False
+
+    controller.hold_unit(31, 5.0)
+    controller.release_unit(31)
+    assert controller.is_unit_busy(31) is False

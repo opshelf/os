@@ -325,6 +325,7 @@ class Motor():
         self._params = params
         self._home_limit_input = home_limit_input
         self._home_trip_hold_s = home_trip_hold_s
+        self._home_trip_hold_until: Optional[float] = None
         self._motion_guard: Optional[Callable[[Optional[float]], Awaitable[None]]] = None
         # Sync check, consulted at move entry, every wait-loop iteration and before a safety
         # resume: returns the exception to stop with, or None. Skipped while homing.
@@ -1791,6 +1792,7 @@ class Motor():
     async def stop(self) -> MotorStatus:
         priority = port_priority.set(True)
         stop_started = time.monotonic()
+        self._release_home_trip_hold()
         try:
             with bounded_transactions(self._bus_read_timeout_s) if self._bus_silent else contextlib.nullcontext():
                 await self._controller.write_single_register(
@@ -1871,6 +1873,10 @@ class Motor():
                 if state.home_trip_hold_armed is True and self.is_bus_busy() is True:
                     # A read now would only queue behind the hold; skipping it keeps cancel and
                     # abort checks live and keeps the wait out of the bus watch's slow passes.
+                    # A safety block still stops the seek at once: its stop lifts the hold.
+                    if await self._pause_for_safety_if_needed(state, homing=homing):
+                        state.home_limit_engaged_at = None
+                        continue
                     if self._is_move_timed_out(state, timeout):
                         return await self._finish_timeout(timeout, homing, state)
                     await asyncio.sleep(0.01)
@@ -2080,11 +2086,19 @@ class Motor():
         if self._home_trip_hold_s is None or state.home_trip_hold_armed is True or state.has_moved is False:
             return
         state.home_trip_hold_armed = True
+        self._home_trip_hold_until = time.monotonic() + self._home_trip_hold_s
         self._controller.hold_unit(self._motor_id, self._home_trip_hold_s)
         self._logger.debug(
             "Holding frames to the drive through its homing trip",
             extra={"motor_id": self._motor_id, "hold_s": self._home_trip_hold_s},
         )
+
+    def _release_home_trip_hold(self) -> None:
+        """A stop frame never waits out the trip hold: the hold is armed off one switch read, and
+        a door still closing must stop now even if the frame lands in the drive's deaf window."""
+        until, self._home_trip_hold_until = self._home_trip_hold_until, None
+        if until is not None and until > time.monotonic():
+            self._controller.release_unit(self._motor_id)
 
     def _home_overtravel_limit_mm(self) -> float:
         travel_mm = float(self._params.lim) - float(getattr(self._params, "lower_lim", 0.0) or 0.0)
