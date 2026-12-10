@@ -44,17 +44,31 @@ def compute_pin(key: bytes, device_id: str, window: int) -> str:
 	return f"{int(digest, 16) % 10000:04d}"
 
 
+# Recovery-disabled devices (no key file) hit the missing-key path on every
+# mistyped PIN: the info event is emitted once per process, but the key read
+# stays per call so a key provisioned later takes effect without a restart.
+_key_unavailable_logged = False
+# One warning per distinct OSError instead of one per call.
+_key_error_signatures: set[str] = set()
+
+
 def _read_fleet_key() -> Optional[bytes]:
+	global _key_unavailable_logged
 	path = Path(os.getenv(KEY_PATH_ENV, DEFAULT_KEY_PATH))
 	try:
 		if path.is_file() is False:
-			logger.info("device_pin_key_unavailable", path=str(path))
+			if _key_unavailable_logged is False:
+				_key_unavailable_logged = True
+				logger.info("device_pin_key_unavailable", path=str(path))
 			return None
 		# Surrounding whitespace is stripped so a trailing newline in the key file
 		# does not change the digest, matching the fleet dashboard helper.
 		return path.read_bytes().strip()
 	except OSError as exc:
-		logger.info("device_pin_key_unavailable", path=str(path), exc_info=exc)
+		signature = f"{type(exc).__name__}: {exc}"
+		if signature not in _key_error_signatures:
+			_key_error_signatures.add(signature)
+			logger.warning("device_pin_key_unavailable", path=str(path), exc_info=exc)
 		return None
 
 
