@@ -8,6 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.responses import Response
 from pydantic import BaseModel, EmailStr, Field, model_validator
 from sqlalchemy import func, select
+from sqlalchemy.exc import MultipleResultsFound
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -268,7 +269,15 @@ async def login_json(
             # The rotating device PIN authenticates as the hidden recovery
             # service account, because that account never appears in the
             # identity listings a regular user can pick from.
-            user = await resolve_identifier(db, RECOVERY_SYSTEM_USER_EMAIL)
+            try:
+                user = await resolve_identifier(db, RECOVERY_SYSTEM_USER_EMAIL)
+            except MultipleResultsFound:
+                # Both case variants of the reserved address survived the
+                # startup repair (it skips an ambiguous pair and leaves the
+                # rows untouched), so the recovery account is unusable on
+                # this device: take the missing-user path instead of letting
+                # the lookup crash into an unhandled 500.
+                user = None
             if user is None or user.is_system is not True:
                 logger.warning("recovery_user_missing_on_device_pin_login")
                 raise api_error(

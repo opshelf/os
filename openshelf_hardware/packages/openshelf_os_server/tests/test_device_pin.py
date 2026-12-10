@@ -24,7 +24,7 @@ from openshelf_os_server.settings import (
     RECOVERY_SYSTEM_USER_EMAIL,
     get_settings,
 )
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, select
 
 # Cross-language vector shared with the fleet dashboard helper
 # (fleet/pin/pin_server.py): the same key, device id and window must produce
@@ -286,6 +286,73 @@ async def test_device_pin_login_without_an_active_recovery_user_returns_503(
                 if recovery is not None:
                     recovery.is_active = was_active
                 await db.commit()
+
+
+@pytest.mark.asyncio
+async def test_device_pin_login_with_ambiguous_recovery_case_variants_returns_503(
+    unauthenticated_client: httpx.AsyncClient,
+    device_pin_env: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The startup repair skips an ambiguous pair of case variants of the
+    # reserved address (it logs recovery_user_case_variants_ambiguous and
+    # leaves the rows untouched), so a field database can hold both. The
+    # break-glass recovery lookup must then answer the documented 503
+    # recovery_user_missing instead of crashing into a 500 db_error.
+    monkeypatch.setattr(time, "time", lambda: TEST_WINDOW * 60 + 1)
+    assert device_pin_matches(TEST_PIN) is True
+
+    variant_email = "Recovery@opshelf.com"
+    settings = get_settings()
+    auth = AuthService(settings.auth.jwt_secret, settings.auth.jwt_algorithm)
+
+    async with AsyncSessionLocal() as db:
+        # Random-order runs can leave recovery-address rows behind; audit rows
+        # referencing a user must be deleted first.
+        leftover_ids = list(
+            (
+                await db.execute(
+                    select(User.id).where(
+                        func.lower(User.email) == RECOVERY_SYSTEM_USER_EMAIL
+                    )
+                )
+            ).scalars()
+        )
+        for row_id in leftover_ids:
+            await db.execute(delete(AuditLog).where(AuditLog.user_id == row_id))
+            await db.execute(delete(User).where(User.id == row_id))
+        operator_role_id = (
+            await db.execute(select(Role.id).where(Role.name == "operator"))
+        ).scalar_one()
+        seeded_ids: list[int] = []
+        for email in (variant_email, RECOVERY_SYSTEM_USER_EMAIL):
+            row = User(
+                email=email,
+                first_name="Former",
+                last_name="Owner",
+                pin_hash=auth.hash_pin("4321"),
+                role_id=operator_role_id,
+                is_active=True,
+                is_system=False,
+            )
+            db.add(row)
+            await db.flush()
+            seeded_ids.append(row.id)
+        await db.commit()
+
+    try:
+        response = await unauthenticated_client.post(
+            "/api/auth/login/json",
+            json={"identifier": "admin@opshelf.com", "pin": TEST_PIN},
+        )
+        assert response.status_code == 503
+        assert response.json()["detail"]["code"] == "recovery_user_missing"
+    finally:
+        async with AsyncSessionLocal() as db:
+            for row_id in seeded_ids:
+                await db.execute(delete(AuditLog).where(AuditLog.user_id == row_id))
+                await db.execute(delete(User).where(User.id == row_id))
+            await db.commit()
 
 
 @pytest.mark.asyncio
