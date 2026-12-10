@@ -532,9 +532,10 @@ async def test_recovery_user_repair_matches_reserved_email_case_insensitively(
     # so a field database can hold a person-owned "Recovery@opshelf.com" row next to
     # the reserved address. The startup repair must find it case-insensitively and
     # repair it in place: an exact-match lookup would miss that row and seed the
-    # canonical lowercase row, and the case-duplicate pair would make
-    # resolve_identifier raise MultipleResultsFound, breaking that person's sign-in
-    # and every device-PIN break-glass login.
+    # canonical lowercase row, and the case-duplicate pair would leave the
+    # break-glass recovery lookup unusable. Person sign-in resolves such a pair to
+    # the oldest row, but the break-glass lookup passes ambiguous="error" and the
+    # error policy surfaces the resulting MultipleResultsFound as 503.
     variant_email = "Recovery@opshelf.com"
     seeded_pin = "4321"
     settings = get_settings()
@@ -592,10 +593,13 @@ async def test_recovery_user_repair_matches_reserved_email_case_insensitively(
             # row and let it win the lowest-id relay match.
             assert repaired.email == RECOVERY_SYSTEM_USER_EMAIL
 
-            # Sign-in resolution must now succeed instead of raising
-            # MultipleResultsFound over two case-duplicate rows.
+            # Sign-in resolution must still succeed after canonicalization and
+            # resolve specifically to the repaired canonical row: the default
+            # duplicate policy would pick the oldest row even over a surviving
+            # case-duplicate pair.
             resolved = await resolve_identifier(db, variant_email)
             assert resolved is not None
+            assert resolved.email == RECOVERY_SYSTEM_USER_EMAIL
             assert resolved.id == seeded_id
     finally:
         async with AsyncSessionLocal() as db:

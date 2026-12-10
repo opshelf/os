@@ -989,16 +989,19 @@ async def _ensure_system_user(
     `repair_admin_role` also makes the admin role a precondition of the repair: with
     the role missing every field is left untouched and only the warning is logged.
 
-    `match_case_variants` is the reserved-address lookup. Sign-in matches emails
-    case-insensitively (core.login.resolve_identifier), so the repair must find
-    pre-existing case variants: an exact match would miss a person-owned
-    "Recovery@opshelf.com" row, seed the canonical lowercase row, and the
-    case-duplicate pair would make login resolution raise MultipleResultsFound for
-    both rows. Pre-branch uniqueness was case-sensitive, so a field database can
-    already hold both variants; repairing one would silently corrupt the other
-    owner's row and a scalar lookup would abort startup, so more than one match
-    skips the repair and warns. The exact-match callers keep `scalar_one_or_none`,
-    where an exact duplicate pair still aborts startup.
+    `match_case_variants` is the reserved-address lookup. The recovery address is
+    canonicalized, and sign-in matches emails case-insensitively
+    (core.login.resolve_identifier), so the repair must find pre-existing case
+    variants: an exact match would miss a person-owned "Recovery@opshelf.com"
+    row, seed the canonical lowercase row, and the case-duplicate pair would
+    leave the break-glass recovery lookup unusable. Person sign-in resolves such
+    a pair to the oldest row, but the break-glass lookup passes
+    ambiguous="error": the pair raises MultipleResultsFound there and the error
+    policy surfaces it as 503. Pre-branch uniqueness was case-sensitive, so a
+    field database can already hold both variants; repairing one would silently
+    corrupt the other owner's row and a scalar lookup would abort startup, so
+    more than one match skips the repair and warns. The exact-match callers keep
+    `scalar_one_or_none`, where an exact duplicate pair still aborts startup.
     """
     async with AsyncSessionLocal() as db:
         if match_case_variants is True:
