@@ -270,7 +270,13 @@ async def login_json(
             # service account, because that account never appears in the
             # identity listings a regular user can pick from.
             try:
-                user = await resolve_identifier(db, RECOVERY_SYSTEM_USER_EMAIL)
+                # ambiguous="error" on purpose: the person-facing login above
+                # takes the duplicate-tolerant default, while picking one of
+                # two recovery rows at random would authenticate the wrong
+                # account.
+                user = await resolve_identifier(
+                    db, RECOVERY_SYSTEM_USER_EMAIL, ambiguous="error"
+                )
             except MultipleResultsFound as exc:
                 # Both case variants of the reserved address survived the
                 # startup repair (it skips an ambiguous pair and leaves the

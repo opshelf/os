@@ -8,17 +8,20 @@ import secrets
 import time
 from collections import OrderedDict
 from collections.abc import AsyncIterator, Awaitable, Callable
-from datetime import datetime, timedelta, timezone
-from typing import Any, Optional
+from datetime import UTC, datetime, timedelta
+from typing import Any, Literal
 
 from argon2 import PasswordHasher
-from sqlalchemy import func, select
+from sqlalchemy import Select, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from ..database.models import RobotEvent, User
 from .auth import AuthService
 from .event_log import read_robot_events
+from .logging_config import get_logger
+
+logger = get_logger(__name__)
 
 _DUMMY_PIN_HASH = PasswordHasher().hash(secrets.token_urlsafe(16))
 _MAX_BACKOFF_ENTRIES = 1024
@@ -69,8 +72,48 @@ class LoginBackoff:
 login_backoff = LoginBackoff()
 
 
-async def resolve_identifier(db: AsyncSession, identifier: str) -> User | None:
-    """Resolve an exact email, unique full name, or assigned login barcode."""
+async def _oldest_match_or_ambiguity(
+    db: AsyncSession,
+    stmt: Select[tuple[User]],
+    branch: str,
+    ambiguous: Literal["first", "error"],
+) -> User | None:
+    """Resolve one exact-match branch, deciding what a duplicate row means.
+
+    `"error"` keeps the scalar contract: more than one active row raises
+    `MultipleResultsFound`. `"first"` signs in as the oldest row and warns once.
+    """
+    result = await db.execute(stmt.order_by(User.id))
+    if ambiguous == "error":
+        return result.scalars().one_or_none()
+
+    rows = list(result.scalars().all())
+    if len(rows) > 1:
+        # Only ids and counts: the matched identifier is a credential and never logged.
+        logger.warning(
+            "duplicate_identifier_rows",
+            branch=branch,
+            user_ids=[int(row.id) for row in rows],
+            count=len(rows),
+        )
+    return rows[0] if rows else None
+
+
+async def resolve_identifier(
+    db: AsyncSession,
+    identifier: str,
+    *,
+    ambiguous: Literal["first", "error"] = "first",
+) -> User | None:
+    """Resolve an exact email, unique full name, or assigned login barcode.
+
+    A legacy database can hold two active rows for one email address or one
+    barcode. `ambiguous` decides what that means for those two branches:
+    `"first"` (the person-facing login) signs in as the oldest row and logs one
+    `duplicate_identifier_rows` warning, `"error"` (the break-glass recovery
+    lookup) raises `MultipleResultsFound` instead of authenticating an arbitrary
+    row. The full-name branch keeps rejecting ambiguous names either way.
+    """
     normalized = identifier.strip()
     if not normalized:
         return None
@@ -82,15 +125,20 @@ async def resolve_identifier(db: AsyncSession, identifier: str) -> User | None:
     )
     # An exact email may name a system user: the dev UI signs in as the developer system user
     # by email. Barcode and name matching stay limited to people.
-    result = await db.execute(active.where(func.lower(User.email) == normalized.casefold()))
-    user = result.scalar_one_or_none()
+    user = await _oldest_match_or_ambiguity(
+        db,
+        active.where(func.lower(User.email) == normalized.casefold()),
+        "email",
+        ambiguous,
+    )
     if user is not None:
         return user
 
     base = active.where(~User.is_system)
 
-    result = await db.execute(base.where(User.login_barcode == normalized))
-    user = result.scalar_one_or_none()
+    user = await _oldest_match_or_ambiguity(
+        db, base.where(User.login_barcode == normalized), "barcode", ambiguous
+    )
     if user is not None:
         return user
 
@@ -114,8 +162,8 @@ async def resolve_scan_token(
     auth_service: AuthService,
     token: str,
     *,
-    now: Optional[datetime] = None,
-) -> Optional[str]:
+    now: datetime | None = None,
+) -> str | None:
     """Resolve a scan token through its recent durable scanner event."""
     seq = auth_service.decode_scan_token(token)
     if seq is None:
@@ -129,14 +177,14 @@ async def resolve_scan_token(
         return None
     created_at = event.created_at
     if created_at.tzinfo is None:
-        created_at = created_at.replace(tzinfo=timezone.utc)
-    current = now or datetime.now(timezone.utc)
+        created_at = created_at.replace(tzinfo=UTC)
+    current = now or datetime.now(UTC)
     if current - created_at > timedelta(seconds=SCAN_EVENT_MAX_AGE_S):
         return None
     return barcode.strip() or None
 
 
-def scan_frame(event: RobotEvent, auth_service: AuthService) -> Optional[dict[str, Any]]:
+def scan_frame(event: RobotEvent, auth_service: AuthService) -> dict[str, Any] | None:
     """Build a public token-only frame for one committed scanner event."""
     payload = event.payload if isinstance(event.payload, dict) else {}
     barcode = payload.get("payload")
@@ -178,10 +226,14 @@ def verify_pin_or_dummy(
     user: User | None,
 ) -> bool:
     """Spend one Argon2 verification even when identity resolution failed."""
-    return auth_service.verify_pin(pin, user.pin_hash if user is not None else _DUMMY_PIN_HASH)
+    return auth_service.verify_pin(
+        pin, user.pin_hash if user is not None else _DUMMY_PIN_HASH
+    )
 
 
 def generate_login_barcode() -> str:
     """Return a new high-entropy, printable Code 128 login barcode value."""
-    digits = "".join(secrets.choice("0123456789") for _ in range(LOGIN_BARCODE_RANDOM_DIGITS))
+    digits = "".join(
+        secrets.choice("0123456789") for _ in range(LOGIN_BARCODE_RANDOM_DIGITS)
+    )
     return f"{LOGIN_BARCODE_PREFIX}{digits}"
