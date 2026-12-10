@@ -552,12 +552,16 @@ async def test_recovery_user_repair_matches_reserved_email_case_insensitively(
 
         async with AsyncSessionLocal() as db:
             matches = (
-                await db.execute(
-                    select(User).where(
-                        func.lower(User.email) == RECOVERY_SYSTEM_USER_EMAIL
+                (
+                    await db.execute(
+                        select(User).where(
+                            func.lower(User.email) == RECOVERY_SYSTEM_USER_EMAIL
+                        )
                     )
                 )
-            ).scalars().all()
+                .scalars()
+                .all()
+            )
             assert len(matches) == 1  # repaired in place, no case-duplicate seeded
             repaired = matches[0]
             assert repaired.id == seeded_id
@@ -589,6 +593,7 @@ async def test_recovery_user_repair_matches_reserved_email_case_insensitively(
                 await db.execute(delete(AuditLog).where(AuditLog.user_id == row_id))
                 await db.execute(delete(User).where(User.id == row_id))
             await db.commit()
+
 
 @pytest.mark.anyio
 async def test_recovery_user_repair_skips_ambiguous_case_variants(
@@ -644,12 +649,16 @@ async def test_recovery_user_repair_skips_ambiguous_case_variants(
 
         async with AsyncSessionLocal() as db:
             matches = (
-                await db.execute(
-                    select(User).where(
-                        func.lower(User.email) == RECOVERY_SYSTEM_USER_EMAIL
+                (
+                    await db.execute(
+                        select(User).where(
+                            func.lower(User.email) == RECOVERY_SYSTEM_USER_EMAIL
+                        )
                     )
                 )
-            ).scalars().all()
+                .scalars()
+                .all()
+            )
             assert sorted(row.id for row in matches) == sorted(seeded_ids)
             for row in matches:
                 # Untouched: no repair, no canonicalization, no crash.
@@ -674,4 +683,3 @@ async def test_recovery_user_repair_skips_ambiguous_case_variants(
                 await db.execute(delete(AuditLog).where(AuditLog.user_id == row_id))
                 await db.execute(delete(User).where(User.id == row_id))
             await db.commit()
-
