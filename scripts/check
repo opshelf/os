@@ -1,0 +1,260 @@
+#!/bin/bash
+# Run the unit tests and ruff before a merge. See ./scripts/check --help.
+
+set -u
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+BACKEND_DIR="$ROOT/openshelf_hardware"
+UI_DIR="$ROOT/dev_ui"
+
+FIX=false
+RUN_TESTS=true
+RUN_LINT=true
+BASE="main"
+PATHS=()
+
+usage() {
+	cat <<'EOF'
+Usage: ./scripts/check [options] [PATH...]
+
+Runs the backend unit tests (in random order), the dev UI unit tests, and ruff
+(format check and lint). Nothing is changed unless you pass --fix.
+
+With no PATH:
+  - the full backend test suite
+  - the dev UI tests
+  - ruff on the .py files changed since the merge base with main
+    (committed, staged, unstaged and untracked)
+
+With PATHs (files or folders, relative to where you run it):
+  - ruff checks the Python files under them
+  - pytest runs the tests under the ones inside openshelf_hardware/
+  - the dev UI tests run if any is inside dev_ui/
+
+Options:
+  --fix          Apply ruff format and ruff's safe fixes, then report what's left
+  --base REF     Find changed files against REF instead of main
+  --no-tests     Skip the unit tests
+  --no-lint      Skip ruff
+  -h, --help     Show this help
+
+ruff and pytest come from the openshelf_hardware uv environment; the ruff
+version is pinned in its pyproject.toml dev group.
+EOF
+	exit "${1:-1}"
+}
+
+while [[ $# -gt 0 ]]; do
+	case "$1" in
+		--fix)
+			FIX=true
+			shift
+			;;
+		--base)
+			[[ $# -ge 2 ]] || usage
+			BASE="$2"
+			shift 2
+			;;
+		--no-tests)
+			RUN_TESTS=false
+			shift
+			;;
+		--no-lint)
+			RUN_LINT=false
+			shift
+			;;
+		-h|--help)
+			usage 0
+			;;
+		--)
+			shift
+			PATHS+=("$@")
+			break
+			;;
+		-*)
+			echo "error: unknown option $1" >&2
+			usage
+			;;
+		*)
+			PATHS+=("$1")
+			shift
+			;;
+	esac
+done
+
+UV="$(command -v uv || true)"
+if [[ -z "$UV" && -x "$HOME/.local/bin/uv" ]]; then
+	UV="$HOME/.local/bin/uv"
+fi
+if [[ -z "$UV" ]]; then
+	echo "error: uv not found; install it from https://docs.astral.sh/uv/" >&2
+	exit 1
+fi
+
+RESULTS=()
+FAILED=false
+
+record() {
+	RESULTS+=("$1")
+	if [[ "$1" == FAIL* ]]; then
+		FAILED=true
+	fi
+}
+
+heading() {
+	printf '\n==> %s\n' "$1"
+}
+
+absolute_path() {
+	if [[ -d "$1" ]]; then
+		(cd "$1" && pwd)
+	else
+		echo "$(cd "$(dirname "$1")" && pwd)/$(basename "$1")"
+	fi
+}
+
+is_python_file() {
+	[[ "$1" == *.py || "$1" == *.pyi ]]
+}
+
+# Resolve the targets: explicit paths, or the files changed since the merge base.
+BACKEND_TARGETS=()
+LINT_TARGETS=()
+UI_SELECTED=false
+UI_REQUIRED=false
+
+if [[ ${#PATHS[@]} -gt 0 ]]; then
+	for path in "${PATHS[@]}"; do
+		if [[ ! -e "$path" ]]; then
+			echo "error: $path does not exist" >&2
+			exit 1
+		fi
+		abs="$(absolute_path "$path")"
+		if [[ "$abs" != "$ROOT" && "$abs" != "$ROOT"/* ]]; then
+			echo "error: $path is outside the repository" >&2
+			exit 1
+		fi
+
+		if [[ "$abs" == "$ROOT" || "$abs" == "$BACKEND_DIR" || "$abs" == "$BACKEND_DIR"/* ]]; then
+			BACKEND_TARGETS+=("$abs")
+		fi
+		if [[ "$abs" == "$ROOT" || "$abs" == "$UI_DIR" || "$abs" == "$UI_DIR"/* ]]; then
+			UI_SELECTED=true
+			UI_REQUIRED=true
+		fi
+		if [[ -d "$abs" ]] || is_python_file "$abs"; then
+			LINT_TARGETS+=("$abs")
+		fi
+	done
+else
+	BACKEND_TARGETS=("$BACKEND_DIR")
+	UI_SELECTED=true
+
+	if ! MERGE_BASE="$(git -C "$ROOT" merge-base "$BASE" HEAD 2>/dev/null)"; then
+		echo "error: cannot find the merge base with $BASE; pass --base REF" >&2
+		exit 1
+	fi
+
+	while IFS= read -r file; do
+		[[ -n "$file" ]] || continue
+		if [[ "$file" == dev_ui/* ]]; then
+			UI_REQUIRED=true
+		fi
+		if is_python_file "$file" && [[ -f "$ROOT/$file" ]]; then
+			LINT_TARGETS+=("$ROOT/$file")
+		fi
+	done < <(
+		git -C "$ROOT" diff --name-only --diff-filter=d "$MERGE_BASE"
+		git -C "$ROOT" ls-files --others --exclude-standard
+	)
+fi
+
+# Ruff runs first: it is quick, and --fix changes files the tests then run against.
+if [[ "$RUN_LINT" == true ]]; then
+	if [[ ${#LINT_TARGETS[@]} -eq 0 ]]; then
+		if [[ ${#PATHS[@]} -gt 0 ]]; then
+			record "SKIP ruff (no Python files in the given paths)"
+		else
+			record "SKIP ruff (no Python files changed since $BASE)"
+		fi
+	else
+		# --project picks the environment without moving the working directory.
+		RUFF=("$UV" run --project "$BACKEND_DIR" --all-packages ruff)
+
+		if [[ "$FIX" == true ]]; then
+			heading "ruff format (${#LINT_TARGETS[@]} target(s))"
+			if (cd "$ROOT" && "${RUFF[@]}" format "${LINT_TARGETS[@]}"); then
+				record "PASS ruff format (applied)"
+			else
+				record "FAIL ruff format"
+			fi
+
+			heading "ruff check --fix"
+			if (cd "$ROOT" && "${RUFF[@]}" check --fix "${LINT_TARGETS[@]}"); then
+				record "PASS ruff check (fixes applied)"
+			else
+				record "FAIL ruff check (errors left after fixing)"
+			fi
+		else
+			heading "ruff format --check (${#LINT_TARGETS[@]} target(s))"
+			if (cd "$ROOT" && "${RUFF[@]}" format --check "${LINT_TARGETS[@]}"); then
+				record "PASS ruff format"
+			else
+				record "FAIL ruff format (run with --fix to apply)"
+			fi
+
+			heading "ruff check"
+			if (cd "$ROOT" && "${RUFF[@]}" check "${LINT_TARGETS[@]}"); then
+				record "PASS ruff check"
+			else
+				record "FAIL ruff check"
+			fi
+		fi
+	fi
+fi
+
+if [[ "$RUN_TESTS" == true ]]; then
+	if [[ ${#BACKEND_TARGETS[@]} -gt 0 ]]; then
+		heading "backend tests (pytest, random order)"
+		# --all-packages: a bare uv sync/run prunes the workspace members' dependencies.
+		(cd "$BACKEND_DIR" && "$UV" run --all-packages pytest -q --random-order "${BACKEND_TARGETS[@]}")
+		status=$?
+		if [[ $status -eq 0 ]]; then
+			record "PASS backend tests"
+		elif [[ $status -eq 5 ]]; then
+			record "SKIP backend tests (no tests under the given paths)"
+		else
+			record "FAIL backend tests (replay the order with --random-order-seed from the output)"
+		fi
+	fi
+
+	if [[ "$UI_SELECTED" == true ]]; then
+		if ! command -v npm >/dev/null 2>&1; then
+			if [[ "$UI_REQUIRED" == true ]]; then
+				record "FAIL dev UI tests (npm not found, and dev_ui changed or was named)"
+			else
+				record "SKIP dev UI tests (npm not found; no dev_ui changes)"
+			fi
+		else
+			heading "dev UI tests (npm test)"
+			if (cd "$UI_DIR" && npm test); then
+				record "PASS dev UI tests"
+			else
+				record "FAIL dev UI tests"
+			fi
+		fi
+	fi
+fi
+
+heading "summary"
+if [[ ${#RESULTS[@]} -eq 0 ]]; then
+	echo "  nothing to run"
+else
+	for result in "${RESULTS[@]}"; do
+		echo "  $result"
+	done
+fi
+
+if [[ "$FAILED" == true ]]; then
+	exit 1
+fi
