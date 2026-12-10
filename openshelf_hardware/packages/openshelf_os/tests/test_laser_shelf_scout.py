@@ -3,8 +3,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
+import openshelf_os.laser_calibration.shelf_scan as shelf_scan_module
 import pytest
-
 from openshelf_os.config.laser_scan import LaserScanConfig
 from openshelf_os.laser_calibration.core import build_axis_positions
 from openshelf_os.laser_calibration.flying import (
@@ -14,9 +14,11 @@ from openshelf_os.laser_calibration.flying import (
 )
 from openshelf_os.laser_calibration.scan import ScanBounds
 from openshelf_os.laser_calibration.shelf_scan import capture_shelf_candidates
-from openshelf_os.laser_calibration.shelf_scout import SHELF_SCOUT_STEP_MM, filter_shelf_edges
+from openshelf_os.laser_calibration.shelf_scout import (
+	SHELF_SCOUT_STEP_MM,
+	filter_shelf_edges,
+)
 from openshelf_os.storage import StorageModuleSide
-import openshelf_os.laser_calibration.shelf_scan as shelf_scan_module
 
 FIXTURE = json.loads((Path(__file__).parent / 'fixtures' / 'front-shelf-scout-columns.json').read_text())
 SCOUT_Y_MAX_MM = 1165.0
