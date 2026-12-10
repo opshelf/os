@@ -71,6 +71,7 @@ export const zhCalibrationA: Record<string, string> = {
 	'current stage': '当前阶段',
 	'scouted shelves': '已探测货架',
 	'candidate cells': '候选仓位',
+	'shelves without candidates (y)': '无候选仓位的货架 (y)',
 	'confirmed cells': '确认仓位',
 	'Failed to measure the gripper open position.': '夹爪张开位置测量失败。',
 	'Failed to save the grip edge setting.': '夹取边沿设置保存失败。',

@@ -286,6 +286,8 @@ async def capture_shelf_candidates(
 		if shelf_edge is lower_boundary_edge:
 			shelf_probe_y_offsets_mm = build_seeded_edge_probe_y_offsets_mm(hole_probe_y_offsets_mm)
 
+		shelf_candidate_start_idx = len(candidates)
+
 		for offset_idx, offset_mm in enumerate(shelf_probe_y_offsets_mm, start=1):
 			raise_if_cancelled(should_abort)
 			sweep_y_mm = shelf_edge.y_mm + offset_mm
@@ -376,6 +378,17 @@ async def capture_shelf_candidates(
 				scan_config=scan_config,
 				wall_depth_rows=horizontal_wall_depth_values,
 				candidates=candidates,
+			)
+
+		# A shelf edge whose probe rows found nothing loses its whole shelf in the fine pass;
+		# report it instead of dropping it silently.
+		shelf_edge.candidate_count = len(candidates) - shelf_candidate_start_idx
+
+		if shelf_edge.candidate_count == 0:
+			print_status(
+				f"shelf_without_candidates shelf={shelf_idx}/{len(filtered_shelf_edges)} "
+				f"y={shelf_edge.y_mm:.2f}"
+				+ (" seeded" if shelf_edge is lower_boundary_edge else "")
 			)
 
 	if len(horizontal_wall_depth_values) == 0:

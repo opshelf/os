@@ -28,6 +28,7 @@ class SnapshotRunnerMixin:
                     side=StorageModuleSide(side_name),
                     x_mm=float(row["x_mm"]),
                     y_mm=float(row["y_mm"]),
+                    candidate_count=row.get("candidate_count"),
                 )
                 for row in metadata.get("shelf_edges", [])
             ]
