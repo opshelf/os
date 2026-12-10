@@ -15,6 +15,7 @@ from openshelf_os_server.core.device_pin import (
     current_window,
     device_pin_matches,
 )
+from openshelf_os_server.core.login import resolve_login_barcode
 from openshelf_os_server.database.models import AuditLog, Role, User
 from openshelf_os_server.database.session import AsyncSessionLocal
 from openshelf_os_server.main import _ensure_recovery_user
@@ -690,3 +691,66 @@ async def test_relay_identity_selection_excludes_the_recovery_account(
             )
         )
         await db.commit()
+
+
+async def test_resolve_login_barcode_with_duplicate_rows_returns_oldest(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # The scan-token path resolves barcodes without going through resolve_identifier;
+    # a legacy duplicate barcode must not 500 the kiosk scan. Same contract as the
+    # identifier login: oldest row wins, one warning, ids only, index restored.
+    barcode = "USR-987654321098765432109876"
+    settings = get_settings()
+    auth = AuthService(settings.auth.jwt_secret, settings.auth.jwt_algorithm)
+    ids: list[int] = []
+    try:
+        async with AsyncSessionLocal() as db:
+            await db.execute(text("DROP INDEX ix_users_login_barcode"))
+            operator_role_id = (
+                await db.execute(select(Role.id).where(Role.name == "operator"))
+            ).scalar_one()
+            for email in ("scan-oldest@opshelf.com", "scan-younger@opshelf.com"):
+                row = User(
+                    email=email,
+                    first_name="Scan",
+                    last_name="Duplicate",
+                    pin_hash=auth.hash_pin("1111"),
+                    login_barcode=barcode,
+                    role_id=operator_role_id,
+                    is_active=True,
+                    is_system=False,
+                )
+                db.add(row)
+                await db.flush()
+                ids.append(int(row.id))
+            await db.commit()
+        assert ids[0] < ids[1]
+
+        with caplog.at_level(logging.WARNING, logger="openshelf_os_server.core.login"):
+            async with AsyncSessionLocal() as db:
+                user = await resolve_login_barcode(db, barcode)
+
+        assert user is not None
+        assert user.id == ids[0]
+        duplicates = [
+            record
+            for record in caplog.records
+            if record.getMessage() == "duplicate_identifier_rows"
+        ]
+        assert len(duplicates) == 1
+        assert duplicates[0].branch == "barcode_scan"
+        assert duplicates[0].user_ids == ids
+        assert duplicates[0].count == 2
+        # The scanned barcode is a credential: it never reaches the log line.
+        assert barcode not in caplog.text
+    finally:
+        async with AsyncSessionLocal() as db:
+            for row_id in ids:
+                await db.execute(delete(AuditLog).where(AuditLog.user_id == row_id))
+                await db.execute(delete(User).where(User.id == row_id))
+            await db.execute(
+                text(
+                    "CREATE UNIQUE INDEX ix_users_login_barcode ON users (login_barcode)"
+                )
+            )
+            await db.commit()

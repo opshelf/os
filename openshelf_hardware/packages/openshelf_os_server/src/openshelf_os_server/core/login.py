@@ -149,12 +149,14 @@ async def resolve_identifier(
 
 
 async def resolve_login_barcode(db: AsyncSession, barcode: str) -> User | None:
-    result = await db.execute(
+    stmt = (
         select(User)
         .options(selectinload(User.role), selectinload(User.access_level))
         .where(User.login_barcode == barcode, User.is_active, ~User.is_system)
     )
-    return result.scalar_one_or_none()
+    # The scan path has no break-glass caller, so a duplicate barcode resolves to the
+    # oldest row with the same warning the identifier login emits.
+    return await _oldest_match_or_ambiguity(db, stmt, "barcode_scan", "first")
 
 
 async def resolve_scan_token(
