@@ -1,9 +1,9 @@
 from unittest.mock import AsyncMock, Mock
 
 import pytest
-from hardware.scale import (
+from hardware.scale.scale import Scale
+from hardware.scale.scale_configs import (
     STABLE_ZERO_CONFIRM_READS,
-    Scale,
     ScaleRawRegisters,
     ScaleReading,
     ScaleStatusFlags,

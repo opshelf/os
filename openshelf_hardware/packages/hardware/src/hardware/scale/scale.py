@@ -3,118 +3,28 @@
 The module sits on the shared RS-485 bus (`SharedModbusController`) under its own unit
 id. It reports a signed 32-bit weight split over two holding registers, the decimal
 position and a status word, and takes tare and two-point calibration (empty pan, then a
-reference weight) as single-register writes. Register addresses and status bits below
-come from the module's datasheet.
+reference weight) as single-register writes. Register addresses, status bits and the
+reading models are in `hardware.scale.scale_configs`.
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
-from enum import IntEnum
-from typing import Any
-
-from pydantic import BaseModel
 
 from hardware.controller import SharedModbusController
-
-
-class ScaleRegister(IntEnum):
-    """Holding-register addresses of the weighing module.
-
-    A `_HI`/`_LO` pair is one signed 32-bit value, high word first. Weight (0-1), decimal
-    position (2) and status (3) are read together as one sample. `TARE`, `CAL_ZERO` and
-    `CAL_WEIGHT` are commands: writing 1 triggers them. Registers 11-20 drive the limit
-    outputs (manual §3.3, §5.4): an `OutputMode` per output, the hysteresis, whether outputs
-    switch in real time or only once the weight is stable, and the two limits, in display
-    counts (no decimal point).
-    """
-
-    WEIGHT_HI = 0
-    DECIMAL_POSITION = 2
-    STATUS = 3
-    TARE = 4
-    BUZZER_MODE = 11
-    RELAY_MODE = 12
-    OC1_MODE = 13
-    OC2_MODE = 14
-    HYSTERESIS = 15
-    OUTPUT_TIMING = 16
-    UPPER_LIMIT_HI = 17
-    UPPER_LIMIT_LO = 18
-    LOWER_LIMIT_HI = 19
-    LOWER_LIMIT_LO = 20
-    FULL_SCALE_HI = 25
-    FULL_SCALE_LO = 26
-    CAL_WEIGHT_HI = 27
-    CAL_WEIGHT_LO = 28
-    PRECISION = 29
-    DIVISION = 30
-    CAL_ZERO = 31
-    CAL_WEIGHT = 32
-    CAL_STATUS = 33
-
-
-class OutputMode(IntEnum):
-    """When a limit output (relay, OC1, OC2, buzzer: registers 11-14) is active."""
-
-    OFF = 0
-    ABOVE_UPPER = 1
-    BETWEEN = 2
-    BELOW_LOWER = 3
-    OUTSIDE = 4
-
-
-class OutputTiming(IntEnum):
-    """Register 16: whether the limit outputs switch at once or wait for a stable weight."""
-
-    REALTIME = 0
-    WHEN_STABLE = 1
-
-
-class ScaleCalibrationStatus(IntEnum):
-    """Bits of the calibration status register (`ScaleRegister.CAL_STATUS`)."""
-
-    ZERO_OK = 0x04
-    WEIGHT_OK = 0x08
-
-
-# A steady empty pan has nothing to settle, so this many consecutive stable zero
-# reads end the wait early with no measurement (None) instead of the full timeout.
-STABLE_ZERO_CONFIRM_READS = 3
-
-
-class ScaleStatusFlags(BaseModel):
-    """The decoded status register: bit 0 stable, bit 1 zero, bit 2 overload, bit 4 valid."""
-
-    stable: bool
-    zero: bool
-    overload: bool
-    valid: bool
-    raw: int
-
-
-class ScaleRawRegisters(BaseModel):
-    """The four registers one weight sample was decoded from, as read."""
-
-    weight_hi: int
-    weight_lo: int
-    decimals: int
-    status: int
-
-
-class ScaleReading(BaseModel):
-    """One weight sample: weight, decimal position and status read in a single request.
-
-    `weight` is signed and already scaled by `decimal_position`, in the unit the module
-    was calibrated in.
-    """
-
-    weight: float
-    decimal_position: int
-    status: ScaleStatusFlags
-    raw_registers: ScaleRawRegisters
-
+from hardware.scale.scale_configs import (
+    STABLE_ZERO_CONFIRM_READS,
+    ScaleCalibrationErrorCode,
+    ScaleCalibrationParams,
+    ScaleCalibrationResult,
+    ScaleCalibrationState,
+    ScaleCalibrationStatus,
+    ScaleRawRegisters,
+    ScaleReading,
+    ScaleRegister,
+    ScaleStatusFlags,
+)
 
 LOG = logging.getLogger(__name__).getChild("scale")
 
@@ -230,7 +140,7 @@ class Scale:
         timeout: float = 2.0,
         poll_interval: float = 0.05,
     ) -> float | None:
-        """Poll until the scale settles and return the settled weight.
+        """Poll until the scale settles and return the settled weight (absolute value).
 
         Returns the first stable non-zero weight, or 0 when the scale settles at zero after
         having moved (the load was taken off). A scale that stays stable at zero for
@@ -247,7 +157,7 @@ class Scale:
         while loop.time() < deadline:
             # One request per poll: the status and the weight come from the same sample.
             data = await self.read_weight_data()
-            weight = data.weight
+            weight = abs(data.weight)
 
             if data.status.stable is False:
                 saw_unstable = True
@@ -335,7 +245,7 @@ class Scale:
 
             return False
 
-    async def get_calibration_status(self) -> dict[str, Any]:
+    async def get_calibration_status(self) -> ScaleCalibrationState:
         """Read which calibration points the module has accepted.
 
         Returns `zero_ok`, `weight_ok` and the `raw` register. Raises `RuntimeError` when
@@ -351,13 +261,13 @@ class Scale:
 
             raise RuntimeError("Failed to read calibration status register")
 
-        return {
-            "zero_ok": bool(v & ScaleCalibrationStatus.ZERO_OK),
-            "weight_ok": bool(v & ScaleCalibrationStatus.WEIGHT_OK),
-            "raw": v,
-        }
+        return ScaleCalibrationState(
+            zero_ok=bool(v & ScaleCalibrationStatus.ZERO_OK),
+            weight_ok=bool(v & ScaleCalibrationStatus.WEIGHT_OK),
+            raw=v,
+        )
 
-    async def get_calibration_params(self) -> dict[str, Any]:
+    async def get_calibration_params(self) -> ScaleCalibrationParams:
         """Read the full scale, calibration weight, precision and division settings.
 
         Raises `RuntimeError` when the read fails.
@@ -375,12 +285,12 @@ class Scale:
 
         full_scale_hi, full_scale_lo, cal_weight_hi, cal_weight_lo, precision, division = regs
 
-        return {
-            "full_scale": self._to_int32_signed(full_scale_hi, full_scale_lo),
-            "calibration_weight": self._to_int32_signed(cal_weight_hi, cal_weight_lo),
-            "precision": precision,
-            "division": division,
-        }
+        return ScaleCalibrationParams(
+            full_scale=self._to_int32_signed(full_scale_hi, full_scale_lo),
+            calibration_weight=self._to_int32_signed(cal_weight_hi, cal_weight_lo),
+            precision=precision,
+            division=division,
+        )
 
     async def set_calibration_params(
         self,
@@ -423,7 +333,7 @@ class Scale:
 
         return ok
 
-    async def calibrate_zero(self, timeout: float = 5.0) -> dict[str, Any]:
+    async def calibrate_zero(self, timeout: float = 5.0) -> ScaleCalibrationResult:
         """Record the empty-pan zero point and wait up to `timeout` for the module to accept it.
 
         The scale must be empty and steady. Returns `success` with the calibration `status`;
@@ -437,11 +347,11 @@ class Scale:
                 extra={"unit_id": self.scale_id},
             )
 
-            return {
-                "success": False,
-                "code": "scale_zero_command_failed",
-                "error": "The scale did not take the zero calibration command. Check its cable, then calibrate again.",
-            }
+            return ScaleCalibrationResult(
+                success=False,
+                code=ScaleCalibrationErrorCode.ZERO_COMMAND_FAILED,
+                error="The scale did not take the zero calibration command. Check its cable, then calibrate again.",
+            )
 
         loop = asyncio.get_event_loop()
         deadline = loop.time() + timeout
@@ -450,22 +360,22 @@ class Scale:
             await asyncio.sleep(0.2)
             status = await self.get_calibration_status()
 
-            if status["zero_ok"] is True:
-                return {"success": True, "status": status}
+            if status.zero_ok is True:
+                return ScaleCalibrationResult(success=True, status=status)
 
         LOG.warning(
             "Zero calibration timed out",
             extra={"unit_id": self.scale_id, "timeout_s": timeout},
         )
 
-        return {
-            "success": False,
-            "code": "scale_zero_timeout",
-            "error": "The scale zero calibration did not finish in time. Check that the scale is empty and steady, then calibrate again.",
-            "status": await self.get_calibration_status(),
-        }
+        return ScaleCalibrationResult(
+            success=False,
+            code=ScaleCalibrationErrorCode.ZERO_TIMEOUT,
+            error="The scale zero calibration did not finish in time. Check that the scale is empty and steady, then calibrate again.",
+            status=await self.get_calibration_status(),
+        )
 
-    async def calibrate_weight(self, timeout: float = 5.0) -> dict[str, Any]:
+    async def calibrate_weight(self, timeout: float = 5.0) -> ScaleCalibrationResult:
         """Record the reference-weight span point and wait up to `timeout` for the module to accept it.
 
         Run after `calibrate_zero`, with only the weight set by `set_calibration_params` on
@@ -480,11 +390,11 @@ class Scale:
                 extra={"unit_id": self.scale_id},
             )
 
-            return {
-                "success": False,
-                "code": "scale_weight_command_failed",
-                "error": "The scale did not take the weight calibration command. Check its cable, then calibrate again.",
-            }
+            return ScaleCalibrationResult(
+                success=False,
+                code=ScaleCalibrationErrorCode.WEIGHT_COMMAND_FAILED,
+                error="The scale did not take the weight calibration command. Check its cable, then calibrate again.",
+            )
 
         loop = asyncio.get_event_loop()
         deadline = loop.time() + timeout
@@ -493,17 +403,17 @@ class Scale:
             await asyncio.sleep(0.2)
             status = await self.get_calibration_status()
 
-            if status["weight_ok"] is True:
-                return {"success": True, "status": status}
+            if status.weight_ok is True:
+                return ScaleCalibrationResult(success=True, status=status)
 
         LOG.warning(
             "Weight calibration timed out",
             extra={"unit_id": self.scale_id, "timeout_s": timeout},
         )
 
-        return {
-            "success": False,
-            "code": "scale_weight_timeout",
-            "error": "The scale weight calibration did not finish in time. Check that only the reference weight is on the scale, then calibrate again.",
-            "status": await self.get_calibration_status(),
-        }
+        return ScaleCalibrationResult(
+            success=False,
+            code=ScaleCalibrationErrorCode.WEIGHT_TIMEOUT,
+            error="The scale weight calibration did not finish in time. Check that only the reference weight is on the scale, then calibrate again.",
+            status=await self.get_calibration_status(),
+        )

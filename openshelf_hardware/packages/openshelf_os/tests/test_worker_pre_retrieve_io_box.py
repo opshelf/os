@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from hardware.scale import ScaleRawRegisters, ScaleReading, ScaleStatusFlags
+from hardware.scale.scale_configs import ScaleRawRegisters, ScaleReading, ScaleStatusFlags
 from openshelf_os.config.models import MotionInvariants
 from openshelf_os.robot.commands import RetrieveItemCommand
 from openshelf_os.robot.status import RobotCommandSuccessful

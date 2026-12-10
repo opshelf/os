@@ -45,7 +45,13 @@ from openshelf_os.robot.core import POWER_CYCLE_HOLD_S, V24_POWER_RAILS
 from openshelf_os.robot.y_descent_trial import run_descent_trial
 from hardware.exceptions import MotorConfigError
 from hardware.motor import Motor, Y_MIN_TARGET_MM
-from hardware.scale import ScaleRawRegisters, ScaleStatusFlags
+from hardware.scale.scale_configs import (
+    ScaleCalibrationParams,
+    ScaleCalibrationResult,
+    ScaleCalibrationState,
+    ScaleRawRegisters,
+    ScaleStatusFlags,
+)
 from openshelf_os.robot.worker import (
     SCALE_OCCUPIED_THRESHOLD_GRAMS,
     TRAY_ON_TOOL_ALLOWED_COMMANDS,
@@ -132,26 +138,6 @@ class ScaleReadingResponse(BaseModel):
     decimal_position: int
     status: ScaleStatusFlags
     raw_registers: ScaleRawRegisters
-
-
-class ScaleCalibrationStatusResponse(BaseModel):
-    zero_ok: bool
-    weight_ok: bool
-    raw: int
-
-
-class ScaleCalibrationResult(BaseModel):
-    success: bool
-    error: str | None = None
-    code: str | None = None
-    status: ScaleCalibrationStatusResponse | None = None
-
-
-class ScaleCalibrationParameters(BaseModel):
-    full_scale: int = Field(description="Scale range in grams")
-    calibration_weight: int = Field(description="Known calibration weight in grams")
-    precision: int
-    division: int
 
 
 class MotorOperationResponse(BaseModel):
@@ -1039,7 +1025,7 @@ async def _ensure_io_box_clear(worker: RobotWorker, request_id: str | None) -> N
             )
         else:
             scale_data = await worker.get_scale_data()
-            weight = scale_data.weight
+            weight = abs(scale_data.weight)
             occupied = weight > SCALE_OCCUPIED_THRESHOLD_GRAMS
             log_io_box_guard(
                 logger,
@@ -1642,7 +1628,7 @@ async def get_scale_reading(
         assert worker is not None
         data = await worker.get_scale_data()
         return ScaleReadingResponse(
-            weight_grams=data.weight,
+            weight_grams=abs(data.weight),
             decimal_position=data.decimal_position,
             status=data.status,
             raw_registers=data.raw_registers,
@@ -1665,11 +1651,12 @@ async def get_scale_reading(
     "/debug/scale/calibration/status",
     dependencies=[Depends(get_current_user), Depends(check_robot_enabled)],
     summary="Read scale calibration status",
-    responses=response_docs(model=ScaleCalibrationStatusResponse, errors=(401, 404, 503)),
+    response_model=ScaleCalibrationState,
+    responses=response_docs(errors=(401, 404, 503)),
 )
 async def get_scale_calibration_status(
     worker: RobotWorker = Depends(get_robot_worker_or_error),
-) -> dict:
+) -> ScaleCalibrationState:
     """Read scale calibration status.
 
     Reads the physical scale calibration status through the worker. A disabled scale returns
@@ -1695,11 +1682,12 @@ async def get_scale_calibration_status(
     "/debug/scale/calibration/params",
     dependencies=[Depends(get_current_user), Depends(check_robot_enabled)],
     summary="Read scale calibration parameters",
-    responses=response_docs(model=ScaleCalibrationParameters, errors=(401, 404, 503)),
+    response_model=ScaleCalibrationParams,
+    responses=response_docs(errors=(401, 404, 503)),
 )
 async def get_scale_calibration_params(
     worker: RobotWorker = Depends(get_robot_worker_or_error),
-) -> dict:
+) -> ScaleCalibrationParams:
     """Read scale calibration parameters.
 
     Reads physical scale range, calibration weight, precision, and division settings. These
@@ -1764,11 +1752,13 @@ async def set_scale_calibration_params(
     "/debug/scale/calibration/zero",
     dependencies=[Depends(require_permissions("robot:control")), Depends(check_robot_enabled)],
     summary="Calibrate the scale zero point",
-    responses=response_docs(model=ScaleCalibrationResult, errors=(401, 403, 404, 503)),
+    response_model=ScaleCalibrationResult,
+    response_model_exclude_none=True,
+    responses=response_docs(errors=(401, 403, 404, 503)),
 )
 async def calibrate_scale_zero(
     worker: RobotWorker = Depends(get_robot_worker_or_error),
-) -> dict:
+) -> ScaleCalibrationResult:
     """Calibrate the scale zero point.
 
     Runs the hardware zero-calibration operation. Prepare the scale according to the
@@ -1797,11 +1787,13 @@ async def calibrate_scale_zero(
     "/debug/scale/calibration/weight",
     dependencies=[Depends(require_permissions("robot:control")), Depends(check_robot_enabled)],
     summary="Calibrate with a known weight",
-    responses=response_docs(model=ScaleCalibrationResult, errors=(401, 403, 404, 503)),
+    response_model=ScaleCalibrationResult,
+    response_model_exclude_none=True,
+    responses=response_docs(errors=(401, 403, 404, 503)),
 )
 async def calibrate_scale_weight(
     worker: RobotWorker = Depends(get_robot_worker_or_error),
-) -> dict:
+) -> ScaleCalibrationResult:
     """Calibrate with a known weight.
 
     Runs span calibration using the configured known calibration weight. Place the reference

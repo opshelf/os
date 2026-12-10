@@ -10,7 +10,12 @@ from typing import Any, AsyncIterator, Awaitable, Callable, Dict, Iterable, Lite
 from hardware.controller import SharedModbusController as Controller
 from hardware.curtain import MotionSafetyInterlock
 from hardware.motor import MotorStatus
-from hardware.scale import ScaleReading
+from hardware.scale.scale_configs import (
+    ScaleCalibrationParams,
+    ScaleCalibrationResult,
+    ScaleCalibrationState,
+    ScaleReading,
+)
 from openshelf_os.cabinet import Cabinet
 from openshelf_os.common import AxisCoordinate, ConfigError, load_config_file, CONFIG_PATH, resolve_grid_path
 from openshelf_os.demo_side_rename import migrate_demo_side_rename
@@ -2180,10 +2185,10 @@ class Robot:
     async def get_scale_data(self) -> ScaleReading:
         return await self._require_scale().read_weight_data()
 
-    async def get_scale_calibration_status(self) -> Dict[str, Any]:
+    async def get_scale_calibration_status(self) -> ScaleCalibrationState:
         return await self._require_scale().get_calibration_status()
 
-    async def get_scale_calibration_params(self) -> Dict[str, Any]:
+    async def get_scale_calibration_params(self) -> ScaleCalibrationParams:
         return await self._require_scale().get_calibration_params()
 
     async def set_scale_calibration_params(
@@ -2200,10 +2205,10 @@ class Robot:
             division=division,
         )
 
-    async def calibrate_scale_zero(self, timeout: float = 5.0) -> Dict[str, Any]:
+    async def calibrate_scale_zero(self, timeout: float = 5.0) -> ScaleCalibrationResult:
         return await self._require_scale().calibrate_zero(timeout=timeout)
 
-    async def calibrate_scale_weight(self, timeout: float = 5.0) -> Dict[str, Any]:
+    async def calibrate_scale_weight(self, timeout: float = 5.0) -> ScaleCalibrationResult:
         return await self._require_scale().calibrate_weight(timeout=timeout)
 
     async def scale_tare(self) -> bool:

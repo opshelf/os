@@ -12,7 +12,7 @@ from openshelf_os.exceptions import (
 import openshelf_os.common as c
 from openshelf_os.common import load_config_file
 
-from hardware.scale import Scale
+from hardware.scale.scale import Scale
 from enum import Enum
 import logging
 import sentry_sdk

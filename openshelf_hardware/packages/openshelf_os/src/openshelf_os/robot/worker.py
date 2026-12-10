@@ -49,7 +49,12 @@ from openshelf_os.barcode_service import (
     describe_missing_scanner,
 )
 from hardware.exceptions import MotorSafetyStopError
-from hardware.scale import ScaleReading
+from hardware.scale.scale_configs import (
+    ScaleCalibrationParams,
+    ScaleCalibrationResult,
+    ScaleCalibrationState,
+    ScaleReading,
+)
 from openshelf_os.exceptions import (
     GripVerificationError,
     MotionInvariantError,
@@ -634,11 +639,11 @@ class RobotWorker:
             return None
         return time.monotonic() - self._latest_scale_status_monotonic
 
-    async def get_scale_calibration_status(self) -> Dict[str, Any]:
+    async def get_scale_calibration_status(self) -> ScaleCalibrationState:
         async with self._scale_lock:
             return await self._robot.get_scale_calibration_status()
 
-    async def get_scale_calibration_params(self) -> Dict[str, Any]:
+    async def get_scale_calibration_params(self) -> ScaleCalibrationParams:
         async with self._scale_lock:
             return await self._robot.get_scale_calibration_params()
 
@@ -660,17 +665,17 @@ class RobotWorker:
             self.invalidate_cached_scale_status()
         return result
 
-    async def calibrate_scale_zero(self, timeout: float = 5.0) -> Dict[str, Any]:
+    async def calibrate_scale_zero(self, timeout: float = 5.0) -> ScaleCalibrationResult:
         async with self._scale_lock:
             result = await self._robot.calibrate_scale_zero(timeout=timeout)
-        if result.get("success") is True:
+        if result.success is True:
             self.invalidate_cached_scale_status()
         return result
 
-    async def calibrate_scale_weight(self, timeout: float = 5.0) -> Dict[str, Any]:
+    async def calibrate_scale_weight(self, timeout: float = 5.0) -> ScaleCalibrationResult:
         async with self._scale_lock:
             result = await self._robot.calibrate_scale_weight(timeout=timeout)
-        if result.get("success") is True:
+        if result.success is True:
             self.invalidate_cached_scale_status()
         return result
 
@@ -703,7 +708,7 @@ class RobotWorker:
                 return None
             try:
                 data = await asyncio.wait_for(self.get_scale_data(), SCALE_PRE_RETRIEVE_READ_TIMEOUT_SECONDS)
-                weight = data.weight
+                weight = abs(data.weight)
             except Exception as err:
                 # Where the pre-extend check enforces, an unread box would be refused there anyway,
                 # after a full pick and travel; refuse it here instead.
@@ -727,7 +732,7 @@ class RobotWorker:
         self._latest_scale_status_monotonic = None
 
     def _build_scale_status_from_data(self, data: ScaleReading) -> ScaleStatus:
-        weight_grams = data.weight
+        weight_grams = abs(data.weight)
 
         return ScaleStatus(
             enabled=True,
