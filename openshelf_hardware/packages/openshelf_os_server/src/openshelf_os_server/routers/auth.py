@@ -183,7 +183,7 @@ async def stream_login_scans() -> EventSourceResponse:
 @router.post(
     "/login/json",
     response_model=TokenResponse,
-    summary="Log in with an identity and PIN",
+    summary="Log in with an identity and PIN, including the rotating device PIN",
     responses=response_docs(errors=(401, 429, 503)),
 )
 async def login_json(
@@ -191,7 +191,7 @@ async def login_json(
 	request: Request,
 	db: AsyncSession = Depends(get_db),
 ) -> TokenResponse:
-	"""Log in with an identity and PIN.
+	"""Log in with an identity and PIN, including the rotating device PIN.
 
 	Exchanges email, name, assigned barcode, or scan token plus PIN for an access token and a
 	refresh token. Send the access token as `Authorization: Bearer <access_token>` on every
@@ -199,6 +199,11 @@ async def login_json(
 	`login_failed` and a `Retry-After` header; further attempts on the same credential within
 	that delay return `429` `login_rate_limited`. The delay grows with each failure, up to 60
 	seconds, so an integration should not retry a failed login in a loop.
+	The `pin` field also accepts the rotating device PIN, the fleet recovery PIN that changes
+	every minute. It is consulted only after the account's own PIN fails for an identifier that
+	resolved to a user, and it authenticates as the hidden recovery service account, which
+	never appears in the identity listings. A device PIN login with no active recovery account
+	returns `503` with code `recovery_user_missing`.
 	"""
 	settings = get_settings()
 	auth_service = AuthService(
