@@ -1035,9 +1035,23 @@ async def _ensure_recovery_user() -> None:
         result = await db.execute(
             select(User).filter(func.lower(User.email) == RECOVERY_SYSTEM_USER_EMAIL)
         )
-        existing_user = result.scalar_one_or_none()
+        existing_users = result.scalars().all()
 
-        if existing_user is not None:
+        # Pre-branch uniqueness was case-sensitive, so a field database can hold
+        # both case variants at once. Repairing one would silently corrupt the
+        # other owner's row, and a scalar lookup would abort startup with
+        # MultipleResultsFound; skip the repair and leave the data for an
+        # operator to resolve.
+        if len(existing_users) > 1:
+            logger.warning(
+                "recovery_user_case_variants_ambiguous",
+                action="skipping_recovery_user_repair",
+                user_ids=[row.id for row in existing_users],
+            )
+            return
+
+        if len(existing_users) == 1:
+            existing_user = existing_users[0]
             role_result = await db.execute(select(Role).filter(Role.name == "admin"))
             admin_role = role_result.scalar_one_or_none()
             if admin_role is None:
@@ -1070,6 +1084,16 @@ async def _ensure_recovery_user() -> None:
                 existing_user.pin_hash = _developer_pin_hash(PasswordHasher(), None)
                 changed = True
                 logger.info("recovery_user_pin_reset", email=RECOVERY_SYSTEM_USER_EMAIL)
+            if existing_user.email != RECOVERY_SYSTEM_USER_EMAIL:
+                # Exact-match consumers of the canonical address (for example the
+                # relay-identity exclusion in routers/auth_deps.py) only match it
+                # when the stored address is exactly canonical.
+                existing_user.email = RECOVERY_SYSTEM_USER_EMAIL
+                changed = True
+                logger.info(
+                    "recovery_user_email_canonicalized",
+                    email=RECOVERY_SYSTEM_USER_EMAIL,
+                )
             if changed is True:
                 await db.commit()
             return

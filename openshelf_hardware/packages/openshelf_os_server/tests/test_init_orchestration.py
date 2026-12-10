@@ -1,4 +1,5 @@
 import asyncio
+import logging
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
@@ -499,6 +500,11 @@ async def test_recovery_user_repair_matches_reserved_email_case_insensitively(
             assert repaired.is_active is True
             assert repaired.role_id == admin_role_id
             assert auth.verify_pin(seeded_pin, repaired.pin_hash) is False
+            # The stored address must be exactly canonical: exact-match consumers
+            # of the reserved address (the relay-identity exclusion in
+            # routers/auth_deps.py) would otherwise keep matching the mixed-case
+            # row and let it win the lowest-id relay match.
+            assert repaired.email == RECOVERY_SYSTEM_USER_EMAIL
 
             # Sign-in resolution must now succeed instead of raising
             # MultipleResultsFound over two case-duplicate rows.
@@ -518,3 +524,89 @@ async def test_recovery_user_repair_matches_reserved_email_case_insensitively(
                 await db.execute(delete(AuditLog).where(AuditLog.user_id == row_id))
                 await db.execute(delete(User).where(User.id == row_id))
             await db.commit()
+
+@pytest.mark.anyio
+async def test_recovery_user_repair_skips_ambiguous_case_variants(
+    seeded_db: AsyncGenerator[None, None],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # Pre-branch uniqueness was case-sensitive, so a field database can hold both
+    # "Recovery@opshelf.com" and the canonical lowercase row. Repairing one would
+    # silently corrupt the other owner's row, and a scalar lookup would abort
+    # startup with MultipleResultsFound; the repair must skip both rows, warn with
+    # both ids, and leave the data for an operator to resolve.
+    variant_email = "Recovery@opshelf.com"
+    settings = get_settings()
+    auth = AuthService(settings.auth.jwt_secret, settings.auth.jwt_algorithm)
+
+    async with AsyncSessionLocal() as db:
+        # Random-order runs can leave recovery-address rows behind; audit rows
+        # referencing a user must be deleted first.
+        leftover_ids = list(
+            (
+                await db.execute(
+                    select(User.id).where(
+                        func.lower(User.email) == RECOVERY_SYSTEM_USER_EMAIL
+                    )
+                )
+            ).scalars()
+        )
+        for row_id in leftover_ids:
+            await db.execute(delete(AuditLog).where(AuditLog.user_id == row_id))
+            await db.execute(delete(User).where(User.id == row_id))
+        operator_role_id = (
+            await db.execute(select(Role.id).where(Role.name == "operator"))
+        ).scalar_one()
+        seeded_ids: list[int] = []
+        for email in (variant_email, RECOVERY_SYSTEM_USER_EMAIL):
+            row = User(
+                email=email,
+                first_name="Former",
+                last_name="Owner",
+                pin_hash=auth.hash_pin("4321"),
+                role_id=operator_role_id,
+                is_active=True,
+                is_system=False,
+            )
+            db.add(row)
+            await db.flush()
+            seeded_ids.append(row.id)
+        await db.commit()
+
+    try:
+        with caplog.at_level(logging.WARNING):
+            await main_module._ensure_recovery_user()
+
+        async with AsyncSessionLocal() as db:
+            matches = (
+                await db.execute(
+                    select(User).where(
+                        func.lower(User.email) == RECOVERY_SYSTEM_USER_EMAIL
+                    )
+                )
+            ).scalars().all()
+            assert sorted(row.id for row in matches) == sorted(seeded_ids)
+            for row in matches:
+                # Untouched: no repair, no canonicalization, no crash.
+                assert row.is_system is False
+                assert row.is_active is True
+                assert row.role_id == operator_role_id
+            assert {row.email for row in matches} == {
+                variant_email,
+                RECOVERY_SYSTEM_USER_EMAIL,
+            }
+
+        warnings = [
+            record
+            for record in caplog.records
+            if record.getMessage() == "recovery_user_case_variants_ambiguous"
+        ]
+        assert len(warnings) == 1
+        assert sorted(warnings[0].user_ids) == sorted(seeded_ids)
+    finally:
+        async with AsyncSessionLocal() as db:
+            for row_id in seeded_ids:
+                await db.execute(delete(AuditLog).where(AuditLog.user_id == row_id))
+                await db.execute(delete(User).where(User.id == row_id))
+            await db.commit()
+
