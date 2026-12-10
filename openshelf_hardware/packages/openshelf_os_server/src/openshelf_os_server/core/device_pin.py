@@ -15,6 +15,8 @@ import time
 from pathlib import Path
 from typing import Optional
 
+from openshelf_os.device import get_device_id
+
 from .logging_config import get_logger
 
 logger = get_logger(__name__)
@@ -23,8 +25,6 @@ WINDOW_SECONDS = 60
 _MESSAGE_LABEL = "opshelf-device-pin-v1"
 KEY_PATH_ENV = "DEVICE_PIN_KEY"
 DEFAULT_KEY_PATH = "/etc/opshelf/fleet_key"
-DEVICE_ID_PATH_ENV = "DEVICE_ID_FILE"
-DEFAULT_DEVICE_ID_PATH = "/etc/opshelf/device-id"
 
 
 def current_window(epoch_seconds: Optional[float] = None) -> int:
@@ -39,14 +39,15 @@ def compute_pin(key: bytes, device_id: str, window: int) -> str:
 	return f"{int(digest, 16) % 10000:04d}"
 
 
-def _read_file(env_name: str, default_path: str) -> Optional[bytes]:
-	path = Path(os.getenv(env_name, default_path))
+def _read_fleet_key() -> Optional[bytes]:
+	path = Path(os.getenv(KEY_PATH_ENV, DEFAULT_KEY_PATH))
 	try:
 		if path.is_file() is False:
+			logger.info("device_pin_key_unavailable", path=str(path))
 			return None
 		return path.read_bytes()
 	except OSError as exc:
-		logger.warning("device_pin_file_unreadable", path_env=env_name, exc_info=exc)
+		logger.info("device_pin_key_unavailable", path=str(path), exc_info=exc)
 		return None
 
 
@@ -60,14 +61,11 @@ def device_pin_matches(candidate: str, now: Optional[float] = None) -> bool:
 		or candidate.isdecimal() is False
 	):
 		return False
-	key = _read_file(KEY_PATH_ENV, DEFAULT_KEY_PATH)
+	key = _read_fleet_key()
 	if key is None or not key:
 		return False
-	device_id_raw = _read_file(DEVICE_ID_PATH_ENV, DEFAULT_DEVICE_ID_PATH)
-	if device_id_raw is None:
-		return False
-	device_id = device_id_raw.decode("utf-8", errors="replace").strip().lower()
-	if not device_id:
-		return False
+	# Same resolution as the fleet dashboard sees (DEVICE_ID env, file, hostname),
+	# already normalized by get_device_id().
+	device_id = get_device_id()
 	expected = compute_pin(key, device_id, current_window(now))
 	return hmac.compare_digest(expected, candidate)

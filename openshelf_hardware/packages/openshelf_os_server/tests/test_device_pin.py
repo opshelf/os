@@ -22,9 +22,9 @@ TEST_PIN = "7600"
 @pytest.fixture
 def device_pin_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
 	(tmp_path / "fleet_key").write_bytes(TEST_KEY)
-	(tmp_path / "device-id").write_text(f"{TEST_DEVICE_ID}\n")
 	monkeypatch.setenv("DEVICE_PIN_KEY", str(tmp_path / "fleet_key"))
-	monkeypatch.setenv("DEVICE_ID_FILE", str(tmp_path / "device-id"))
+	# get_device_id() resolves DEVICE_ID env first; same source the dashboard sees.
+	monkeypatch.setenv("DEVICE_ID", TEST_DEVICE_ID)
 
 
 def test_compute_pin_matches_shared_vector() -> None:
@@ -44,8 +44,7 @@ def test_device_pin_disabled_without_a_key(
 	monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
 	monkeypatch.setenv("DEVICE_PIN_KEY", str(tmp_path / "missing-key"))
-	monkeypatch.setenv("DEVICE_ID_FILE", str(tmp_path / "device-id"))
-	(tmp_path / "device-id").write_text(TEST_DEVICE_ID)
+	monkeypatch.setenv("DEVICE_ID", TEST_DEVICE_ID)
 	assert device_pin_matches(TEST_PIN, now=TEST_WINDOW * 60) is False
 
 
