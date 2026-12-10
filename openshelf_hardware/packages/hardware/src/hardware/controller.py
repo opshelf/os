@@ -47,6 +47,9 @@ def bounded_transactions(timeout_s: float):
         transaction_bound_s.reset(token)
 
 
+PORT_HOLD_LOG_S = 0.05
+
+
 class _PortLock:
     """asyncio.Lock that hands the port to priority waiters before queued ones."""
 
@@ -105,6 +108,7 @@ class SharedModbusController:
         self._quiet_until = 0.0
         self._quiet_unit = 0
         self._quiet_over = asyncio.Event()
+        self._pdu_events: collections.deque[tuple[float, bool, int, int]] = collections.deque(maxlen=64)
 
     def is_unit_busy(self, unit_id: int) -> bool:
         """Whether a busy write holds frames to `unit_id` back right now."""
@@ -116,6 +120,9 @@ class SharedModbusController:
 
     def _trace_pdu(self, sending: bool, pdu: Any) -> Any:
         """pymodbus hook: the reply a cancelled request left outstanding ends the quiet window."""
+        self._pdu_events.append(
+            (time.monotonic(), sending, int(getattr(pdu, "dev_id", -1)), int(getattr(pdu, "function_code", -1)))
+        )
         if (
             not sending
             and getattr(pdu, "dev_id", None) == self._quiet_unit
@@ -127,7 +134,7 @@ class SharedModbusController:
         return pdu
 
     @contextlib.asynccontextmanager
-    async def _port_for_unit(self, unit_id: int):
+    async def _port_for_unit(self, unit_id: int, what: str = ""):
         """Hold the port lock once `unit_id` is out of its busy window and the port is quiet.
 
         Waits outside the lock, so other units keep the bus while this one is busy. The
@@ -136,6 +143,7 @@ class SharedModbusController:
         after the first check.
         """
         unit_id = int(unit_id)
+        asked = time.monotonic()
         while True:
             delay = self._hold_off_s(unit_id)
             if delay > 0:
@@ -146,10 +154,27 @@ class SharedModbusController:
             if self._hold_off_s(unit_id) <= 0:
                 break
             self.lock.release()
+        held = time.monotonic()
         try:
             yield
         finally:
             self.lock.release()
+            done = time.monotonic()
+            if done - held >= PORT_HOLD_LOG_S:
+                logger.warning(
+                    "Modbus port held",
+                    extra={
+                        "unit_id": unit_id,
+                        "what": what,
+                        "wait_ms": round((held - asked) * 1000, 1),
+                        "hold_ms": round((done - held) * 1000, 1),
+                        "pdus": [
+                            (round((t - held) * 1000, 1), "tx" if tx else "rx", dev, fc)
+                            for t, tx, dev, fc in self._pdu_events
+                            if t >= held
+                        ],
+                    },
+                )
 
     def _require_connected(self) -> AsyncModbusSerialClient:
         if self.client is None or self.client.connected is not True:
@@ -392,7 +417,7 @@ class SharedModbusController:
 
             return registers
 
-        async with self._port_for_unit(unit_id):
+        async with self._port_for_unit(unit_id, f"read fc{function_code} 0x{address:04X}x{count}"):
             if modbus_retries is None and modbus_timeout_s is None:
                 return await self._run_with_reconnect_retry(
                     read_operation,
@@ -512,7 +537,7 @@ class SharedModbusController:
 
         bound = transaction_bound_s.get()
 
-        async with self._port_for_unit(unit_id):
+        async with self._port_for_unit(unit_id, f"write 0x{address:04X}=0x{value:04X} bound={bound}"):
             if bound is None:
                 await self._run_with_reconnect_retry(
                     write_operation,
