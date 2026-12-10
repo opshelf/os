@@ -84,10 +84,6 @@ FLYING_SCAN_LEAD_IN_MARGIN_MM = 2.0
 # A triggered axis that has not moved at all within this window is not going to complete the
 # line; break and let gantry_wait classify the drive state.
 FLYING_SCAN_START_STALL_S = 2.0
-# After a line stops itself, the axis is commanded to stop and the sampler waits this long for
-# the drive to settle before the next move is issued.
-FLYING_SCAN_EARLY_STOP_SETTLE_S = 2.0
-FLYING_SCAN_EARLY_STOP_POLL_S = 0.05
 # A pass interrupted by a safety guard resumes from the samples it placed once the guard clears
 # (see FLYING_SCAN_RESUME_OVERLAP_MM); the sampler polls the interlock at this interval so session
 # cancellation still lands while it waits.
@@ -585,40 +581,6 @@ def write_flying_line_samples(
 	return str(output_path)
 
 
-async def _stop_axis_early(scan_motor: Any) -> None:
-	"""Stop a pass that ended itself, without treating the interrupted target as a fault.
-
-	A line stopped by its own predicate is not a failed move: the drive has to stop, and the
-	pending target must be cleared so a later gantry_wait does not wait for the original end or
-	compare the stopped position against it.
-	"""
-	stop_and_clear = getattr(scan_motor, "_stop_and_clear_motion", None)
-
-	if stop_and_clear is not None:
-		await stop_and_clear()
-	else:
-		await scan_motor.stop()
-		clear_pending = getattr(scan_motor, "_clear_pending_motion", None)
-
-		if clear_pending is not None:
-			clear_pending()
-
-	last_position_mm: Optional[float] = None
-	deadline = time.monotonic() + FLYING_SCAN_EARLY_STOP_SETTLE_S
-
-	while time.monotonic() < deadline:
-		position_mm = float(await scan_motor.get_position())
-
-		if (
-			last_position_mm is not None
-			and abs(position_mm - last_position_mm) <= FLYING_SCAN_PROGRESS_EPS_MM
-		):
-			return
-
-		last_position_mm = position_mm
-		await asyncio.sleep(FLYING_SCAN_EARLY_STOP_POLL_S)
-
-
 class FlyingScanSafetyInterrupted(Exception):
 	"""A safety guard engaged while a pass was sampling; the pass's samples ride along."""
 
@@ -756,20 +718,16 @@ async def scan_axis_flying(
 	progress_printer: Optional[Callable[[str], None]] = None,
 	should_abort: Optional[Callable[[], bool]] = None,
 	capture_latency_s: Optional[float] = None,
-	stop_when: Optional[Callable[[list[FlyingScanSample]], bool]] = None,
 ) -> FlyingScanLine:
 	"""Fly one line, resuming it after a safety guard or a read overrun stops the pass.
 
 	Every sample carries its own latency-corrected position, so the samples a stopped pass placed
-	at feed stay valid: the line keeps them and flies on from just before the furthest one. A line
-	with a stateful stop predicate restarts from start_mm instead, since the predicate cannot be
-	replayed across the splice. A read overrun stops the line for good after
-	FLYING_SCAN_MAX_READ_OVERRUN_RESTARTS restarts.
+	at feed stay valid: the line keeps them and flies on from just before the furthest one. A read
+	overrun stops the line for good after FLYING_SCAN_MAX_READ_OVERRUN_RESTARTS restarts.
 	"""
 	printer = progress_printer if progress_printer is not None else print_status
 	read_overrun_restarts = 0
 	direction = 1.0 if float(end_mm) >= float(start_mm) else -1.0
-	can_splice = stop_when is None
 	pass_start_mm = float(start_mm)
 	kept_samples: list[FlyingScanSample] = []
 	kept_duration_s = 0.0
@@ -779,7 +737,7 @@ async def scan_axis_flying(
 
 		partial_samples = list(getattr(exc, "partial_samples", []))
 
-		if can_splice is False or len(partial_samples) == 0:
+		if len(partial_samples) == 0:
 			kept_samples = []
 			pass_start_mm = float(start_mm)
 			return "restart=from_start"
@@ -832,7 +790,6 @@ async def scan_axis_flying(
 				progress_printer=printer,
 				should_abort=should_abort,
 				capture_latency_s=capture_latency_s,
-				stop_when=stop_when,
 			)
 
 			if len(kept_samples) > 0:
@@ -1058,8 +1015,7 @@ class _MovingReads:
 		self.start_position_mm = start_position_mm
 		self.started_at = started_at
 		self.capture_latency_s = capture_latency_s
-		# The stop predicate and progress only see samples past the lead-in: a stateful predicate
-		# would otherwise track a run that started before the grid, from under-corrected samples.
+		# Progress only covers samples past the lead-in: earlier samples are under-corrected.
 		self.is_armed = plan.has_full_lead_in is False
 		self.has_moved = False
 		self.last_position_mm = start_position_mm
@@ -1079,8 +1035,8 @@ class _MovingReads:
 		position_mm: float,
 		laser_replied_at: float,
 		sampled_at: float,
-	) -> tuple[bool, bool]:
-		"""Classify one moving read and keep it if it is a sample; return (is_sample, has_arrived)."""
+	) -> bool:
+		"""Classify one moving read and keep it if it is a sample; return has_arrived."""
 		encoder_delay_s = sampled_at - laser_replied_at
 		slow_read_cap_s = resolve_slow_read_cap_s(self.encoder_delays_s)
 		baseline_delay_s = (
@@ -1089,7 +1045,7 @@ class _MovingReads:
 		self.encoder_delays_s.append(encoder_delay_s)
 		# Past the cap the encoder read is too late for any correction to say where the beam
 		# was. Keep the read for the motion checks but leave it out of the samples, so it
-		# neither bins nor feeds the velocity or stop predicate.
+		# neither bins nor feeds the velocity estimate.
 		is_slow_read = slow_read_cap_s is not None and encoder_delay_s > slow_read_cap_s
 		# The axis may have stopped anywhere inside the latency window before this read, so
 		# no velocity correction can place its depth; the settled end sample covers the end.
@@ -1109,7 +1065,7 @@ class _MovingReads:
 				latency_s=self.capture_latency_s + max(0.0, encoder_delay_s - baseline_delay_s),
 			)
 
-		return is_sample, has_arrived
+		return has_arrived
 
 	def _keep_sample(
 		self,
@@ -1189,15 +1145,10 @@ async def _finish_pass(
 	tool: Any,
 	scan_motor: Any,
 	samples: list[FlyingScanSample],
-	stopped_early: bool,
 	should_abort: Optional[Callable[[], bool]],
 	capture_latency_s: float,
 	started_at: float,
 ) -> None:
-	if stopped_early is True:
-		await _stop_axis_early(scan_motor)
-		return
-
 	await tool.gantry_wait(should_abort=should_abort)
 	# Mirror the stationary start sample with one at the settled end: an axis limit can
 	# clamp the lead-out away, and without this read the latency-corrected cloud stops
@@ -1265,7 +1216,6 @@ async def _scan_axis_flying_pass(
 	progress_printer: Callable[[str], None],
 	should_abort: Optional[Callable[[], bool]],
 	capture_latency_s: Optional[float],
-	stop_when: Optional[Callable[[list[FlyingScanSample]], bool]],
 ) -> FlyingScanLine:
 	if axis not in ("x", "y"):
 		raise ValueError("flying scan axis must be 'x' or 'y'")
@@ -1275,14 +1225,6 @@ async def _scan_axis_flying_pass(
 
 	if capture_latency_s is None:
 		capture_latency_s = FLYING_CAPTURE_LATENCY_MS / 1000.0
-
-	# A stateful stop predicate carries the run it was tracking. Every pass starts with a new
-	# sample list, so reset the predicate too, or an interrupted pass's run confirms the
-	# restarted one and the line stops early.
-	didResetStopPredicate = getattr(stop_when, "reset", None)
-
-	if didResetStopPredicate is not None:
-		didResetStopPredicate()
 
 	scan_motor = getattr(tool, "_mx" if axis == "x" else "_my", None)
 	hold_motor = getattr(tool, "_my" if axis == "x" else "_mx", None)
@@ -1349,8 +1291,6 @@ async def _scan_axis_flying_pass(
 		started_at=started_at,
 		capture_latency_s=capture_latency_s,
 	)
-	stopped_early = False
-
 	try:
 		did_start = await scan_motor.move_to_position_no_wait(plan.motion_end_mm, rpm=rpm)
 
@@ -1372,7 +1312,7 @@ async def _scan_axis_flying_pass(
 				)
 			)
 			sampled_at = time.monotonic()
-			is_sample, has_arrived = reads.record(
+			has_arrived = reads.record(
 				depth_mm=depth_mm,
 				position_mm=position_mm,
 				laser_replied_at=laser_replied_at,
@@ -1385,15 +1325,6 @@ async def _scan_axis_flying_pass(
 				depth_mm=depth_mm,
 				sample_count=len(samples),
 			)
-
-			if (
-				is_sample is True
-				and reads.is_armed is True
-				and stop_when is not None
-				and stop_when(samples) is True
-			):
-				stopped_early = True
-				break
 
 			if has_arrived is True or reads.note_motion_and_has_stalled(position_mm=position_mm, sampled_at=sampled_at) is True:
 				break
@@ -1408,7 +1339,6 @@ async def _scan_axis_flying_pass(
 			tool=tool,
 			scan_motor=scan_motor,
 			samples=samples,
-			stopped_early=stopped_early,
 			should_abort=should_abort,
 			capture_latency_s=capture_latency_s,
 			started_at=started_at,
@@ -1455,7 +1385,6 @@ async def scan_line_positions_flying(
 	progress_every: int = FLYING_SCAN_PROGRESS_EVERY,
 	progress_printer: Optional[Callable[[str], None]] = None,
 	capture_latency_s: Optional[float] = None,
-	stop_when: Optional[Callable[[list[FlyingScanSample]], bool]] = None,
 ) -> tuple[list[Optional[float]], FlyingScanLine]:
 	if len(positions) == 0:
 		return [], FlyingScanLine(
@@ -1479,7 +1408,6 @@ async def scan_line_positions_flying(
 		progress_printer=progress_printer,
 		should_abort=should_abort,
 		capture_latency_s=capture_latency_s,
-		stop_when=stop_when,
 	)
 	depth_values = bin_samples_to_positions(
 		samples=line.samples,
