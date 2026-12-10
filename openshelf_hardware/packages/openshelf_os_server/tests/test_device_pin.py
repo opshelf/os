@@ -328,8 +328,7 @@ async def test_device_pin_login_with_ambiguous_recovery_case_variants_returns_50
         ambiguous = [
             record
             for record in caplog.records
-            if record.getMessage()
-            == "recovery_user_ambiguous_on_device_pin_login"
+            if record.getMessage() == "recovery_user_ambiguous_on_device_pin_login"
         ]
         assert len(ambiguous) == 1
         assert "Traceback (most recent call last)" in ambiguous[0].exception
