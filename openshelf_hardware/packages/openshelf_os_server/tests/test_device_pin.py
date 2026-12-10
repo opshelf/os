@@ -24,7 +24,8 @@ from openshelf_os_server.settings import (
     RECOVERY_SYSTEM_USER_EMAIL,
     get_settings,
 )
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, select
+from test_init_orchestration import _clear_recovery_rows
 
 # Cross-language vector shared with the fleet dashboard helper
 # (fleet/pin/pin_server.py): the same key, device id and window must produce
@@ -256,36 +257,22 @@ async def test_device_pin_login_without_an_active_recovery_user_returns_503(
 ) -> None:
     monkeypatch.setattr(time, "time", lambda: TEST_WINDOW * 60 + 1)
 
+    # The seeded_db fixture never resets users, so an earlier test may have
+    # left a recovery row behind. Clear it to pin the row-absent shape this
+    # case covers; deactivating an existing row instead would make the
+    # covered branch depend on session order.
     async with AsyncSessionLocal() as db:
-        recovery = (
-            await db.execute(
-                select(User).filter(User.email == RECOVERY_SYSTEM_USER_EMAIL)
-            )
-        ).scalar_one_or_none()
-        was_active = recovery.is_active if recovery is not None else None
-        if recovery is not None:
-            recovery.is_active = False
+        await _clear_recovery_rows(db)
         await db.commit()
-    try:
-        # A resolvable identifier with the correct device PIN, but no active
-        # recovery row, answers 503 recovery_user_missing.
-        response = await unauthenticated_client.post(
-            "/api/auth/login/json",
-            json={"identifier": "admin@opshelf.com", "pin": TEST_PIN},
-        )
-        assert response.status_code == 503
-        assert response.json()["detail"]["code"] == "recovery_user_missing"
-    finally:
-        if was_active is not None:
-            async with AsyncSessionLocal() as db:
-                recovery = (
-                    await db.execute(
-                        select(User).filter(User.email == RECOVERY_SYSTEM_USER_EMAIL)
-                    )
-                ).scalar_one_or_none()
-                if recovery is not None:
-                    recovery.is_active = was_active
-                await db.commit()
+
+    # A resolvable identifier with the correct device PIN, but no recovery
+    # row at all, answers 503 recovery_user_missing.
+    response = await unauthenticated_client.post(
+        "/api/auth/login/json",
+        json={"identifier": "admin@opshelf.com", "pin": TEST_PIN},
+    )
+    assert response.status_code == 503
+    assert response.json()["detail"]["code"] == "recovery_user_missing"
 
 
 @pytest.mark.asyncio
@@ -307,20 +294,7 @@ async def test_device_pin_login_with_ambiguous_recovery_case_variants_returns_50
     auth = AuthService(settings.auth.jwt_secret, settings.auth.jwt_algorithm)
 
     async with AsyncSessionLocal() as db:
-        # Random-order runs can leave recovery-address rows behind; audit rows
-        # referencing a user must be deleted first.
-        leftover_ids = list(
-            (
-                await db.execute(
-                    select(User.id).where(
-                        func.lower(User.email) == RECOVERY_SYSTEM_USER_EMAIL
-                    )
-                )
-            ).scalars()
-        )
-        for row_id in leftover_ids:
-            await db.execute(delete(AuditLog).where(AuditLog.user_id == row_id))
-            await db.execute(delete(User).where(User.id == row_id))
+        await _clear_recovery_rows(db)
         operator_role_id = (
             await db.execute(select(Role.id).where(Role.name == "operator"))
         ).scalar_one()
@@ -349,9 +323,7 @@ async def test_device_pin_login_with_ambiguous_recovery_case_variants_returns_50
         assert response.json()["detail"]["code"] == "recovery_user_missing"
     finally:
         async with AsyncSessionLocal() as db:
-            for row_id in seeded_ids:
-                await db.execute(delete(AuditLog).where(AuditLog.user_id == row_id))
-                await db.execute(delete(User).where(User.id == row_id))
+            await _clear_recovery_rows(db)
             await db.commit()
 
 

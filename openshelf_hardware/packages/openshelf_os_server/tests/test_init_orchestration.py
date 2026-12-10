@@ -16,6 +16,30 @@ from openshelf_os_server.database.models import AuditLog, Role, User
 from openshelf_os_server.database.session import AsyncSessionLocal
 from openshelf_os_server.settings import RECOVERY_SYSTEM_USER_EMAIL, get_settings
 from sqlalchemy import delete, func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+
+async def _clear_recovery_rows(db: AsyncSession) -> None:
+    """Delete every user row for the reserved recovery address.
+
+    Audit rows referencing a user must be deleted first (users.id is an FK),
+    and the match is case-insensitive because a field database can hold
+    person-owned case variants of the reserved address. The session-scoped
+    seeded_db fixture never resets users, so each recovery test clears
+    leftover rows before seeding and again in its teardown.
+    """
+    leftover_ids = list(
+        (
+            await db.execute(
+                select(User.id).where(
+                    func.lower(User.email) == RECOVERY_SYSTEM_USER_EMAIL
+                )
+            )
+        ).scalars()
+    )
+    for row_id in leftover_ids:
+        await db.execute(delete(AuditLog).where(AuditLog.user_id == row_id))
+        await db.execute(delete(User).where(User.id == row_id))
 
 
 @pytest.mark.anyio
@@ -442,20 +466,7 @@ async def test_ensure_recovery_user_repairs_a_person_owned_row(
     auth = AuthService(settings.auth.jwt_secret, settings.auth.jwt_algorithm)
 
     async with AsyncSessionLocal() as db:
-        # Random-order runs can leave recovery-address rows behind; audit rows
-        # referencing a user must be deleted first.
-        leftover_ids = list(
-            (
-                await db.execute(
-                    select(User.id).where(
-                        func.lower(User.email) == RECOVERY_SYSTEM_USER_EMAIL
-                    )
-                )
-            ).scalars()
-        )
-        for row_id in leftover_ids:
-            await db.execute(delete(AuditLog).where(AuditLog.user_id == row_id))
-            await db.execute(delete(User).where(User.id == row_id))
+        await _clear_recovery_rows(db)
         operator_role_id = (
             await db.execute(select(Role.id).where(Role.name == "operator"))
         ).scalar_one()
@@ -489,8 +500,7 @@ async def test_ensure_recovery_user_repairs_a_person_owned_row(
             assert auth.verify_pin(seeded_pin, repaired.pin_hash) is False
     finally:
         async with AsyncSessionLocal() as db:
-            await db.execute(delete(AuditLog).where(AuditLog.user_id == seeded_id))
-            await db.execute(delete(User).where(User.id == seeded_id))
+            await _clear_recovery_rows(db)
             await db.commit()
 
 
@@ -511,20 +521,7 @@ async def test_recovery_user_repair_matches_reserved_email_case_insensitively(
     auth = AuthService(settings.auth.jwt_secret, settings.auth.jwt_algorithm)
 
     async with AsyncSessionLocal() as db:
-        # Random-order runs can leave recovery-address rows behind; audit rows
-        # referencing a user must be deleted first.
-        leftover_ids = list(
-            (
-                await db.execute(
-                    select(User.id).where(
-                        func.lower(User.email) == RECOVERY_SYSTEM_USER_EMAIL
-                    )
-                )
-            ).scalars()
-        )
-        for row_id in leftover_ids:
-            await db.execute(delete(AuditLog).where(AuditLog.user_id == row_id))
-            await db.execute(delete(User).where(User.id == row_id))
+        await _clear_recovery_rows(db)
         operator_role_id = (
             await db.execute(select(Role.id).where(Role.name == "operator"))
         ).scalar_one()
@@ -582,16 +579,7 @@ async def test_recovery_user_repair_matches_reserved_email_case_insensitively(
             assert resolved.id == seeded_id
     finally:
         async with AsyncSessionLocal() as db:
-            row_id = (
-                await db.execute(
-                    select(User.id).where(
-                        func.lower(User.email) == RECOVERY_SYSTEM_USER_EMAIL
-                    )
-                )
-            ).scalar_one_or_none()
-            if row_id is not None:
-                await db.execute(delete(AuditLog).where(AuditLog.user_id == row_id))
-                await db.execute(delete(User).where(User.id == row_id))
+            await _clear_recovery_rows(db)
             await db.commit()
 
 
@@ -610,20 +598,7 @@ async def test_recovery_user_repair_skips_ambiguous_case_variants(
     auth = AuthService(settings.auth.jwt_secret, settings.auth.jwt_algorithm)
 
     async with AsyncSessionLocal() as db:
-        # Random-order runs can leave recovery-address rows behind; audit rows
-        # referencing a user must be deleted first.
-        leftover_ids = list(
-            (
-                await db.execute(
-                    select(User.id).where(
-                        func.lower(User.email) == RECOVERY_SYSTEM_USER_EMAIL
-                    )
-                )
-            ).scalars()
-        )
-        for row_id in leftover_ids:
-            await db.execute(delete(AuditLog).where(AuditLog.user_id == row_id))
-            await db.execute(delete(User).where(User.id == row_id))
+        await _clear_recovery_rows(db)
         operator_role_id = (
             await db.execute(select(Role.id).where(Role.name == "operator"))
         ).scalar_one()
@@ -679,7 +654,5 @@ async def test_recovery_user_repair_skips_ambiguous_case_variants(
         assert sorted(warnings[0].user_ids) == sorted(seeded_ids)
     finally:
         async with AsyncSessionLocal() as db:
-            for row_id in seeded_ids:
-                await db.execute(delete(AuditLog).where(AuditLog.user_id == row_id))
-                await db.execute(delete(User).where(User.id == row_id))
+            await _clear_recovery_rows(db)
             await db.commit()
