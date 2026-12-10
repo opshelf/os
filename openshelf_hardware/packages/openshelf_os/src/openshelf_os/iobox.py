@@ -1,21 +1,18 @@
 import asyncio
+import contextlib
 import logging
 import time
-import contextlib
 from collections.abc import AsyncIterator, Awaitable, Callable
 from enum import Enum
+from typing import Optional
 
+import openshelf_os.common as c
 from hardware.controller import SharedModbusController as Controller
 from hardware.curtain import CurtainMonitor, CurtainSensor
 from hardware.exceptions import MotorError as HardwareMotorError
 from hardware.motor import Motor
-from hardware.curtain import CurtainSensor, CurtainMonitor
-from openshelf_os.exceptions import (
-    IOBoxError, IODoorClearanceError, MotorError, ConfigError
-)
-import openshelf_os.common as c
 from openshelf_os.common import load_config_file
-from openshelf_os.exceptions import ConfigError, IOBoxError, MotorError
+from openshelf_os.exceptions import ConfigError, IOBoxError, IODoorClearanceError, MotorError
 from openshelf_os.scale_manager import DisabledScaleManager, ScaleManager
 
 DOOR_LIMIT_ALARM_CODE = 32
@@ -329,18 +326,7 @@ class IOBox:
         """(grams, seconds waited) once the scale reports a stable reading, read the way the IO box
         guards read it. (None, waited) when the machine has no scale. Raises on a failed read or
         no stable reading within timeout_s: an unread box is not an empty one."""
-        started = time.monotonic()
-        if self._scale_enabled is False or self._scale is None:
-            return None, 0.0
-        await self._ensure_scale_ready()
-        while True:
-            data = await self._scale.read_weight_data()
-            waited = time.monotonic() - started
-            if data["status"]["stable"] is True:
-                return abs(float(data["weight"])), waited
-            if waited >= timeout_s:
-                raise IOBoxError(f"Scale did not settle within {timeout_s:.1f}s")
-            await asyncio.sleep(0.1)
+        return await self._scale.read_settled(timeout_s)
 
     def _is_door_motion_safety_explicitly_clear(self) -> bool:
         if self._curtain_state is not False or self._md is None:

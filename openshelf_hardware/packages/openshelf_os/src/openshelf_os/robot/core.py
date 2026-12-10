@@ -18,7 +18,7 @@ from hardware.scale.scale_configs import (
     ScaleReading,
 )
 from openshelf_os.cabinet import Cabinet
-from openshelf_os.scale_manager import DisabledScaleManager, ScaleManager
+from openshelf_os.scale_manager import SCALE_OCCUPIED_THRESHOLD_GRAMS, DisabledScaleManager, ScaleManager
 from openshelf_os.common import AxisCoordinate, ConfigError, load_config_file, CONFIG_PATH, resolve_grid_path
 from openshelf_os.demo_side_rename import migrate_demo_side_rename
 from openshelf_os.config.models import compare_gpio_pins_to_defaults
@@ -41,7 +41,6 @@ from openshelf_os.exceptions import (
     IOBoxNotClearError, IOBoxUnreadableError, MotionInvariantError, MotorError, MovementError, ToolError, TrayOnToolError,
 )
 from openshelf_os.motion_invariants import (
-    IO_BOX_OCCUPIED_THRESHOLD_GRAMS,
     IO_BOX_UNEXPECTED_CHANGE_CODE,
     IO_DOOR_READ_FAILURE_STREAK,
     report_invariant,
@@ -1468,7 +1467,7 @@ class Robot:
         if weight is None:
             self._logger.info("io_box_check unavailable: no scale", extra={"check": check, "mode": mode})
             return "skipped"
-        occupied = weight > IO_BOX_OCCUPIED_THRESHOLD_GRAMS
+        occupied = weight > SCALE_OCCUPIED_THRESHOLD_GRAMS
         self._logger.info(
             "io_box_check",
             extra={"check": check, "mode": mode, "weight_grams": weight, "settle_s": round(waited_s, 3), "occupied": occupied},

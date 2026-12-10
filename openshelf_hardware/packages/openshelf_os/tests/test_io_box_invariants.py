@@ -27,6 +27,7 @@ from openshelf_os.robot.status import RobotCommandError
 from openshelf_os.robot.worker import RobotWorker
 from openshelf_os.storage import StorageModuleCellLocation, StorageModuleSide
 from openshelf_os.tool import Tool
+from openshelf_os.scale_manager import DisabledScaleManager
 
 
 def _robot(*, invariants: MotionInvariants, weight_grams: float = 0.0) -> tuple[Robot, list[str]]:
@@ -216,6 +217,7 @@ async def test_dequeue_refuses_a_retrieve_it_cannot_weigh_where_the_io_box_check
     robot = SimpleNamespace(
         _tool=SimpleNamespace(motion_invariants=MotionInvariants(io_box_clear_before_extend="enforce")),
         get_scale_data=AsyncMock(side_effect=TimeoutError("scale silent")),
+        scale_manager=SimpleNamespace(enabled=True),
     )
     RobotWorker._instance = None
     worker = RobotWorker(robot)  # type: ignore[arg-type]
@@ -234,9 +236,7 @@ async def test_dequeue_refuses_a_retrieve_it_cannot_weigh_where_the_io_box_check
         assert await worker._io_box_refusal_before_retrieve(operation) is None
 
         robot._tool.motion_invariants = MotionInvariants(io_box_clear_before_extend="enforce")
-        robot._io = SimpleNamespace(_scale_enabled=True, _scale=object())
-        assert (await worker._io_box_refusal_before_retrieve(operation))[0] == "scale_unreadable"
-        robot._io = SimpleNamespace(_scale_enabled=False, _scale=None)
+        robot.scale_manager = DisabledScaleManager()
         assert await worker._io_box_refusal_before_retrieve(operation) is None
     finally:
         RobotWorker._instance = None

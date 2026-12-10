@@ -32,6 +32,7 @@ from pydantic import BaseModel
 
 LOG = logging.getLogger(__name__).getChild("scale")
 
+# The IO box guards' occupancy threshold: anything lighter reads as empty.
 SCALE_OCCUPIED_THRESHOLD_GRAMS = 5.0
 SCALE_POLL_INTERVAL_SECONDS = 1.0
 SCALE_STATUS_FRESH_SECONDS = 3.0
@@ -145,6 +146,26 @@ class ScaleManager:
             )
             sentry_sdk.capture_exception(exc)
             return None
+
+    async def read_settled(self, timeout_s: float) -> tuple[float | None, float]:
+        """Read until the scale reports a stable sample; (absolute weight, seconds waited).
+
+        For the IO box guards, which must not mistake an unread box for an empty one: raises
+        `RuntimeError` when the bus is not ready or a read fails, and `TimeoutError` when no
+        stable sample arrives within `timeout_s`.
+        """
+        if self._bus_ready is False:
+            raise RuntimeError("Scale bus is not available")
+
+        started = time.monotonic()
+        while True:
+            data = await self.read()
+            waited = time.monotonic() - started
+            if data.status.stable is True:
+                return data.absolute_weight, waited
+            if waited >= timeout_s:
+                raise TimeoutError(f"Scale did not settle within {timeout_s:.1f}s")
+            await asyncio.sleep(IO_BOX_WEIGH_POLL_SECONDS)
 
     async def read(self) -> ScaleReading:
         """Read one sample; use `absolute_weight` for how much is on the pan.
@@ -378,3 +399,7 @@ class DisabledScaleManager:
     async def weigh_load(self) -> float | None:
         """Always None: the weight is unknown without a scale."""
         return None
+
+    async def read_settled(self, timeout_s: float) -> tuple[float | None, float]:
+        """(None, 0.0): nothing to read, which the IO box guards skip rather than refuse."""
+        return None, 0.0

@@ -19,7 +19,6 @@ from openshelf_os.faults import (
     WORKER_ERROR_CODE,
     fault_failure,
 )
-from openshelf_os.motion_invariants import IO_BOX_OCCUPIED_THRESHOLD_GRAMS
 from openshelf_os.robot.core import Robot
 from openshelf_os.tool import TOOL_AXES
 from openshelf_os.robot.commands import (
@@ -668,8 +667,7 @@ class RobotWorker:
             if self._safety_guard_bypassed is True:
                 log_io_box_guard(logger, "dequeue", "skipped", **ids)
                 return None
-            io = getattr(self._robot, "_io", None)
-            if io is not None and (getattr(io, "_scale_enabled", True) is False or getattr(io, "_scale", True) is None):
+            if self._robot.scale_manager.enabled is False:
                 # No scale on this machine, as the pre-extend check treats it: nothing to read, not an unread box.
                 log_io_box_guard(logger, "dequeue", "skipped", **ids)
                 return None

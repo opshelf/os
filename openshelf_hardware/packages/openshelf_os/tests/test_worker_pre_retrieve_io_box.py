@@ -12,13 +12,13 @@ from openshelf_os.config.models import MotionInvariants
 from openshelf_os.robot.commands import RetrieveItemCommand
 from openshelf_os.robot.status import RobotCommandSuccessful
 from openshelf_os.robot.worker import RobotWorker
-from openshelf_os.scale_manager import DisabledScaleManager
 
 LOCATION = {"side": "front_module", "shelf_idx": 0, "cell_idx": 0}
 
 
 class ScaleRobot:
-	scale_manager = DisabledScaleManager()
+	# The worker only asks whether the machine has a scale; the weight comes from get_scale_data.
+	scale_manager = SimpleNamespace(enabled=True)
 
 	def __init__(self, weight: float, *, fails: bool = False) -> None:
 		self.weight = weight
