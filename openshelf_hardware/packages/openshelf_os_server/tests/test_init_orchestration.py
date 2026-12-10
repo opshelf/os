@@ -14,7 +14,13 @@ from openshelf_os_server.core.init_progress import get_init_tracker
 from openshelf_os_server.core.login import resolve_identifier
 from openshelf_os_server.database.models import AuditLog, Role, User
 from openshelf_os_server.database.session import AsyncSessionLocal
-from openshelf_os_server.settings import RECOVERY_SYSTEM_USER_EMAIL, get_settings
+from openshelf_os_server.settings import (
+    DEFAULT_DEVELOPER_PIN,
+    DEVELOPER_PIN_ENV,
+    DEVELOPER_SYSTEM_USER_EMAIL,
+    RECOVERY_SYSTEM_USER_EMAIL,
+    get_settings,
+)
 from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -38,6 +44,20 @@ async def _clear_recovery_rows(db: AsyncSession) -> None:
         ).scalars()
     )
     for row_id in leftover_ids:
+        await db.execute(delete(AuditLog).where(AuditLog.user_id == row_id))
+        await db.execute(delete(User).where(User.id == row_id))
+
+
+async def _clear_user_rows(db: AsyncSession, email: str) -> None:
+    """Delete every user row stored under exactly `email` and their audit rows.
+
+    The seeded_db fixture is session-scoped and never resets users, so each system
+    user test clears its own address before seeding and again in its teardown.
+    """
+    row_ids = list(
+        (await db.execute(select(User.id).where(User.email == email))).scalars()
+    )
+    for row_id in row_ids:
         await db.execute(delete(AuditLog).where(AuditLog.user_id == row_id))
         await db.execute(delete(User).where(User.id == row_id))
 
@@ -655,4 +675,162 @@ async def test_recovery_user_repair_skips_ambiguous_case_variants(
     finally:
         async with AsyncSessionLocal() as db:
             await _clear_recovery_rows(db)
+            await db.commit()
+
+
+@pytest.mark.anyio
+async def test_ensure_developer_user_repairs_only_the_fields_it_owns(
+    seeded_db: AsyncGenerator[None, None],
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # The developer repair owns the reserved row's is_system flag and its PIN and
+    # nothing else: unlike the recovery repair it leaves a demoted role and an
+    # inactive flag alone, and the three markers below are the only record that the
+    # startup pass saw this row at all.
+    settings = get_settings()
+    auth = AuthService(settings.auth.jwt_secret, settings.auth.jwt_algorithm)
+    monkeypatch.delenv(DEVELOPER_PIN_ENV, raising=False)
+    monkeypatch.setattr(
+        main_module, "get_operating_mode", lambda: OperatingMode.development
+    )
+
+    async with AsyncSessionLocal() as db:
+        await _clear_user_rows(db, DEVELOPER_SYSTEM_USER_EMAIL)
+        operator_role_id = (
+            await db.execute(select(Role.id).where(Role.name == "operator"))
+        ).scalar_one()
+        db.add(
+            User(
+                email=DEVELOPER_SYSTEM_USER_EMAIL,
+                first_name="Former",
+                last_name="Owner",
+                pin_hash=auth.hash_pin("4321"),
+                role_id=operator_role_id,
+                is_active=False,
+                is_system=False,
+            )
+        )
+        await db.commit()
+
+    try:
+        with caplog.at_level(logging.INFO):
+            await main_module._ensure_developer_user()
+
+        async with AsyncSessionLocal() as db:
+            repaired = (
+                await db.execute(
+                    select(User).filter(User.email == DEVELOPER_SYSTEM_USER_EMAIL)
+                )
+            ).scalar_one()
+            assert repaired.is_system is True
+            assert auth.verify_pin(DEFAULT_DEVELOPER_PIN, repaired.pin_hash) is True
+            assert auth.verify_pin("4321", repaired.pin_hash) is False
+            # Left alone on purpose: only the recovery repair restores these.
+            assert repaired.role_id == operator_role_id
+            assert repaired.is_active is False
+
+        markers = [
+            record.getMessage()
+            for record in caplog.records
+            if record.getMessage().startswith("developer_user_")
+        ]
+        assert markers == [
+            "developer_user_marked_system",
+            "developer_user_pin_reset",
+            "developer_user_exists",
+        ]
+        pin_reset = next(
+            record
+            for record in caplog.records
+            if record.getMessage() == "developer_user_pin_reset"
+        )
+        assert pin_reset.pin_source == "default"
+        assert pin_reset.email == DEVELOPER_SYSTEM_USER_EMAIL
+    finally:
+        async with AsyncSessionLocal() as db:
+            await _clear_user_rows(db, DEVELOPER_SYSTEM_USER_EMAIL)
+            await db.commit()
+
+
+@pytest.mark.anyio
+async def test_ensure_dev_auto_user_seeds_then_activates_the_configured_row(
+    seeded_db: AsyncGenerator[None, None],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # The dev-mode fallback identity is created only here, and no other test drives
+    # _ensure_dev_auto_user, so its seed, its in-place activation of an inactive row
+    # and its markers are pinned at this level: an unseeded or deactivated row makes
+    # every unauthenticated request answer 503.
+    email = "kiosk@opshelf.com"
+    settings = get_settings()
+    auth = AuthService(settings.auth.jwt_secret, settings.auth.jwt_algorithm)
+
+    async with AsyncSessionLocal() as db:
+        await _clear_user_rows(db, email)
+        admin_role_id = (
+            await db.execute(select(Role.id).where(Role.name == "admin"))
+        ).scalar_one()
+        await db.commit()
+
+    try:
+        await main_module._ensure_dev_auto_user(email)
+
+        async with AsyncSessionLocal() as db:
+            seeded = (
+                await db.execute(select(User).filter(User.email == email))
+            ).scalar_one()
+            seeded_id = seeded.id
+            assert seeded.first_name == "Kiosk"
+            assert seeded.last_name == "User"
+            assert seeded.role_id == admin_role_id
+            assert seeded.is_system is True
+            assert seeded.is_active is True
+            assert auth.verify_pin(DEFAULT_DEVELOPER_PIN, seeded.pin_hash) is True
+
+        # An inactive row is activated in place instead of duplicated.
+        async with AsyncSessionLocal() as db:
+            inactive = (
+                await db.execute(select(User).filter(User.id == seeded_id))
+            ).scalar_one()
+            inactive.is_active = False
+            await db.commit()
+
+        with caplog.at_level(logging.INFO):
+            await main_module._ensure_dev_auto_user(email)
+
+        async with AsyncSessionLocal() as db:
+            matches = (
+                (await db.execute(select(User).filter(User.email == email)))
+                .scalars()
+                .all()
+            )
+            assert [row.id for row in matches] == [seeded_id]
+            assert matches[0].is_active is True
+
+        activated = [
+            record
+            for record in caplog.records
+            if record.getMessage() == "dev_auto_user_activated"
+        ]
+        assert len(activated) == 1
+        assert activated[0].email == email
+        assert [
+            record
+            for record in caplog.records
+            if record.getMessage() == "dev_auto_user_created"
+        ] == []
+
+        # An active row short-circuits the whole repair, so it logs nothing at all.
+        caplog.clear()
+        with caplog.at_level(logging.INFO):
+            await main_module._ensure_dev_auto_user(email)
+        assert [
+            record
+            for record in caplog.records
+            if record.getMessage().startswith("dev_auto_user_")
+        ] == []
+    finally:
+        async with AsyncSessionLocal() as db:
+            await _clear_user_rows(db, email)
             await db.commit()

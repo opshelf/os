@@ -9,7 +9,7 @@ import socket
 import struct
 import subprocess
 import sys
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, NamedTuple, cast
@@ -942,6 +942,146 @@ def _developer_pin_source(pin: str | None) -> str:
     return "default" if pin == DEFAULT_DEVELOPER_PIN else "configured"
 
 
+class _SystemUserPinReset(NamedTuple):
+    """Replace an existing system user's PIN hash when `needed` says so.
+
+    `new_hash` runs only once the repair is decided, and `log_kwargs` are added to
+    the `<marker>_pin_reset` log next to the email.
+    """
+
+    needed: Callable[[User], bool]
+    new_hash: Callable[[], str]
+    log_kwargs: dict[str, Any] | None = None
+
+
+async def _ensure_system_user(
+    *,
+    email: str,
+    marker: str,
+    first_name: str,
+    last_name: str,
+    insert_pin_hash: Callable[[], str],
+    repair_is_system: bool = False,
+    repair_is_active: bool = False,
+    repair_admin_role: bool = False,
+    canonicalize_email: bool = False,
+    pin_reset: _SystemUserPinReset | None = None,
+    match_case_variants: bool = False,
+    existing_log_marker: str | None = None,
+) -> None:
+    """Keep one reserved system user row present and usable on every startup.
+
+    The shared mechanism behind `_ensure_developer_user`, `_ensure_recovery_user`
+    and `_ensure_dev_auto_user`: find the row, repair the fields the caller asks
+    for, or seed it with the admin role. `marker` prefixes every log line this
+    writes and fills the `admin_role_not_found` actions
+    (`skipping_<marker>_repair`, `skipping_<marker>_creation`), so the possible
+    markers are `<marker>_created`, `<marker>_case_variants_ambiguous`,
+    `<marker>_marked_system`, `<marker>_activated`, `<marker>_role_restored`,
+    `<marker>_pin_reset` and `<marker>_email_canonicalized`.
+
+    Repairs are decided from the row as the database holds it, then applied in this
+    order: `is_system`, `is_active`, `role_id`, `pin_hash`, `email`. Deciding first
+    is what lets `_ensure_recovery_user` key its PIN reset off the pre-repair
+    `is_system` while marking the row system in the same pass. Nothing is hashed and
+    nothing is committed unless a row really changes.
+
+    `repair_admin_role` also makes the admin role a precondition of the repair: with
+    the role missing every field is left untouched and only the warning is logged.
+
+    `match_case_variants` is the reserved-address lookup. Sign-in matches emails
+    case-insensitively (core.login.resolve_identifier), so the repair must find
+    pre-existing case variants: an exact match would miss a person-owned
+    "Recovery@opshelf.com" row, seed the canonical lowercase row, and the
+    case-duplicate pair would make login resolution raise MultipleResultsFound for
+    both rows. Pre-branch uniqueness was case-sensitive, so a field database can
+    already hold both variants; repairing one would silently corrupt the other
+    owner's row and a scalar lookup would abort startup, so more than one match
+    skips the repair and warns. The exact-match callers keep `scalar_one_or_none`,
+    where an exact duplicate pair still aborts startup.
+    """
+    async with AsyncSessionLocal() as db:
+        if match_case_variants is True:
+            rows = (
+                (await db.execute(select(User).filter(func.lower(User.email) == email)))
+                .scalars()
+                .all()
+            )
+            if len(rows) > 1:
+                logger.warning(
+                    f"{marker}_case_variants_ambiguous",
+                    action=f"skipping_{marker}_repair",
+                    user_ids=[row.id for row in rows],
+                )
+                return
+            existing_user = rows[0] if len(rows) == 1 else None
+        else:
+            existing_user = (
+                await db.execute(select(User).filter(User.email == email))
+            ).scalar_one_or_none()
+
+        if existing_user is not None:
+            admin_role: Role | None = None
+            if repair_admin_role is True:
+                admin_role = (
+                    await db.execute(select(Role).filter(Role.name == "admin"))
+                ).scalar_one_or_none()
+                if admin_role is None:
+                    logger.warning(
+                        "admin_role_not_found", action=f"skipping_{marker}_repair"
+                    )
+                    return
+
+            repairs: list[tuple[str, dict[str, Any] | None, str, Any]] = []
+            if repair_is_system is True and existing_user.is_system is False:
+                repairs.append(("marked_system", {}, "is_system", True))
+            if repair_is_active is True and existing_user.is_active is False:
+                repairs.append(("activated", {}, "is_active", True))
+            if admin_role is not None and existing_user.role_id != admin_role.id:
+                repairs.append(("role_restored", {}, "role_id", admin_role.id))
+            if pin_reset is not None and pin_reset.needed(existing_user) is True:
+                repairs.append(
+                    (
+                        "pin_reset",
+                        pin_reset.log_kwargs,
+                        "pin_hash",
+                        pin_reset.new_hash(),
+                    )
+                )
+            if canonicalize_email is True and existing_user.email != email:
+                repairs.append(("email_canonicalized", {}, "email", email))
+
+            for event, log_kwargs, field, value in repairs:
+                setattr(existing_user, field, value)
+                logger.info(f"{marker}_{event}", email=email, **(log_kwargs or {}))
+            if len(repairs) > 0:
+                await db.commit()
+            if existing_log_marker is not None:
+                logger.info(existing_log_marker, email=email)
+            return
+
+        role_result = await db.execute(select(Role).filter(Role.name == "admin"))
+        admin_role = role_result.scalar_one_or_none()
+
+        if admin_role is None:
+            logger.warning("admin_role_not_found", action=f"skipping_{marker}_creation")
+            return
+
+        db.add(
+            User(
+                email=email,
+                first_name=first_name,
+                last_name=last_name,
+                pin_hash=insert_pin_hash(),
+                role_id=admin_role.id,
+                is_active=True,
+                is_system=True,
+            )
+        )
+        await db.commit()
+        logger.info(f"{marker}_created", email=email)
+
+
 async def _ensure_developer_user() -> None:
     """Recreate the developer system user on every startup, including after a
     database wipe, so the device can never end up fully locked out, and keep its
@@ -954,66 +1094,25 @@ async def _ensure_developer_user() -> None:
     desired_pin = configured_developer_pin(get_operating_mode())
     ph = PasswordHasher()
 
-    async with AsyncSessionLocal() as db:
-        result = await db.execute(
-            select(User).filter(User.email == DEVELOPER_SYSTEM_USER_EMAIL)
-        )
-        existing_user = result.scalar_one_or_none()
+    def needs_pin_reset(user: User) -> bool:
+        if desired_pin is not None:
+            return _pin_matches(ph, user.pin_hash, desired_pin) is False
+        return _pin_matches(ph, user.pin_hash, DEFAULT_DEVELOPER_PIN) is True
 
-        if existing_user is not None:
-            changed = False
-            if existing_user.is_system is False:
-                existing_user.is_system = True
-                changed = True
-                logger.info(
-                    "developer_user_marked_system", email=DEVELOPER_SYSTEM_USER_EMAIL
-                )
-            if desired_pin is not None:
-                needs_pin = (
-                    _pin_matches(ph, existing_user.pin_hash, desired_pin) is False
-                )
-            else:
-                needs_pin = (
-                    _pin_matches(ph, existing_user.pin_hash, DEFAULT_DEVELOPER_PIN)
-                    is True
-                )
-            if needs_pin is True:
-                existing_user.pin_hash = _developer_pin_hash(ph, desired_pin)
-                changed = True
-                logger.info(
-                    "developer_user_pin_reset",
-                    email=DEVELOPER_SYSTEM_USER_EMAIL,
-                    pin_source=_developer_pin_source(desired_pin),
-                )
-            if changed is True:
-                await db.commit()
-            logger.info("developer_user_exists", email=DEVELOPER_SYSTEM_USER_EMAIL)
-            return
-
-        role_result = await db.execute(select(Role).filter(Role.name == "admin"))
-        admin_role = role_result.scalar_one_or_none()
-
-        if admin_role is None:
-            logger.warning(
-                "admin_role_not_found", action="skipping_developer_user_creation"
-            )
-            return
-
-        pin_hash = _developer_pin_hash(ph, desired_pin)
-
-        developer_user = User(
-            email=DEVELOPER_SYSTEM_USER_EMAIL,
-            first_name="Developer",
-            last_name="System",
-            pin_hash=pin_hash,
-            role_id=admin_role.id,
-            is_active=True,
-            is_system=True,
-        )
-
-        db.add(developer_user)
-        await db.commit()
-        logger.info("developer_user_created", email=DEVELOPER_SYSTEM_USER_EMAIL)
+    await _ensure_system_user(
+        email=DEVELOPER_SYSTEM_USER_EMAIL,
+        marker="developer_user",
+        first_name="Developer",
+        last_name="System",
+        insert_pin_hash=lambda: _developer_pin_hash(ph, desired_pin),
+        repair_is_system=True,
+        pin_reset=_SystemUserPinReset(
+            needed=needs_pin_reset,
+            new_hash=lambda: _developer_pin_hash(ph, desired_pin),
+            log_kwargs={"pin_source": _developer_pin_source(desired_pin)},
+        ),
+        existing_log_marker="developer_user_exists",
+    )
 
 
 async def _ensure_recovery_user() -> None:
@@ -1025,102 +1124,29 @@ async def _ensure_recovery_user() -> None:
     public user listing. Its stored PIN hash is random and never checked: the
     device PIN path authenticates it without consulting `pin_hash`, and the user
     APIs refuse system rows, so no identifier login can reach it.
+
+    The repair matches the reserved address case-insensitively, restores the admin
+    role and canonicalizes the stored address (see `_ensure_system_user`).
     """
-    async with AsyncSessionLocal() as db:
-        # Sign-in matches emails case-insensitively (core.login.resolve_identifier), so
-        # the repair must find pre-existing case variants of the reserved address. An
-        # exact match would miss a person-owned "Recovery@opshelf.com" row, seed the
-        # canonical lowercase row, and the case-duplicate pair would make login
-        # resolution raise MultipleResultsFound for both rows.
-        result = await db.execute(
-            select(User).filter(func.lower(User.email) == RECOVERY_SYSTEM_USER_EMAIL)
-        )
-        existing_users = result.scalars().all()
-
-        # Pre-branch uniqueness was case-sensitive, so a field database can hold
-        # both case variants at once. Repairing one would silently corrupt the
-        # other owner's row, and a scalar lookup would abort startup with
-        # MultipleResultsFound; skip the repair and leave the data for an
-        # operator to resolve.
-        if len(existing_users) > 1:
-            logger.warning(
-                "recovery_user_case_variants_ambiguous",
-                action="skipping_recovery_user_repair",
-                user_ids=[row.id for row in existing_users],
-            )
-            return
-
-        if len(existing_users) == 1:
-            existing_user = existing_users[0]
-            role_result = await db.execute(select(Role).filter(Role.name == "admin"))
-            admin_role = role_result.scalar_one_or_none()
-            if admin_role is None:
-                logger.warning(
-                    "admin_role_not_found", action="skipping_recovery_user_repair"
-                )
-                return
-
-            changed = False
-            person_owned = existing_user.is_system is False
-            if person_owned is True:
-                existing_user.is_system = True
-                changed = True
-                logger.info(
-                    "recovery_user_marked_system", email=RECOVERY_SYSTEM_USER_EMAIL
-                )
-            if existing_user.is_active is False:
-                existing_user.is_active = True
-                changed = True
-                logger.info("recovery_user_activated", email=RECOVERY_SYSTEM_USER_EMAIL)
-            if existing_user.role_id != admin_role.id:
-                existing_user.role_id = admin_role.id
-                changed = True
-                logger.info(
-                    "recovery_user_role_restored", email=RECOVERY_SYSTEM_USER_EMAIL
-                )
-            if person_owned is True:
-                # The former owner must not keep signing in with their old PIN
-                # through the reserved address.
-                existing_user.pin_hash = _developer_pin_hash(PasswordHasher(), None)
-                changed = True
-                logger.info("recovery_user_pin_reset", email=RECOVERY_SYSTEM_USER_EMAIL)
-            if existing_user.email != RECOVERY_SYSTEM_USER_EMAIL:
-                # Exact-match consumers of the canonical address (for example the
-                # relay-identity exclusion in routers/auth_deps.py) only match it
-                # when the stored address is exactly canonical.
-                existing_user.email = RECOVERY_SYSTEM_USER_EMAIL
-                changed = True
-                logger.info(
-                    "recovery_user_email_canonicalized",
-                    email=RECOVERY_SYSTEM_USER_EMAIL,
-                )
-            if changed is True:
-                await db.commit()
-            return
-
-        role_result = await db.execute(select(Role).filter(Role.name == "admin"))
-        admin_role = role_result.scalar_one_or_none()
-
-        if admin_role is None:
-            logger.warning(
-                "admin_role_not_found", action="skipping_recovery_user_creation"
-            )
-            return
-
-        ph = PasswordHasher()
-        db.add(
-            User(
-                email=RECOVERY_SYSTEM_USER_EMAIL,
-                first_name="Recovery",
-                last_name="System",
-                pin_hash=_developer_pin_hash(ph, None),
-                role_id=admin_role.id,
-                is_active=True,
-                is_system=True,
-            )
-        )
-        await db.commit()
-        logger.info("recovery_user_created", email=RECOVERY_SYSTEM_USER_EMAIL)
+    await _ensure_system_user(
+        email=RECOVERY_SYSTEM_USER_EMAIL,
+        marker="recovery_user",
+        first_name="Recovery",
+        last_name="System",
+        insert_pin_hash=lambda: _developer_pin_hash(PasswordHasher(), None),
+        repair_is_system=True,
+        repair_is_active=True,
+        repair_admin_role=True,
+        pin_reset=_SystemUserPinReset(
+            # `needed` sees the row before `is_system` is flipped: the former owner
+            # must not keep signing in with their old PIN through the reserved
+            # address.
+            needed=lambda user: user.is_system is False,
+            new_hash=lambda: _developer_pin_hash(PasswordHasher(), None),
+        ),
+        canonicalize_email=True,
+        match_case_variants=True,
+    )
 
 
 async def _dev_auto_user_is_resolvable(email: str) -> bool:
@@ -1144,43 +1170,14 @@ async def _ensure_dev_auto_user(email: str) -> None:
     if await _dev_auto_user_is_resolvable(email) is True:
         return
 
-    async with AsyncSessionLocal() as db:
-        result = await db.execute(select(User).filter(User.email == email))
-        existing_user = result.scalar_one_or_none()
-
-        if existing_user is not None:
-            if existing_user.is_active is False:
-                existing_user.is_active = True
-                await db.commit()
-                logger.info("dev_auto_user_activated", email=email)
-            return
-
-        role_result = await db.execute(select(Role).filter(Role.name == "admin"))
-        admin_role = role_result.scalar_one_or_none()
-
-        if admin_role is None:
-            logger.warning(
-                "admin_role_not_found", action="skipping_dev_auto_user_creation"
-            )
-            return
-
-        ph = PasswordHasher()
-        pin_hash = ph.hash(DEFAULT_DEVELOPER_PIN)
-        local_part = email.partition("@")[0]
-
-        db.add(
-            User(
-                email=email,
-                first_name=local_part.capitalize(),
-                last_name="User",
-                pin_hash=pin_hash,
-                role_id=admin_role.id,
-                is_active=True,
-                is_system=True,
-            )
-        )
-        await db.commit()
-        logger.info("dev_auto_user_created", email=email)
+    await _ensure_system_user(
+        email=email,
+        marker="dev_auto_user",
+        first_name=email.partition("@")[0].capitalize(),
+        last_name="User",
+        insert_pin_hash=lambda: PasswordHasher().hash(DEFAULT_DEVELOPER_PIN),
+        repair_is_active=True,
+    )
 
 
 async def _ensure_default_roles_and_access_levels() -> None:
