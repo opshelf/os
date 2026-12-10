@@ -77,6 +77,7 @@ IO_TEST_Y_TRANSFER_LOG = "calibration iobox test y transfer"
 LOG_PATTERN = "_would_trip|_tripped|grip_watch_carry|io_box_check|Motion complete|Position continuity|Motion flight recorder"
 REQUEST_TIMEOUT_S = 30.0
 COMMAND_TIMEOUT_S = 240.0
+A7_MOVES = 6  # back-and-forth moves queued for the A7 restart checks, longer than the graceful drain
 BOOT_TIMEOUT_S = 300.0
 VERDICTS = ("PASS", "FAIL", "DIVERGES", "INCONCLUSIVE", "SKIPPED", "ERROR")
 
@@ -869,20 +870,29 @@ def _a7(run: Run, name: str, graceful: bool) -> CheckResult:
 		return result
 	status = run.require_idle(name)
 	target = _far_point(run, status)
+	start = {"x": axis_position(status, "x_axis"), "y": axis_position(status, "y_axis")}
+	if None in start.values():
+		raise Abort(f"gantry position unknown: {start}")
 	container = run.remote.api_container()
 	stop = f"docker kill -s KILL {container}" if graceful is False else (
 		f"cd {DEVICE_REPO} && docker compose -f docker-compose.yml -f docker-compose.dev.yml -f docker-compose.hardware.yml stop api"
 	)
 	# Submitted on the device, not from here: the remote helper's connection setup outlasts a short
-	# move, so a watcher started after a laptop-side submit only ever saw it finished.
-	body = json.dumps({"command": "move", "coordinate": target})
-	submit = (
-		f"curl -s -X POST -H 'Content-Type: application/json' -d {shlex.quote(body)} {DEVICE_API}/api/robot/commands"
-		" | sed -n 's/.*\"command_id\": *\"\\([^\"]*\\)\".*/\\1/p'"
-	)
+	# move, so a watcher started after a laptop-side submit only ever saw it finished. Several moves
+	# back and forth, because a graceful stop lets uvicorn drain for timeout_graceful_shutdown (5 s)
+	# before the worker shuts down, and a single move finishes inside that window.
+	submits = []
+	for coordinate in [target, start] * (A7_MOVES // 2):
+		body = json.dumps({"command": "move", "coordinate": coordinate})
+		submits.append(
+			f"curl -s -X POST -H 'Content-Type: application/json' -d {shlex.quote(body)} {DEVICE_API}/api/robot/commands"
+			" | sed -n 's/.*\"command_id\": *\"\\([^\"]*\\)\".*/\\1/p'"
+		)
+	submit = "ids=; " + " ".join(f"ids=\"$ids $({one})\";" for one in submits)
 	wait_running = f"until curl -s {DEVICE_API}/api/robot/commands/$id | grep -q '\"status\":\"running\"'; do sleep 0.05; done"
 	restart = (
-		f"id=$({submit}); echo command_id=$id; [ -n \"$id\" ] || {{ echo submit-failed; exit 0; }}; export id; "
+		f"{submit} set -- $ids; id=${{1:-}}; echo command_ids=$(echo $ids | tr ' ' ,); "
+		f"[ $# -eq {A7_MOVES} ] || {{ echo submit-failed; exit 0; }}; export id; "
 		f"timeout 60 sh -c {shlex.quote(wait_running)} || {{ echo never-running; exit 0; }}; "
 		f"{stop} >/dev/null && echo stopped && cd {DEVICE_REPO} && mode=$(cat openshelf_hardware/data/.mode) && "
 		f"[ \"$mode\" = development ] && ./scripts/start --mode \"$mode\" --hardware --detached >/dev/null 2>&1 && echo started"
@@ -890,10 +900,10 @@ def _a7(run: Run, name: str, graceful: bool) -> CheckResult:
 	before = run.remote.container_started_at()
 	output = run.remote.run(restart, timeout=240)
 	result.note(f"device: {output.stdout.strip().replace(chr(10), ' ')} {output.stderr.strip()[-200:]}")
-	command_id = next((line.split("=", 1)[1].strip() for line in output.stdout.splitlines() if line.startswith("command_id=")), "")
-	if "submit-failed" in output.stdout or not command_id:
+	command_ids = next((line.split("=", 1)[1].strip().split(",") for line in output.stdout.splitlines() if line.startswith("command_ids=")), [])
+	if "submit-failed" in output.stdout or not command_ids:
 		result.verdict = "ERROR"
-		result.note("move not admitted on the device")
+		result.note("moves not admitted on the device")
 		return result
 	if "never-running" in output.stdout:
 		result.verdict = "INCONCLUSIVE"
@@ -905,18 +915,17 @@ def _a7(run: Run, name: str, graceful: bool) -> CheckResult:
 		return result
 	run.wait_restart(before)
 	status = run.status()
-	row = run.api.get(f"/api/robot/commands/{command_id}").body
-	row_code = (row.get("result") or {}).get("code") if isinstance(row, dict) else None
+	rows = [run.api.get(f"/api/robot/commands/{command_id}").body for command_id in command_ids]
+	codes = [((row.get("result") or {}).get("code") if isinstance(row, dict) else None) for row in rows]
+	result.note(f"move results in order: {codes}")
+	# The first move that did not succeed is the one the stop interrupted; the rest were queued.
+	row_code = next((code for code in codes if code is not None), None)
+	if row_code is None:
+		result.verdict = "INCONCLUSIVE"
+		result.note("every move finished before the worker stopped; nothing was interrupted mid-motion")
+		return result
 	homed = {axis: axis_homed(status, axis) for axis in TOOL_AXES}
 	booted_crashed = status.get("is_crashed") is True and status.get("crash_reason") == SERVICE_RESTARTED_MID_MOTION
-	if graceful and row_code == "command_interrupted" and not booted_crashed:
-		result.diverges(
-			"graceful shutdown terminalizes the running command (worker.shutdown -> _terminalize_current_command, "
-			"code command_interrupted) before the process exits, so recover_interrupted_commands finds no running "
-			"row and the boot auto-homes. D5 holds only for an unclean stop (kill, OOM, power loss)."
-		)
-		result.note(f"command row {row_code}; booted crashed {status.get('is_crashed')}; axes homed after boot {homed}")
-		return result
 	result.expect(row_code == "service_restarted", "interrupted command failed with service_restarted", row_code)
 	result.expect(booted_crashed, "boots crashed with the restart reason", status.get("crash_reason"))
 	result.expect(set(TOOL_AXES) <= set(status.get("needs_home_axes") or []), "every tool axis needs home", status.get("needs_home_axes"))
