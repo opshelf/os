@@ -32,6 +32,25 @@ def test_compute_pin_matches_shared_vector() -> None:
 	assert current_window(TEST_WINDOW * 60 + 59) == TEST_WINDOW
 
 
+def test_key_file_with_trailing_newline_matches_stripped_vector(
+	monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+	# OpenSSH key files always end with a newline and manual edits easily strip
+	# or add one. The key participates in the digest with surrounding whitespace
+	# stripped (matching the fleet dashboard helper), so raw digest from the
+	# newline-terminated bytes would diverge while the stripped key stays 7600.
+	key_file = tmp_path / "fleet_key"
+	key_file.write_bytes(TEST_KEY + b"\n")
+	monkeypatch.setenv("DEVICE_PIN_KEY", str(key_file))
+	monkeypatch.setenv("DEVICE_ID", TEST_DEVICE_ID)
+
+	digest_key = key_file.read_bytes()
+	assert digest_key != TEST_KEY  # fixture really is newline-terminated
+	assert compute_pin(digest_key, TEST_DEVICE_ID, TEST_WINDOW) != TEST_PIN
+	assert compute_pin(digest_key.strip(), TEST_DEVICE_ID, TEST_WINDOW) == TEST_PIN
+	assert device_pin_matches(TEST_PIN, now=TEST_WINDOW * 60 + 1) is True
+
+
 def test_device_pin_accepts_only_the_current_window(device_pin_env: None) -> None:
 	now = TEST_WINDOW * 60 + 1
 	assert device_pin_matches(TEST_PIN, now=now) is True

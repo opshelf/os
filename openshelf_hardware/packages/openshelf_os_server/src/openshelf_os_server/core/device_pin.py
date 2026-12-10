@@ -4,6 +4,11 @@ The PIN is a deterministic function of the device id and the fleet_shared key:
 the fleet dashboard shows it to engineers and the device verifies it at login,
 without storing a second secret. The window is one minute with no clock-skew
 tolerance, so a leaked PIN stops working on the minute (team decision).
+
+The fleet key participates in the digest with surrounding whitespace stripped,
+matching the fleet dashboard helper: an OpenSSH-style key file always ends with
+a newline and manual edits easily strip or add one, so a digest computed from
+raw bytes would disagree with the dashboard and fail every window.
 """
 
 from __future__ import annotations
@@ -45,7 +50,9 @@ def _read_fleet_key() -> Optional[bytes]:
 		if path.is_file() is False:
 			logger.info("device_pin_key_unavailable", path=str(path))
 			return None
-		return path.read_bytes()
+		# Surrounding whitespace is stripped so a trailing newline in the key file
+		# does not change the digest, matching the fleet dashboard helper.
+		return path.read_bytes().strip()
 	except OSError as exc:
 		logger.info("device_pin_key_unavailable", path=str(path), exc_info=exc)
 		return None
