@@ -2,11 +2,12 @@ from __future__ import annotations
 
 import logging
 import time
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Callable
 from pathlib import Path
 
 import httpx
 import pytest
+import pytest_asyncio
 from fastapi import HTTPException
 from openshelf_os_server.core import device_pin
 from openshelf_os_server.core.auth import AuthService
@@ -43,6 +44,61 @@ def device_pin_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setenv("DEVICE_PIN_KEY", str(tmp_path / "fleet_key"))
     # get_device_id() resolves DEVICE_ID env first; same source the dashboard sees.
     monkeypatch.setenv("DEVICE_ID", TEST_DEVICE_ID)
+
+
+@pytest_asyncio.fixture
+async def duplicate_login_barcode() -> AsyncGenerator[
+    Callable[[str, tuple[str, str]], list[int]], None
+]:
+    """Seed two active operator rows sharing one login barcode, then restore.
+
+    The test schema enforces uniqueness on users.login_barcode, so
+    ix_users_login_barcode must come off while legacy duplicate rows exist and
+    go back on afterwards. The yielded callback seeds the rows with the
+    caller's barcode and pins (oldest pin first) and returns their ids.
+    """
+    ids: list[int] = []
+
+    async def seed(barcode: str, pins: tuple[str, str]) -> list[int]:
+        settings = get_settings()
+        auth = AuthService(settings.auth.jwt_secret, settings.auth.jwt_algorithm)
+        async with AsyncSessionLocal() as db:
+            await db.execute(text("DROP INDEX ix_users_login_barcode"))
+            operator_role_id = (
+                await db.execute(select(Role.id).where(Role.name == "operator"))
+            ).scalar_one()
+            for email, pin in (
+                ("oldest-duplicate@opshelf.com", pins[0]),
+                ("younger-duplicate@opshelf.com", pins[1]),
+            ):
+                row = User(
+                    email=email,
+                    first_name="Duplicate",
+                    last_name="Barcode",
+                    pin_hash=auth.hash_pin(pin),
+                    login_barcode=barcode,
+                    role_id=operator_role_id,
+                    is_active=True,
+                    is_system=False,
+                )
+                db.add(row)
+                await db.flush()
+                ids.append(int(row.id))
+            await db.commit()
+        return ids
+
+    yield seed
+
+    async with AsyncSessionLocal() as db:
+        for row_id in ids:
+            await db.execute(delete(AuditLog).where(AuditLog.user_id == row_id))
+            await db.execute(delete(User).where(User.id == row_id))
+        await db.execute(
+            text(
+                "CREATE UNIQUE INDEX ix_users_login_barcode ON users (login_barcode)"
+            )
+        )
+        await db.commit()
 
 
 def test_compute_pin_matches_shared_vector() -> None:
@@ -551,78 +607,41 @@ async def test_login_with_duplicate_email_rows_signs_in_as_the_oldest_row(
 async def test_login_with_a_duplicated_login_barcode_signs_in_as_the_oldest_row(
     unauthenticated_client: httpx.AsyncClient,
     caplog: pytest.LogCaptureFixture,
+    duplicate_login_barcode: Callable[[str, tuple[str, str]], list[int]],
 ) -> None:
     # A barcode assigned before login_barcode got its unique index can sit on two
     # active person rows, and the barcode branch matches it exactly. Same contract
-    # as the email branch: oldest row wins, one warning, no crash. The index has to
-    # come off for the duration because the test schema enforces uniqueness.
+    # as the email branch: oldest row wins, one warning, no crash. The fixture
+    # takes the unique index off for the duration and restores it afterwards.
     barcode = "USR-123456789012345678901234"
     oldest_pin, newest_pin = "1357", "2468"
-    settings = get_settings()
-    auth = AuthService(settings.auth.jwt_secret, settings.auth.jwt_algorithm)
+    ids = await duplicate_login_barcode(barcode, (oldest_pin, newest_pin))
+    assert ids[0] < ids[1]
 
-    ids: list[int] = []
-    try:
-        async with AsyncSessionLocal() as db:
-            await db.execute(text("DROP INDEX ix_users_login_barcode"))
-            operator_role_id = (
-                await db.execute(select(Role.id).where(Role.name == "operator"))
-            ).scalar_one()
-            for email, pin in (
-                ("oldest-barcode@opshelf.com", oldest_pin),
-                ("younger-barcode@opshelf.com", newest_pin),
-            ):
-                row = User(
-                    email=email,
-                    first_name="Shared",
-                    last_name="Barcode",
-                    pin_hash=auth.hash_pin(pin),
-                    login_barcode=barcode,
-                    role_id=operator_role_id,
-                    is_active=True,
-                    is_system=False,
-                )
-                db.add(row)
-                await db.flush()
-                ids.append(int(row.id))
-            await db.commit()
-        assert ids[0] < ids[1]
-
-        with caplog.at_level(logging.WARNING, logger="openshelf_os_server.core.login"):
-            response = await unauthenticated_client.post(
-                "/api/auth/login/json",
-                json={"identifier": barcode, "pin": oldest_pin},
-            )
-        assert response.status_code == 200
-        me = await unauthenticated_client.get(
-            "/api/auth/me",
-            headers={"Authorization": f"Bearer {response.json()['access_token']}"},
+    with caplog.at_level(logging.WARNING, logger="openshelf_os_server.core.login"):
+        response = await unauthenticated_client.post(
+            "/api/auth/login/json",
+            json={"identifier": barcode, "pin": oldest_pin},
         )
-        assert me.status_code == 200
-        assert me.json()["id"] == ids[0]
+    assert response.status_code == 200
+    me = await unauthenticated_client.get(
+        "/api/auth/me",
+        headers={"Authorization": f"Bearer {response.json()['access_token']}"},
+    )
+    assert me.status_code == 200
+    assert me.json()["id"] == ids[0]
 
-        duplicates = [
-            record
-            for record in caplog.records
-            if record.getMessage() == "duplicate_identifier_rows"
-        ]
-        assert len(duplicates) == 1
-        assert duplicates[0].branch == "barcode"
-        assert duplicates[0].user_ids == ids
-        assert duplicates[0].count == 2
-        # The scanned barcode is a credential: it never reaches the log line.
-        assert all(barcode not in f"{record.__dict__}" for record in caplog.records)
-    finally:
-        async with AsyncSessionLocal() as db:
-            for row_id in ids:
-                await db.execute(delete(AuditLog).where(AuditLog.user_id == row_id))
-                await db.execute(delete(User).where(User.id == row_id))
-            await db.execute(
-                text(
-                    "CREATE UNIQUE INDEX ix_users_login_barcode ON users (login_barcode)"
-                )
-            )
-            await db.commit()
+    duplicates = [
+        record
+        for record in caplog.records
+        if record.getMessage() == "duplicate_identifier_rows"
+    ]
+    assert len(duplicates) == 1
+    assert duplicates[0].branch == "barcode"
+    assert duplicates[0].user_ids == ids
+    assert duplicates[0].count == 2
+    # The scanned barcode is a credential: it never reaches the log line.
+    assert all(barcode not in f"{record.__dict__}" for record in caplog.records)
 
 
 @pytest.mark.asyncio
@@ -706,62 +725,29 @@ async def test_relay_identity_selection_excludes_the_recovery_account(
 
 async def test_resolve_login_barcode_with_duplicate_rows_returns_oldest(
     caplog: pytest.LogCaptureFixture,
+    duplicate_login_barcode: Callable[[str, tuple[str, str]], list[int]],
 ) -> None:
     # The scan-token path resolves barcodes without going through resolve_identifier;
     # a legacy duplicate barcode must not 500 the kiosk scan. Same contract as the
     # identifier login: oldest row wins, one warning, ids only, index restored.
     barcode = "USR-987654321098765432109876"
-    settings = get_settings()
-    auth = AuthService(settings.auth.jwt_secret, settings.auth.jwt_algorithm)
-    ids: list[int] = []
-    try:
-        async with AsyncSessionLocal() as db:
-            await db.execute(text("DROP INDEX ix_users_login_barcode"))
-            operator_role_id = (
-                await db.execute(select(Role.id).where(Role.name == "operator"))
-            ).scalar_one()
-            for email in ("scan-oldest@opshelf.com", "scan-younger@opshelf.com"):
-                row = User(
-                    email=email,
-                    first_name="Scan",
-                    last_name="Duplicate",
-                    pin_hash=auth.hash_pin("1111"),
-                    login_barcode=barcode,
-                    role_id=operator_role_id,
-                    is_active=True,
-                    is_system=False,
-                )
-                db.add(row)
-                await db.flush()
-                ids.append(int(row.id))
-            await db.commit()
-        assert ids[0] < ids[1]
+    ids = await duplicate_login_barcode(barcode, ("1111", "1111"))
+    assert ids[0] < ids[1]
 
-        with caplog.at_level(logging.WARNING, logger="openshelf_os_server.core.login"):
-            async with AsyncSessionLocal() as db:
-                user = await resolve_login_barcode(db, barcode)
-
-        assert user is not None
-        assert user.id == ids[0]
-        duplicates = [
-            record
-            for record in caplog.records
-            if record.getMessage() == "duplicate_identifier_rows"
-        ]
-        assert len(duplicates) == 1
-        assert duplicates[0].branch == "barcode_scan"
-        assert duplicates[0].user_ids == ids
-        assert duplicates[0].count == 2
-        # The scanned barcode is a credential: it never reaches the log line.
-        assert all(barcode not in f"{record.__dict__}" for record in caplog.records)
-    finally:
+    with caplog.at_level(logging.WARNING, logger="openshelf_os_server.core.login"):
         async with AsyncSessionLocal() as db:
-            for row_id in ids:
-                await db.execute(delete(AuditLog).where(AuditLog.user_id == row_id))
-                await db.execute(delete(User).where(User.id == row_id))
-            await db.execute(
-                text(
-                    "CREATE UNIQUE INDEX ix_users_login_barcode ON users (login_barcode)"
-                )
-            )
-            await db.commit()
+            user = await resolve_login_barcode(db, barcode)
+
+    assert user is not None
+    assert user.id == ids[0]
+    duplicates = [
+        record
+        for record in caplog.records
+        if record.getMessage() == "duplicate_identifier_rows"
+    ]
+    assert len(duplicates) == 1
+    assert duplicates[0].branch == "barcode_scan"
+    assert duplicates[0].user_ids == ids
+    assert duplicates[0].count == 2
+    # The scanned barcode is a credential: it never reaches the log line.
+    assert all(barcode not in f"{record.__dict__}" for record in caplog.records)
