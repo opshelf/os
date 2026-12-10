@@ -10,7 +10,10 @@ reading models are in `hardware.scale.scale_configs`.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
+from collections.abc import Callable
+from contextlib import AbstractAsyncContextManager
 
 from hardware.controller import SharedModbusController
 from hardware.scale.scale_configs import (
@@ -42,10 +45,16 @@ class Scale:
         self,
         modbus_controller: SharedModbusController,
         scale_id: int = 1,
+        request_gate: Callable[[], AbstractAsyncContextManager[None]] | None = None,
     ):
-        """Bind the scale to the shared bus controller and its Modbus unit id."""
+        """Bind the scale to the shared bus controller and its Modbus unit id.
+
+        `request_gate`, when given, is entered around every Modbus request this driver
+        sends, so its owner (`ScaleManager`) can serialize and pace them.
+        """
         self.modbus_controller = modbus_controller
         self.scale_id = scale_id
+        self._request_gate = request_gate if request_gate is not None else contextlib.nullcontext
 
     async def _read_block(self, start: int, count: int) -> tuple[int, ...] | None:
         """Read `count` consecutive registers in one Modbus request (function 03).
@@ -55,7 +64,8 @@ class Scale:
         retries and reconnects, so a failure here is final.
         """
         try:
-            regs = await self.modbus_controller.read_holding_register_block(self.scale_id, start, count)
+            async with self._request_gate():
+                regs = await self.modbus_controller.read_holding_register_block(self.scale_id, start, count)
         except Exception as exc:
             LOG.warning(
                 "Scale register read failed",
@@ -129,18 +139,11 @@ class Scale:
         the module has no tare offset. Unlike `calibrate_zero`, it does not change the
         power-on zero.
         """
-        try:
-            await self.modbus_controller.write_single_register(self.scale_id, ScaleRegister.ZERO, 1)
+        ok = await self._write_one(ScaleRegister.ZERO, 1)
+        if ok is True:
             LOG.debug("Scale zero command sent", extra={"unit_id": self.scale_id})
 
-            return True
-        except Exception as exc:
-            LOG.warning(
-                "Scale zero command failed",
-                extra={"unit_id": self.scale_id},
-                exc_info=exc,
-            )
-            return False
+        return ok
 
     async def wait_for_stable_weight(
         self,
@@ -164,7 +167,7 @@ class Scale:
         while loop.time() < deadline:
             # One request per poll: the status and the weight come from the same sample.
             data = await self.read_weight_data()
-            weight = abs(data.weight)
+            weight = data.absolute_weight
 
             if data.status.stable is False:
                 saw_unstable = True
@@ -235,7 +238,8 @@ class Scale:
     async def _write_one(self, addr: int, value: int) -> bool:
         """Write one holding register (function 06); False when the write fails."""
         try:
-            await self.modbus_controller.write_single_register(self.scale_id, addr, value)
+            async with self._request_gate():
+                await self.modbus_controller.write_single_register(self.scale_id, addr, value)
 
             return True
         except Exception as exc:

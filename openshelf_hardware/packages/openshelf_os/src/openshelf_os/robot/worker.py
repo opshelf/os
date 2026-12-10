@@ -546,9 +546,9 @@ class RobotWorker:
         self._barcode_task: Optional[asyncio.Task] = None
         self._latest_status_payload: Optional[str] = None
         self._last_published_safety: Optional[str] = None
-        self._scale_lock = asyncio.Lock()
         self._latest_scale_status: Optional[ScaleStatus] = None
         self._latest_scale_status_monotonic: Optional[float] = None
+        self._latest_scale_status_generation: Optional[int] = None
         self._last_published_scale_key: Optional[str] = None
         self._curtain_blocked: Optional[bool] = None
         self._door_open: Optional[bool] = None
@@ -614,14 +614,17 @@ class RobotWorker:
         return self._robot.drain_motor_time()
 
     async def get_scale_data(self) -> ScaleReading:
-        async with self._scale_lock:
-            return await self._robot.get_scale_data()
+        return await self._robot.get_scale_data()
 
     def get_cached_scale_status(self, max_age_s: float = SCALE_STATUS_FRESH_SECONDS) -> Optional[ScaleStatus]:
         if self._latest_scale_status is None or self._latest_scale_status_monotonic is None:
             return None
 
         if time.monotonic() - self._latest_scale_status_monotonic > max_age_s:
+            return None
+
+        # A zero or calibration since the sample makes it stale, even if it is recent.
+        if self._latest_scale_status_generation != self._robot.scale_generation():
             return None
 
         if self._latest_scale_status.available is False:
@@ -641,12 +644,10 @@ class RobotWorker:
         return time.monotonic() - self._latest_scale_status_monotonic
 
     async def get_scale_calibration_status(self) -> ScaleCalibrationState:
-        async with self._scale_lock:
-            return await self._robot.get_scale_calibration_status()
+        return await self._robot.get_scale_calibration_status()
 
     async def get_scale_calibration_params(self) -> ScaleCalibrationParams:
-        async with self._scale_lock:
-            return await self._robot.get_scale_calibration_params()
+        return await self._robot.get_scale_calibration_params()
 
     async def set_scale_calibration_params(
         self,
@@ -655,37 +656,21 @@ class RobotWorker:
         precision: int = 1,
         division: ScaleDivision = ScaleDivision.ONE,
     ) -> bool:
-        async with self._scale_lock:
-            result = await self._robot.set_scale_calibration_params(
-                full_scale=full_scale,
-                calibration_weight=calibration_weight,
-                precision=precision,
-                division=division,
-            )
-        if result is True:
-            self.invalidate_cached_scale_status()
-        return result
+        return await self._robot.set_scale_calibration_params(
+            full_scale=full_scale,
+            calibration_weight=calibration_weight,
+            precision=precision,
+            division=division,
+        )
 
     async def calibrate_scale_zero(self, timeout: float = 5.0) -> ScaleCalibrationResult:
-        async with self._scale_lock:
-            result = await self._robot.calibrate_scale_zero(timeout=timeout)
-        if result.success is True:
-            self.invalidate_cached_scale_status()
-        return result
+        return await self._robot.calibrate_scale_zero(timeout=timeout)
 
     async def calibrate_scale_weight(self, timeout: float = 5.0) -> ScaleCalibrationResult:
-        async with self._scale_lock:
-            result = await self._robot.calibrate_scale_weight(timeout=timeout)
-        if result.success is True:
-            self.invalidate_cached_scale_status()
-        return result
+        return await self._robot.calibrate_scale_weight(timeout=timeout)
 
     async def scale_tare(self) -> bool:
-        async with self._scale_lock:
-            result = await self._robot.scale_tare()
-        if result is True:
-            self.invalidate_cached_scale_status()
-        return result
+        return await self._robot.scale_tare()
 
     async def _io_box_refusal_before_retrieve(self, operation: QueuedOperation) -> Optional[tuple[str, str]]:
         """Re-read the IO box when a queued retrieval is about to move; return the (code, message)
@@ -709,7 +694,7 @@ class RobotWorker:
                 return None
             try:
                 data = await asyncio.wait_for(self.get_scale_data(), SCALE_PRE_RETRIEVE_READ_TIMEOUT_SECONDS)
-                weight = abs(data.weight)
+                weight = data.absolute_weight
             except Exception as err:
                 # Where the pre-extend check enforces, an unread box would be refused there anyway,
                 # after a full pick and travel; refuse it here instead.
@@ -727,13 +712,8 @@ class RobotWorker:
         invariants = getattr(getattr(self._robot, "_tool", None), "motion_invariants", None)
         return "off" if invariants is None else getattr(invariants, name, "off")
 
-    def invalidate_cached_scale_status(self) -> None:
-        """Force the next bin admission to sample the scale after calibration changes."""
-        self._latest_scale_status = None
-        self._latest_scale_status_monotonic = None
-
     def _build_scale_status_from_data(self, data: ScaleReading) -> ScaleStatus:
-        weight_grams = abs(data.weight)
+        weight_grams = data.absolute_weight
 
         return ScaleStatus(
             enabled=True,
@@ -776,13 +756,14 @@ class RobotWorker:
 
     async def _refresh_scale_status(self) -> bool:
         try:
-            async with self._scale_lock:
-                data = await self._robot.get_scale_data()
-                scale_status = self._build_scale_status_from_data(data)
-                if scale_status.stable is False:
-                    return False
-                self._latest_scale_status = scale_status
-                self._latest_scale_status_monotonic = time.monotonic()
+            generation = self._robot.scale_generation()
+            data = await self._robot.get_scale_data()
+            scale_status = self._build_scale_status_from_data(data)
+            if scale_status.stable is False:
+                return False
+            self._latest_scale_status = scale_status
+            self._latest_scale_status_monotonic = time.monotonic()
+            self._latest_scale_status_generation = generation
         except Exception as err:
             # Polled every tick: log the failure when the scale goes down, not on every read.
             previous = self._latest_scale_status

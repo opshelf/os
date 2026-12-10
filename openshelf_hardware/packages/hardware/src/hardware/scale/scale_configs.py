@@ -234,6 +234,15 @@ class ScaleReading(BaseModel):
     status: ScaleStatusFlags
     raw_registers: ScaleRawRegisters
 
+    @property
+    def absolute_weight(self) -> float:
+        """The weight without its sign: what occupancy checks and weighing use.
+
+        A load reads negative when the module's zero sits above the empty pan, so callers
+        that ask how much is on the scale use the magnitude, not the signed `weight`.
+        """
+        return abs(self.weight)
+
 
 class ScaleCalibrationState(BaseModel):
     """The decoded calibration status register (`ScaleCalibrationStatus` bits)."""

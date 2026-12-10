@@ -1026,7 +1026,7 @@ async def _ensure_io_box_clear(worker: RobotWorker, request_id: str | None) -> N
             )
         else:
             scale_data = await worker.get_scale_data()
-            weight = abs(scale_data.weight)
+            weight = scale_data.absolute_weight
             occupied = weight > SCALE_OCCUPIED_THRESHOLD_GRAMS
             log_io_box_guard(
                 logger,
@@ -1629,7 +1629,7 @@ async def get_scale_reading(
         assert worker is not None
         data = await worker.get_scale_data()
         return ScaleReadingResponse(
-            weight_grams=abs(data.weight),
+            weight_grams=data.absolute_weight,
             decimal_position=data.decimal_position,
             status=data.status,
             raw_registers=data.raw_registers,

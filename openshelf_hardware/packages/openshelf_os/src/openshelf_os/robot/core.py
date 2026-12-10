@@ -10,7 +10,7 @@ from typing import Any, AsyncIterator, Awaitable, Callable, Dict, Iterable, Lite
 from hardware.controller import SharedModbusController as Controller
 from hardware.curtain import MotionSafetyInterlock
 from hardware.motor import MotorStatus
-from hardware.scale.scale import Scale
+from hardware.scale.scale_manager import ScaleManager
 from hardware.scale.scale_configs import (
     ScaleCalibrationParams,
     ScaleCalibrationResult,
@@ -325,7 +325,7 @@ class Robot:
             names.append("laser")
         for motor in info.get("io", []):
             names.append(str(motor["name"]))
-        if getattr(self._io, "_scale_enabled", False) is True:
+        if self._io.scale_enabled is True:
             names.append("scale")
         if self._is_curtain_enabled() is True:
             names.append("light_curtain")
@@ -2178,20 +2178,26 @@ class Robot:
     # ------------------------------------------------------------------ #
 
     @property
-    def scale(self) -> Scale:
+    def scale(self) -> ScaleManager:
         """The IO box scale; raises `ConfigError` when the scale is disabled on this machine."""
-        if self._io._scale is None:
+        scale = self._io.scale
+        if scale is None:
             raise ConfigError("The scale is not available on this machine.")
-        return self._io._scale
+        return scale
+
+    def scale_generation(self) -> int:
+        """The scale's reading generation (`ScaleManager.generation`); 0 when it is disabled."""
+        scale = self._io.scale
+        return 0 if scale is None else scale.generation
 
     async def get_scale_data(self) -> ScaleReading:
-        return await self.scale.read_weight_data()
+        return await self.scale.read()
 
     async def get_scale_calibration_status(self) -> ScaleCalibrationState:
-        return await self.scale.get_calibration_status()
+        return await self.scale.calibration_status()
 
     async def get_scale_calibration_params(self) -> ScaleCalibrationParams:
-        return await self.scale.get_calibration_params()
+        return await self.scale.calibration_params()
 
     async def set_scale_calibration_params(
         self,
