@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import time
 from collections.abc import AsyncGenerator
 from pathlib import Path
@@ -7,6 +8,7 @@ from pathlib import Path
 import httpx
 import pytest
 from fastapi import HTTPException
+from openshelf_os_server.core import device_pin
 from openshelf_os_server.core.auth import AuthService
 from openshelf_os_server.core.device_pin import (
     compute_pin,
@@ -79,6 +81,40 @@ def test_device_pin_disabled_without_a_key(
     monkeypatch.setenv("DEVICE_PIN_KEY", str(tmp_path / "missing-key"))
     monkeypatch.setenv("DEVICE_ID", TEST_DEVICE_ID)
     assert device_pin_matches(TEST_PIN, now=TEST_WINDOW * 60) is False
+
+
+@pytest.mark.parametrize(
+    "content", [b"", b" \t\n "], ids=["zero-byte", "whitespace-only"]
+)
+def test_device_pin_disabled_with_an_empty_or_whitespace_key_file(
+    content: bytes,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # A truncated or zero-byte provisioning leaves an empty or whitespace-only
+    # key file: read_bytes().strip() is falsy. The key must take the missing-key
+    # path instead of silently minting PINs that 401 every login with no log
+    # line explaining it.
+    key_file = tmp_path / "fleet_key"
+    key_file.write_bytes(content)
+    monkeypatch.setenv("DEVICE_PIN_KEY", str(key_file))
+    monkeypatch.setenv("DEVICE_ID", TEST_DEVICE_ID)
+    # The once-per-process flag is process-wide: reset it so the log assertion
+    # holds under any test order (pytest --random-order).
+    monkeypatch.setattr(device_pin, "_key_unavailable_logged", False)
+    # The PIN an empty key would mint, were it ever digested.
+    empty_key_pin = compute_pin(b"", TEST_DEVICE_ID, TEST_WINDOW)
+    with caplog.at_level(logging.INFO, logger="openshelf_os_server.core.device_pin"):
+        assert device_pin_matches(empty_key_pin, now=TEST_WINDOW * 60 + 1) is False
+        assert device_pin_matches(TEST_PIN, now=TEST_WINDOW * 60 + 1) is False
+        unavailable = [
+            record
+            for record in caplog.records
+            if record.getMessage() == "device_pin_key_unavailable"
+        ]
+        # Unavailable is logged once per process, not once per call.
+        assert len(unavailable) == 1
 
 
 def test_device_pin_rejects_non_ascii_digit_strings(device_pin_env: None) -> None:

@@ -56,13 +56,22 @@ def _read_fleet_key() -> bytes | None:
     path = Path(os.getenv(KEY_PATH_ENV, DEFAULT_KEY_PATH))
     try:
         if path.is_file() is False:
+            key: bytes | None = None
+        else:
+            # Surrounding whitespace is stripped so a trailing newline in the key file
+            # does not change the digest, matching the fleet dashboard helper.
+            key = path.read_bytes().strip()
+            # A truncated or zero-byte provisioning leaves an empty or
+            # whitespace-only file: strip() is falsy and the key is unusable,
+            # so it takes the same unavailable path as a missing file.
+            if not key:
+                key = None
+        if key is None:
             if _key_unavailable_logged is False:
                 _key_unavailable_logged = True
                 logger.info("device_pin_key_unavailable", path=str(path))
             return None
-        # Surrounding whitespace is stripped so a trailing newline in the key file
-        # does not change the digest, matching the fleet dashboard helper.
-        return path.read_bytes().strip()
+        return key
     except OSError as exc:
         signature = f"{type(exc).__name__}: {exc}"
         if signature not in _key_error_signatures:
