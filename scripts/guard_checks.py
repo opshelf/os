@@ -440,7 +440,8 @@ class LogTap:
 		self._stop = threading.Event()
 		self._proc: Optional[subprocess.Popen] = None
 		self._thread: Optional[threading.Thread] = None
-		self._since = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
+		# Zoned: docker reads a bare timestamp in the device's local time zone.
+		self._since = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 		self._seen: set[str] = set()
 
 	def start(self) -> None:
