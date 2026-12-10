@@ -4,16 +4,18 @@ import time
 from collections.abc import AsyncGenerator
 from pathlib import Path
 
+from fastapi import HTTPException
 import httpx
 import pytest
-from sqlalchemy import select
+from sqlalchemy import delete, select
 
 from openshelf_os_server.core.auth import AuthService
 from openshelf_os_server.core.device_pin import compute_pin, current_window, device_pin_matches
-from openshelf_os_server.database.models import Role, User
+from openshelf_os_server.database.models import AuditLog, Role, User
 from openshelf_os_server.database.session import AsyncSessionLocal
 from openshelf_os_server.main import _ensure_recovery_user
-from openshelf_os_server.settings import RECOVERY_SYSTEM_USER_EMAIL, get_settings
+from openshelf_os_server.routers import auth_deps
+from openshelf_os_server.settings import DEVELOPER_SYSTEM_USER_EMAIL, RECOVERY_SYSTEM_USER_EMAIL, get_settings
 
 # Cross-language vector shared with the fleet dashboard helper
 # (fleet/pin/pin_server.py): the same key, device id and window must produce
@@ -293,3 +295,82 @@ async def test_ensure_recovery_user_repairs_a_person_owned_row(
 		assert repaired.is_system is True
 		assert repaired.is_active is True
 		assert auth.verify_pin(seeded_pin, repaired.pin_hash) is False
+
+
+@pytest.mark.asyncio
+async def test_relay_identity_selection_excludes_the_recovery_account(
+	seeded_db: AsyncGenerator[None, None],
+) -> None:
+	# The recovery account holds an active is_system admin row too, and the relay
+	# identity query picks the lowest-id match. Once the developer row is deleted
+	# and recreated (its new id above the recovery row's), the old selection
+	# silently authenticated relay service tokens as the break-glass account.
+	# Selection must exclude the recovery row by email and keep the no-match
+	# contract when no other candidate is left.
+	settings = get_settings()
+	auth = AuthService(settings.auth.jwt_secret, settings.auth.jwt_algorithm)
+	async with AsyncSessionLocal() as db:
+		admin_role = (
+			await db.execute(select(Role).filter(Role.name == "admin"))
+		).scalar_one()
+		# Start from no candidate rows so the seeded order is the only order;
+		# audit rows referencing a user must go first (users.id is an FK).
+		for email in (DEVELOPER_SYSTEM_USER_EMAIL, RECOVERY_SYSTEM_USER_EMAIL):
+			row_id = (
+				await db.execute(select(User.id).where(User.email == email))
+			).scalar_one_or_none()
+			if row_id is not None:
+				await db.execute(delete(AuditLog).where(AuditLog.user_id == row_id))
+				await db.execute(delete(User).where(User.id == row_id))
+		await db.commit()
+
+		recovery = User(
+			email=RECOVERY_SYSTEM_USER_EMAIL,
+			first_name="Recovery",
+			last_name="Account",
+			pin_hash=auth.hash_pin("0000"),
+			role_id=admin_role.id,
+			is_active=True,
+			is_system=True,
+		)
+		db.add(recovery)
+		await db.commit()
+		developer = User(
+			email=DEVELOPER_SYSTEM_USER_EMAIL,
+			first_name="Developer",
+			last_name="System",
+			pin_hash=auth.hash_pin("1111"),
+			role_id=admin_role.id,
+			is_active=True,
+			is_system=True,
+		)
+		db.add(developer)
+		await db.commit()
+		assert developer.id > recovery.id  # the recreated-developer scenario
+
+		selected = await auth_deps._get_relay_system_user(db)
+		assert selected.id == developer.id
+		assert selected.email == DEVELOPER_SYSTEM_USER_EMAIL
+
+		# With the developer row absent no candidate remains: the existing
+		# no-match contract is 503 relay_identity_unavailable, never the
+		# recovery account. Restore a usable developer row for later tests.
+		await db.execute(delete(User).where(User.id == developer.id))
+		await db.commit()
+		with pytest.raises(HTTPException) as excinfo:
+			await auth_deps._get_relay_system_user(db)
+		assert excinfo.value.status_code == 503
+		assert excinfo.value.detail["code"] == "relay_identity_unavailable"
+
+		db.add(
+			User(
+				email=DEVELOPER_SYSTEM_USER_EMAIL,
+				first_name="Developer",
+				last_name="System",
+				pin_hash=auth.hash_pin("1111"),
+				role_id=admin_role.id,
+				is_active=True,
+				is_system=True,
+			)
+		)
+		await db.commit()

@@ -10,7 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 from sqlalchemy.orm import selectinload
 
-from ..settings import get_settings
+from ..settings import RECOVERY_SYSTEM_USER_EMAIL, get_settings
 from ..core.logging_config import get_logger
 from ..database.session import AsyncSessionLocal, get_db
 from ..database.models import User, Item, Role
@@ -260,6 +260,10 @@ async def _get_relay_system_user(db: AsyncSession) -> User:
 			User.is_system.is_(True),
 			User.is_active.is_(True),
 			Role.name == "admin",
+			# The recovery account is a break-glass operator login, never a relay
+			# service identity; it must not win the lowest-id match when the
+			# developer row is recreated with a higher id.
+			User.email != RECOVERY_SYSTEM_USER_EMAIL,
 		)
 		.order_by(User.id)
 	)
