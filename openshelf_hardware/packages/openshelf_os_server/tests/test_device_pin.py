@@ -348,6 +348,117 @@ async def test_device_pin_login_with_ambiguous_recovery_case_variants_returns_50
 
 
 @pytest.mark.asyncio
+async def test_device_pin_login_with_a_deactivated_recovery_row_returns_503(
+    unauthenticated_client: httpx.AsyncClient,
+    device_pin_env: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # resolve_identifier only returns active rows, so a deactivated canonical
+    # recovery row resolves to None on the break-glass lookup and answers the
+    # documented 503 recovery_user_missing, the same leg as the absent row.
+    monkeypatch.setattr(time, "time", lambda: TEST_WINDOW * 60 + 1)
+    assert device_pin_matches(TEST_PIN) is True
+
+    settings = get_settings()
+    auth = AuthService(settings.auth.jwt_secret, settings.auth.jwt_algorithm)
+
+    async with AsyncSessionLocal() as db:
+        await _clear_recovery_rows(db)
+        admin_role_id = (
+            await db.execute(select(Role.id).where(Role.name == "admin"))
+        ).scalar_one()
+        db.add(
+            User(
+                email=RECOVERY_SYSTEM_USER_EMAIL,
+                first_name="Recovery",
+                last_name="Account",
+                pin_hash=auth.hash_pin("0000"),
+                role_id=admin_role_id,
+                is_active=False,
+                is_system=True,
+            )
+        )
+        await db.commit()
+
+    try:
+        response = await unauthenticated_client.post(
+            "/api/auth/login/json",
+            json={"identifier": "admin@opshelf.com", "pin": TEST_PIN},
+        )
+        assert response.status_code == 503
+        assert response.json()["detail"]["code"] == "recovery_user_missing"
+    finally:
+        async with AsyncSessionLocal() as db:
+            await _clear_recovery_rows(db)
+            await db.commit()
+
+
+@pytest.mark.asyncio
+async def test_device_pin_login_with_a_person_owned_recovery_row_returns_503(
+    unauthenticated_client: httpx.AsyncClient,
+    device_pin_env: None,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # A canonical-address row the startup repair never reclaimed (still
+    # person-owned, is_system False) resolves on the break-glass lookup. The
+    # guard must refuse it: the login answers the documented 503 with the
+    # missing-user warning, not the ambiguous one, and never authenticates
+    # the person-owned row through the device PIN.
+    monkeypatch.setattr(time, "time", lambda: TEST_WINDOW * 60 + 1)
+    assert device_pin_matches(TEST_PIN) is True
+
+    settings = get_settings()
+    auth = AuthService(settings.auth.jwt_secret, settings.auth.jwt_algorithm)
+
+    async with AsyncSessionLocal() as db:
+        await _clear_recovery_rows(db)
+        operator_role_id = (
+            await db.execute(select(Role.id).where(Role.name == "operator"))
+        ).scalar_one()
+        db.add(
+            User(
+                email=RECOVERY_SYSTEM_USER_EMAIL,
+                first_name="Former",
+                last_name="Owner",
+                pin_hash=auth.hash_pin("4321"),
+                role_id=operator_role_id,
+                is_active=True,
+                is_system=False,
+            )
+        )
+        await db.commit()
+
+    try:
+        with caplog.at_level(
+            logging.WARNING, logger="openshelf_os_server.routers.auth"
+        ):
+            response = await unauthenticated_client.post(
+                "/api/auth/login/json",
+                json={"identifier": "admin@opshelf.com", "pin": TEST_PIN},
+            )
+        assert response.status_code == 503
+        assert response.json()["detail"]["code"] == "recovery_user_missing"
+        missing = [
+            record
+            for record in caplog.records
+            if record.getMessage() == "recovery_user_missing_on_device_pin_login"
+        ]
+        assert len(missing) == 1
+        # The ambiguous warning claims two rows exist; this shape has one.
+        ambiguous = [
+            record
+            for record in caplog.records
+            if record.getMessage() == "recovery_user_ambiguous_on_device_pin_login"
+        ]
+        assert ambiguous == []
+    finally:
+        async with AsyncSessionLocal() as db:
+            await _clear_recovery_rows(db)
+            await db.commit()
+
+
+@pytest.mark.asyncio
 async def test_relay_identity_selection_excludes_the_recovery_account(
     seeded_db: AsyncGenerator[None, None],
 ) -> None:
