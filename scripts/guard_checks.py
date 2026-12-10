@@ -869,18 +869,20 @@ def _a7(run: Run, name: str, graceful: bool) -> CheckResult:
 		return result
 	status = run.require_idle(name)
 	target = _far_point(run, status)
-	response = run.submit({"command": "move", "coordinate": target})
-	if response.status != 200:
-		result.verdict = "ERROR"
-		result.note(f"move not admitted: {response}")
-		return result
-	command_id = response.body["command_id"]
 	container = run.remote.api_container()
 	stop = f"docker kill -s KILL {container}" if graceful is False else (
 		f"cd {DEVICE_REPO} && docker compose -f docker-compose.yml -f docker-compose.dev.yml -f docker-compose.hardware.yml stop api"
 	)
-	wait_running = f"until curl -s {DEVICE_API}/api/robot/commands/{command_id} | grep -q '\"status\":\"running\"'; do sleep 0.05; done"
+	# Submitted on the device, not from here: the remote helper's connection setup outlasts a short
+	# move, so a watcher started after a laptop-side submit only ever saw it finished.
+	body = json.dumps({"command": "move", "coordinate": target})
+	submit = (
+		f"curl -s -X POST -H 'Content-Type: application/json' -d {shlex.quote(body)} {DEVICE_API}/api/robot/commands"
+		" | sed -n 's/.*\"command_id\": *\"\\([^\"]*\\)\".*/\\1/p'"
+	)
+	wait_running = f"until curl -s {DEVICE_API}/api/robot/commands/$id | grep -q '\"status\":\"running\"'; do sleep 0.05; done"
 	restart = (
+		f"id=$({submit}); echo command_id=$id; [ -n \"$id\" ] || {{ echo submit-failed; exit 0; }}; export id; "
 		f"timeout 60 sh -c {shlex.quote(wait_running)} || {{ echo never-running; exit 0; }}; "
 		f"{stop} >/dev/null && echo stopped && cd {DEVICE_REPO} && mode=$(cat openshelf_hardware/data/.mode) && "
 		f"[ \"$mode\" = development ] && ./scripts/start --mode \"$mode\" --hardware --detached >/dev/null 2>&1 && echo started"
@@ -888,6 +890,11 @@ def _a7(run: Run, name: str, graceful: bool) -> CheckResult:
 	before = run.remote.container_started_at()
 	output = run.remote.run(restart, timeout=240)
 	result.note(f"device: {output.stdout.strip().replace(chr(10), ' ')} {output.stderr.strip()[-200:]}")
+	command_id = next((line.split("=", 1)[1].strip() for line in output.stdout.splitlines() if line.startswith("command_id=")), "")
+	if "submit-failed" in output.stdout or not command_id:
+		result.verdict = "ERROR"
+		result.note("move not admitted on the device")
+		return result
 	if "never-running" in output.stdout:
 		result.verdict = "INCONCLUSIVE"
 		result.note("the move never showed running within 60 s; nothing was stopped")
