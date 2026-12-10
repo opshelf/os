@@ -5,10 +5,14 @@ from pathlib import Path
 
 import httpx
 import pytest
+from sqlalchemy import select
 
+from openshelf_os_server.core.auth import AuthService
 from openshelf_os_server.core.device_pin import compute_pin, current_window, device_pin_matches
+from openshelf_os_server.database.models import User
+from openshelf_os_server.database.session import AsyncSessionLocal
 from openshelf_os_server.main import _ensure_recovery_user
-from openshelf_os_server.settings import RECOVERY_SYSTEM_USER_EMAIL
+from openshelf_os_server.settings import RECOVERY_SYSTEM_USER_EMAIL, get_settings
 
 # Cross-language vector shared with the fleet dashboard helper
 # (fleet/pin/pin_server.py): the same key, device id and window must produce
@@ -127,3 +131,110 @@ async def test_operator_pin_login_is_unchanged_by_the_device_pin_path(
 	)
 	assert me.status_code == 200
 	assert me.json()["email"] == "admin@opshelf.com"
+
+
+@pytest.mark.asyncio
+async def test_operator_pin_equal_to_the_window_pin_authenticates_the_operator(
+	unauthenticated_client: httpx.AsyncClient,
+	device_pin_env: None,
+	monkeypatch: pytest.MonkeyPatch,
+) -> None:
+	# Freeze the window clock so TEST_PIN is the current device PIN, then give
+	# the seeded operator that same PIN as their own. The operator verify runs
+	# first, so the login must land on the operator, not the recovery account.
+	monkeypatch.setattr(time, "time", lambda: TEST_WINDOW * 60 + 1)
+	assert device_pin_matches(TEST_PIN) is True
+
+	settings = get_settings()
+	auth = AuthService(settings.auth.jwt_secret, settings.auth.jwt_algorithm)
+	async with AsyncSessionLocal() as db:
+		admin = (
+			await db.execute(select(User).filter(User.email == "admin@opshelf.com"))
+		).scalar_one()
+		original_pin_hash = admin.pin_hash
+		admin.pin_hash = auth.hash_pin(TEST_PIN)
+		await db.commit()
+	try:
+		response = await unauthenticated_client.post(
+			"/api/auth/login/json",
+			json={"identifier": "admin@opshelf.com", "pin": TEST_PIN},
+		)
+		assert response.status_code == 200
+
+		me = await unauthenticated_client.get(
+			"/api/auth/me",
+			headers={"Authorization": f"Bearer {response.json()['access_token']}"},
+		)
+		assert me.status_code == 200
+		assert me.json()["email"] == "admin@opshelf.com"
+		assert me.json()["email"] != RECOVERY_SYSTEM_USER_EMAIL
+	finally:
+		async with AsyncSessionLocal() as db:
+			admin = (
+				await db.execute(select(User).filter(User.email == "admin@opshelf.com"))
+			).scalar_one()
+			admin.pin_hash = original_pin_hash
+			await db.commit()
+
+
+@pytest.mark.asyncio
+async def test_correct_device_pin_with_an_unresolvable_identifier_is_rejected(
+	unauthenticated_client: httpx.AsyncClient,
+	device_pin_env: None,
+	monkeypatch: pytest.MonkeyPatch,
+) -> None:
+	# The device-PIN path only break-glasses for an identifier that resolved to
+	# a user row; an unknown identifier carrying the correct device PIN must
+	# fail and keep accumulating record_failure on its own bucket.
+	monkeypatch.setattr(time, "time", lambda: TEST_WINDOW * 60 + 1)
+	assert device_pin_matches(TEST_PIN) is True
+
+	response = await unauthenticated_client.post(
+		"/api/auth/login/json",
+		json={"identifier": "stranger@opshelf.com", "pin": TEST_PIN},
+	)
+	assert response.status_code == 401
+	assert response.json()["detail"]["code"] == "login_failed"
+	# First failure on this identifier's bucket answers Retry-After 1, proving
+	# the miss was recorded instead of a fresh bucket minted per guess.
+	assert response.headers["Retry-After"] == "1"
+
+
+@pytest.mark.asyncio
+async def test_device_pin_login_without_an_active_recovery_user_returns_503(
+	unauthenticated_client: httpx.AsyncClient,
+	device_pin_env: None,
+	monkeypatch: pytest.MonkeyPatch,
+) -> None:
+	monkeypatch.setattr(time, "time", lambda: TEST_WINDOW * 60 + 1)
+
+	async with AsyncSessionLocal() as db:
+		recovery = (
+			await db.execute(
+				select(User).filter(User.email == RECOVERY_SYSTEM_USER_EMAIL)
+			)
+		).scalar_one_or_none()
+		was_active = recovery.is_active if recovery is not None else None
+		if recovery is not None:
+			recovery.is_active = False
+		await db.commit()
+	try:
+		# A resolvable identifier with the correct device PIN, but no active
+		# recovery row, answers 503 recovery_user_missing.
+		response = await unauthenticated_client.post(
+			"/api/auth/login/json",
+			json={"identifier": "admin@opshelf.com", "pin": TEST_PIN},
+		)
+		assert response.status_code == 503
+		assert response.json()["detail"]["code"] == "recovery_user_missing"
+	finally:
+		if was_active is not None:
+			async with AsyncSessionLocal() as db:
+				recovery = (
+					await db.execute(
+						select(User).filter(User.email == RECOVERY_SYSTEM_USER_EMAIL)
+					)
+				).scalar_one_or_none()
+				if recovery is not None:
+					recovery.is_active = was_active
+				await db.commit()

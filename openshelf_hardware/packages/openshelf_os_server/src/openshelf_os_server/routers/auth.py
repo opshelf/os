@@ -230,29 +230,37 @@ async def login_json(
 			headers={"Retry-After": str(retry_after)},
 		)
 
-	device_pin_ok = device_pin_matches(payload.pin)
-
-	if device_pin_ok:
-		# The rotating device PIN authenticates as the hidden recovery service
-		# account whatever identifier came with it, because that account never
-		# appears in the identity listings a regular user can pick from.
-		recovery_result = await db.execute(
-			select(User)
-			.options(selectinload(User.role), selectinload(User.access_level))
-			.filter(
-				User.email == RECOVERY_SYSTEM_USER_EMAIL,
-				User.is_active.is_(True),
-				User.is_system.is_(True),
+	used_device_pin = False
+	# Verify the operator's own PIN first: when it succeeds the rotating device
+	# PIN is never consulted, so an operator whose 4-digit PIN equals the
+	# current window PIN still authenticates as themselves.
+	if not verify_pin_or_dummy(auth_service, payload.pin, user) or user is None:
+		# Break-glass: consult the device PIN only after the operator PIN
+		# failed, and only when the identifier resolved to a user row, so
+		# guessing with unknown or varying identifiers never reaches the
+		# device-PIN path and keeps accumulating record_failure on the
+		# per-identifier bucket.
+		if user is not None and device_pin_matches(payload.pin):
+			# The rotating device PIN authenticates as the hidden recovery
+			# service account, because that account never appears in the
+			# identity listings a regular user can pick from.
+			recovery_result = await db.execute(
+				select(User)
+				.options(selectinload(User.role), selectinload(User.access_level))
+				.filter(
+					User.email == RECOVERY_SYSTEM_USER_EMAIL,
+					User.is_active.is_(True),
+					User.is_system.is_(True),
+				)
 			)
-		)
-		user = recovery_result.scalar_one_or_none()
-		if user is None:
-			logger.warning("recovery_user_missing_on_device_pin_login")
-			raise api_error(
-				status.HTTP_503_SERVICE_UNAVAILABLE, "recovery_user_missing", ""
-			)
-	else:
-		if not verify_pin_or_dummy(auth_service, payload.pin, user) or user is None:
+			user = recovery_result.scalar_one_or_none()
+			if user is None:
+				logger.warning("recovery_user_missing_on_device_pin_login")
+				raise api_error(
+					status.HTTP_503_SERVICE_UNAVAILABLE, "recovery_user_missing", ""
+				)
+			used_device_pin = True
+		else:
 			retry_after = login_backoff.record_failure(backoff_key)
 			raise HTTPException(
 				status_code=status.HTTP_401_UNAUTHORIZED,
@@ -262,7 +270,7 @@ async def login_json(
 
 	login_backoff.record_success(backoff_key)
 	request.state.authenticated_user_id = user.id
-	if device_pin_ok:
+	if used_device_pin:
 		logger.info("device_pin_login", user_id=user.id)
 
 	access_token = auth_service.create_access_token(
