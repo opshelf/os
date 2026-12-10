@@ -249,17 +249,8 @@ async def login_json(
 			# The rotating device PIN authenticates as the hidden recovery
 			# service account, because that account never appears in the
 			# identity listings a regular user can pick from.
-			recovery_result = await db.execute(
-				select(User)
-				.options(selectinload(User.role), selectinload(User.access_level))
-				.filter(
-					User.email == RECOVERY_SYSTEM_USER_EMAIL,
-					User.is_active.is_(True),
-					User.is_system.is_(True),
-				)
-			)
-			user = recovery_result.scalar_one_or_none()
-			if user is None:
+			user = await resolve_identifier(db, RECOVERY_SYSTEM_USER_EMAIL)
+			if user is None or user.is_system is not True:
 				logger.warning("recovery_user_missing_on_device_pin_login")
 				raise api_error(
 					status.HTTP_503_SERVICE_UNAVAILABLE, "recovery_user_missing", ""
