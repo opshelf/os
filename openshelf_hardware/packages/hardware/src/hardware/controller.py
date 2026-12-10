@@ -110,6 +110,11 @@ class SharedModbusController:
         """Whether a busy write holds frames to `unit_id` back right now."""
         return self._unit_ready_at.get(int(unit_id), 0.0) > time.monotonic()
 
+    def hold_unit(self, unit_id: int, seconds: float) -> None:
+        """Keep frames to `unit_id` back for `seconds`; other units keep the port meanwhile."""
+        unit_id = int(unit_id)
+        self._unit_ready_at[unit_id] = max(self._unit_ready_at.get(unit_id, 0.0), time.monotonic() + seconds)
+
     def _hold_off_s(self, unit_id: int) -> float:
         """Seconds until a frame to `unit_id` may go out: its busy window or the port's quiet window."""
         return max(self._unit_ready_at.get(unit_id, 0.0), self._quiet_until) - time.monotonic()
@@ -537,4 +542,4 @@ class SharedModbusController:
                     client.ctx.retries = previous_retries
                     client.ctx.comm_params.timeout_connect = previous_timeout
             if busy_after_s > 0:
-                self._unit_ready_at[int(unit_id)] = time.monotonic() + busy_after_s
+                self.hold_unit(unit_id, busy_after_s)

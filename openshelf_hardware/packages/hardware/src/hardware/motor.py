@@ -159,6 +159,7 @@ class MotionWaitState:
     has_moved: bool = False
     home_limit_engaged_at: Optional[float] = None
     home_start_raw: Optional[int] = None
+    home_trip_hold_armed: bool = False
     # Wait-loop passes, for the loop period an invariant monitor's bus reads may stretch.
     iterations: int = 0
     # Consecutive supervision reads that failed (or, in shadow, ran past the bound).
@@ -172,6 +173,7 @@ class MotionWaitState:
         self.has_moved = False
         self.home_limit_engaged_at = None
         self.home_start_raw = None
+        self.home_trip_hold_armed = False
 
 
 @dataclass(frozen=True)
@@ -311,11 +313,18 @@ class Motor():
         params: Any,
         safety: Optional["MotionSafetyInterlock"] = None,
         home_limit_input: Optional["DigitalInput"] = None,
+        home_trip_hold_s: Optional[float] = None,
     ) -> None:
+        """`home_trip_hold_s`: once a homing seek has moved onto its home switch, send this drive
+        nothing for that long. The seek ends on alarm 32 at the hard stop, and the drive answers
+        the first frame after that trip ~0.45 s late or not at all (then the shared port waits out
+        the 2 s Modbus timeout). The hold must cover the switch-to-trip time plus that window;
+        an axis whose trip comes later than the hold gains nothing and loses nothing."""
         self._motor_id = params.motor_id
         self._controller = controller
         self._params = params
         self._home_limit_input = home_limit_input
+        self._home_trip_hold_s = home_trip_hold_s
         self._motion_guard: Optional[Callable[[Optional[float]], Awaitable[None]]] = None
         # Sync check, consulted at move entry, every wait-loop iteration and before a safety
         # resume: returns the exception to stop with, or None. Skipped while homing.
@@ -1859,6 +1868,14 @@ class Motor():
                     did_cancel_motion = True
                     raise abort
 
+                if state.home_trip_hold_armed is True and self.is_bus_busy() is True:
+                    # A read now would only queue behind the hold; skipping it keeps cancel and
+                    # abort checks live and keeps the wait out of the bus watch's slow passes.
+                    if self._is_move_timed_out(state, timeout):
+                        return await self._finish_timeout(timeout, homing, state)
+                    await asyncio.sleep(0.01)
+                    continue
+
                 state.iterations += 1
                 # One miss per pass, however many of its reads failed; only a pass whose reads all
                 # answered resets the count.
@@ -2051,10 +2068,23 @@ class Motor():
         if engaged is not True:
             state.home_limit_engaged_at = None
             return False
+        self._arm_home_trip_hold(state)
         if state.home_limit_engaged_at is None:
             state.home_limit_engaged_at = now
             return False
         return now - state.home_limit_engaged_at > HOME_LIMIT_OVERRUN_S
+
+    def _arm_home_trip_hold(self, state: MotionWaitState) -> None:
+        # Only once the seek has moved: a seek that starts on its switch needs a position change
+        # read before the hold, or its trip would not count as the limit stop.
+        if self._home_trip_hold_s is None or state.home_trip_hold_armed is True or state.has_moved is False:
+            return
+        state.home_trip_hold_armed = True
+        self._controller.hold_unit(self._motor_id, self._home_trip_hold_s)
+        self._logger.debug(
+            "Holding frames to the drive through its homing trip",
+            extra={"motor_id": self._motor_id, "hold_s": self._home_trip_hold_s},
+        )
 
     def _home_overtravel_limit_mm(self) -> float:
         travel_mm = float(self._params.lim) - float(getattr(self._params, "lower_lim", 0.0) or 0.0)

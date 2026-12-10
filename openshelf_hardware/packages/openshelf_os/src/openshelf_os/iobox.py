@@ -22,6 +22,10 @@ import time
 DOOR_LIMIT_ALARM_CODE = 32
 DOOR_HOME_VERIFY_TOLERANCE_MM = 1.0
 DOOR_ZERO_POSITION_TOLERANCE_MM = 0.01
+# The door seek trips alarm 32 on its stop ~0.13 s after io_lim_min engages (lb4a-3, home_rpm
+# 100), then answers nothing for ~0.45 s. Polling through that held the shared motor bus 0.45 s,
+# or 2 s when the drive dropped the frame, at the end of every IO cycle while Z carried a tray.
+DOOR_HOME_TRIP_HOLD_S = 0.8
 
 
 def _create_motor_if_enabled(
@@ -32,6 +36,7 @@ def _create_motor_if_enabled(
     logger: logging.Logger,
     gpio=None,
     home_limit_pin: Optional[str] = None,
+    home_trip_hold_s: Optional[float] = None,
 ) -> Optional[Motor]:
     try:
         cfg = motors.by_name(name)
@@ -53,7 +58,7 @@ def _create_motor_if_enabled(
     elif gpio is not None and home_limit_pin is not None and gpio.has_pin(home_limit_pin):
         home_limit_input = gpio.input(home_limit_pin)
 
-    return Motor(controller, cfg, safety, home_limit_input=home_limit_input)
+    return Motor(controller, cfg, safety, home_limit_input=home_limit_input, home_trip_hold_s=home_trip_hold_s)
 
 
 class IOBoxStatus(Enum):
@@ -83,7 +88,7 @@ class IOBox:
 
         self._md: Optional[Motor] = _create_motor_if_enabled(
             motorcontroller, self._params.motors, "door", safety, self._logger, self._gpio,
-            home_limit_pin="io_lim_min",
+            home_limit_pin="io_lim_min", home_trip_hold_s=DOOR_HOME_TRIP_HOLD_S,
         )
         scale_cfg = getattr(self._params, "scale", None)
         self._scale_enabled = scale_cfg is None or getattr(scale_cfg, "enabled", True)
