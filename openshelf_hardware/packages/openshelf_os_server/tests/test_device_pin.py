@@ -27,7 +27,7 @@ from openshelf_os_server.settings import (
     get_settings,
 )
 from sqlalchemy import delete, select, text
-from test_init_orchestration import _clear_recovery_rows
+from test_init_orchestration import _clear_recovery_rows, _clear_user_rows
 
 # Cross-language vector shared with the fleet dashboard helper
 # (fleet/pin/pin_server.py): the same key, device id and window must produce
@@ -44,6 +44,9 @@ def device_pin_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setenv("DEVICE_PIN_KEY", str(tmp_path / "fleet_key"))
     # get_device_id() resolves DEVICE_ID env first; same source the dashboard sees.
     monkeypatch.setenv("DEVICE_ID", TEST_DEVICE_ID)
+
+
+DUPLICATE_BARCODE_EMAILS = ("oldest-duplicate@opshelf.com", "younger-duplicate@opshelf.com")
 
 
 @pytest_asyncio.fixture
@@ -67,10 +70,7 @@ async def duplicate_login_barcode() -> AsyncGenerator[
             operator_role_id = (
                 await db.execute(select(Role.id).where(Role.name == "operator"))
             ).scalar_one()
-            for email, pin in (
-                ("oldest-duplicate@opshelf.com", pins[0]),
-                ("younger-duplicate@opshelf.com", pins[1]),
-            ):
+            for email, pin in zip(DUPLICATE_BARCODE_EMAILS, pins):
                 row = User(
                     email=email,
                     first_name="Duplicate",
@@ -90,9 +90,8 @@ async def duplicate_login_barcode() -> AsyncGenerator[
     yield seed
 
     async with AsyncSessionLocal() as db:
-        for row_id in ids:
-            await db.execute(delete(AuditLog).where(AuditLog.user_id == row_id))
-            await db.execute(delete(User).where(User.id == row_id))
+        for email in DUPLICATE_BARCODE_EMAILS:
+            await _clear_user_rows(db, email)
         await db.execute(
             text("CREATE UNIQUE INDEX ix_users_login_barcode ON users (login_barcode)")
         )
