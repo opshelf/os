@@ -53,6 +53,7 @@ from hardware.scale.scale_configs import (
     ScaleCalibrationParams,
     ScaleCalibrationResult,
     ScaleCalibrationState,
+    ScaleDivision,
     ScaleReading,
 )
 from openshelf_os.exceptions import (
@@ -652,7 +653,7 @@ class RobotWorker:
         full_scale: int,
         calibration_weight: int,
         precision: int = 1,
-        division: int = 1,
+        division: ScaleDivision = ScaleDivision.ONE,
     ) -> bool:
         async with self._scale_lock:
             result = await self._robot.set_scale_calibration_params(

@@ -2,7 +2,7 @@
 
 The module sits on the shared RS-485 bus (`SharedModbusController`) under its own unit
 id. It reports a signed 32-bit weight split over two holding registers, the decimal
-position and a status word, and takes tare and two-point calibration (empty pan, then a
+position and a status word, and takes a zero command and two-point calibration (empty pan, then a
 reference weight) as single-register writes. Register addresses, status bits and the
 reading models are in `hardware.scale.scale_configs`.
 """
@@ -15,11 +15,13 @@ import logging
 from hardware.controller import SharedModbusController
 from hardware.scale.scale_configs import (
     STABLE_ZERO_CONFIRM_READS,
+    CalibrationCommand,
     ScaleCalibrationErrorCode,
     ScaleCalibrationParams,
     ScaleCalibrationResult,
     ScaleCalibrationState,
     ScaleCalibrationStatus,
+    ScaleDivision,
     ScaleRawRegisters,
     ScaleReading,
     ScaleRegister,
@@ -106,10 +108,10 @@ class Scale:
 
         hi, lo, decimals, status_raw = regs
         raw = self._to_int32_signed(hi, lo)
-        kg = raw * (10 ** (-int(decimals)))
+        weight = raw * (10 ** (-int(decimals)))
 
         return ScaleReading(
-            weight=kg,
+            weight=weight,
             decimal_position=int(decimals),
             status=self._interpret_status(status_raw),
             raw_registers=ScaleRawRegisters(
@@ -120,16 +122,21 @@ class Scale:
             ),
         )
 
-    async def tare(self) -> bool:
-        """Zero the scale at its current load; False when the command could not be sent."""
+    async def zero(self) -> bool:
+        """Zero the scale at its current load; False when the command could not be sent.
+
+        This is the module's zero command (the manual's 置零, register 4), not a stored tare:
+        the module has no tare offset. Unlike `calibrate_zero`, it does not change the
+        power-on zero.
+        """
         try:
-            await self.modbus_controller.write_single_register(self.scale_id, ScaleRegister.TARE, 1)
-            LOG.debug("Scale tare command sent", extra={"unit_id": self.scale_id})
+            await self.modbus_controller.write_single_register(self.scale_id, ScaleRegister.ZERO, 1)
+            LOG.debug("Scale zero command sent", extra={"unit_id": self.scale_id})
 
             return True
         except Exception as exc:
             LOG.warning(
-                "Scale tare failed",
+                "Scale zero command failed",
                 extra={"unit_id": self.scale_id},
                 exc_info=exc,
             )
@@ -138,7 +145,7 @@ class Scale:
     async def wait_for_stable_weight(
         self,
         timeout: float = 2.0,
-        poll_interval: float = 0.05,
+        poll_interval: float = 0.1,
     ) -> float | None:
         """Poll until the scale settles and return the settled weight (absolute value).
 
@@ -246,9 +253,9 @@ class Scale:
             return False
 
     async def get_calibration_status(self) -> ScaleCalibrationState:
-        """Read which calibration points the module has accepted.
+        """Read whether a calibration is running or failed and which points the module accepted.
 
-        Returns `zero_ok`, `weight_ok` and the `raw` register. Raises `RuntimeError` when
+        Returns the `ScaleCalibrationStatus` bits decoded, with the `raw` register. Raises `RuntimeError` when
         the read fails.
         """
         v = await self._read_one(ScaleRegister.CAL_STATUS)
@@ -262,6 +269,8 @@ class Scale:
             raise RuntimeError("Failed to read calibration status register")
 
         return ScaleCalibrationState(
+            calibrating=bool(v & ScaleCalibrationStatus.CALIBRATING),
+            failed=bool(v & ScaleCalibrationStatus.FAILED),
             zero_ok=bool(v & ScaleCalibrationStatus.ZERO_OK),
             weight_ok=bool(v & ScaleCalibrationStatus.WEIGHT_OK),
             raw=v,
@@ -297,12 +306,14 @@ class Scale:
         full_scale: int,
         calibration_weight: int,
         precision: int = 1,
-        division: int = 1,
+        division: ScaleDivision = ScaleDivision.ONE,
     ) -> bool:
         """Write the calibration settings that `calibrate_zero`/`calibrate_weight` use.
 
         `full_scale` is the scale's capacity and `calibration_weight` the reference weight
-        placed for `calibrate_weight`, both in the module's integer units. Writes stop at
+        placed for `calibrate_weight`, both in display counts without the decimal point
+        (100.00 kg at `precision` 2 is 10000). `precision` is the number of decimals (0-3)
+        and `division` the step code, not the step. Writes stop at
         the first failure, which can leave earlier registers already changed; returns
         whether every write succeeded.
         """
@@ -326,7 +337,7 @@ class Scale:
                 "full_scale": full_scale,
                 "calibration_weight": calibration_weight,
                 "precision": precision,
-                "division": division,
+                "division": division.name,
                 "success": ok,
             },
         )
@@ -336,65 +347,78 @@ class Scale:
     async def calibrate_zero(self, timeout: float = 5.0) -> ScaleCalibrationResult:
         """Record the empty-pan zero point and wait up to `timeout` for the module to accept it.
 
-        The scale must be empty and steady. Returns `success` with the calibration `status`;
-        on failure also a fault `code` and an operator `error` sentence.
+        The scale must be empty and steady. The module also saves this point as its
+        power-on zero. Returns `success` with the calibration `status`; on failure also a
+        fault `code` and an operator `error` sentence.
         """
-        ok = await self._write_one(ScaleRegister.CAL_ZERO, 1)
-
-        if ok is False:
-            LOG.warning(
-                "Failed to trigger zero calibration",
-                extra={"unit_id": self.scale_id},
-            )
-
-            return ScaleCalibrationResult(
-                success=False,
-                code=ScaleCalibrationErrorCode.ZERO_COMMAND_FAILED,
-                error="The scale did not take the zero calibration command. Check its cable, then calibrate again.",
-            )
-
-        loop = asyncio.get_event_loop()
-        deadline = loop.time() + timeout
-
-        while loop.time() < deadline:
-            await asyncio.sleep(0.2)
-            status = await self.get_calibration_status()
-
-            if status.zero_ok is True:
-                return ScaleCalibrationResult(success=True, status=status)
-
-        LOG.warning(
-            "Zero calibration timed out",
-            extra={"unit_id": self.scale_id, "timeout_s": timeout},
-        )
-
-        return ScaleCalibrationResult(
-            success=False,
-            code=ScaleCalibrationErrorCode.ZERO_TIMEOUT,
-            error="The scale zero calibration did not finish in time. Check that the scale is empty and steady, then calibrate again.",
-            status=await self.get_calibration_status(),
+        return await self._calibrate(
+            ScaleRegister.CAL_ZERO,
+            ScaleCalibrationStatus.ZERO_OK,
+            timeout,
+            command_failed=(
+                ScaleCalibrationErrorCode.ZERO_COMMAND_FAILED,
+                "The scale did not take the zero calibration command. Check its cable, then calibrate again.",
+            ),
+            rejected=(
+                ScaleCalibrationErrorCode.ZERO_FAILED,
+                "The scale rejected the zero calibration. Check that the scale is empty and steady, then calibrate again.",
+            ),
+            timed_out=(
+                ScaleCalibrationErrorCode.ZERO_TIMEOUT,
+                "The scale zero calibration did not finish in time. Check that the scale is empty and steady, then calibrate again.",
+            ),
         )
 
     async def calibrate_weight(self, timeout: float = 5.0) -> ScaleCalibrationResult:
         """Record the reference-weight span point and wait up to `timeout` for the module to accept it.
 
-        Run after `calibrate_zero`, with only the weight set by `set_calibration_params` on
-        the scale. Returns `success` with the calibration `status`; on failure also a fault
-        `code` and an operator `error` sentence.
+        Run after a successful `calibrate_zero`, with only the weight set by
+        `set_calibration_params` on the scale. Returns `success` with the calibration
+        `status`; on failure also a fault `code` and an operator `error` sentence.
         """
-        ok = await self._write_one(ScaleRegister.CAL_WEIGHT, 1)
+        return await self._calibrate(
+            ScaleRegister.CAL_WEIGHT,
+            ScaleCalibrationStatus.WEIGHT_OK,
+            timeout,
+            command_failed=(
+                ScaleCalibrationErrorCode.WEIGHT_COMMAND_FAILED,
+                "The scale did not take the weight calibration command. Check its cable, then calibrate again.",
+            ),
+            rejected=(
+                ScaleCalibrationErrorCode.WEIGHT_FAILED,
+                "The scale rejected the weight calibration. Check that the zero calibration succeeded and only the reference weight is on the scale, then calibrate again.",
+            ),
+            timed_out=(
+                ScaleCalibrationErrorCode.WEIGHT_TIMEOUT,
+                "The scale weight calibration did not finish in time. Check that only the reference weight is on the scale, then calibrate again.",
+            ),
+        )
 
-        if ok is False:
+    async def _calibrate(
+        self,
+        register: ScaleRegister,
+        ok_bit: ScaleCalibrationStatus,
+        timeout: float,
+        *,
+        command_failed: tuple[ScaleCalibrationErrorCode, str],
+        rejected: tuple[ScaleCalibrationErrorCode, str],
+        timed_out: tuple[ScaleCalibrationErrorCode, str],
+    ) -> ScaleCalibrationResult:
+        """Start one calibration (`CalibrationCommand.WAIT_STABLE`) and poll its status bits.
+
+        A status read while the module still reports `CALIBRATING` is not trusted: the OK
+        and FAILED bits of an earlier calibration can still be set then. Once it is done,
+        the OK bit means success and FAILED means the module rejected the point; neither
+        before `timeout` is a timeout.
+        """
+        if await self._write_one(register, CalibrationCommand.WAIT_STABLE) is False:
             LOG.warning(
-                "Failed to trigger weight calibration",
+                "Failed to trigger %s calibration",
+                register.name,
                 extra={"unit_id": self.scale_id},
             )
-
-            return ScaleCalibrationResult(
-                success=False,
-                code=ScaleCalibrationErrorCode.WEIGHT_COMMAND_FAILED,
-                error="The scale did not take the weight calibration command. Check its cable, then calibrate again.",
-            )
+            code, error = command_failed
+            return ScaleCalibrationResult(success=False, code=code, error=error)
 
         loop = asyncio.get_event_loop()
         deadline = loop.time() + timeout
@@ -403,17 +427,30 @@ class Scale:
             await asyncio.sleep(0.2)
             status = await self.get_calibration_status()
 
-            if status.weight_ok is True:
+            if status.calibrating is True:
+                continue
+
+            if status.raw & ok_bit:
                 return ScaleCalibrationResult(success=True, status=status)
 
+            if status.failed is True:
+                LOG.warning(
+                    "Scale rejected %s calibration",
+                    register.name,
+                    extra={"unit_id": self.scale_id, "calibration_status": status.raw},
+                )
+                code, error = rejected
+                return ScaleCalibrationResult(success=False, code=code, error=error, status=status)
+
         LOG.warning(
-            "Weight calibration timed out",
+            "%s calibration timed out",
+            register.name,
             extra={"unit_id": self.scale_id, "timeout_s": timeout},
         )
-
+        code, error = timed_out
         return ScaleCalibrationResult(
             success=False,
-            code=ScaleCalibrationErrorCode.WEIGHT_TIMEOUT,
-            error="The scale weight calibration did not finish in time. Check that only the reference weight is on the scale, then calibrate again.",
+            code=code,
+            error=error,
             status=await self.get_calibration_status(),
         )

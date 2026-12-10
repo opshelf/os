@@ -49,6 +49,7 @@ from hardware.scale.scale_configs import (
     ScaleCalibrationParams,
     ScaleCalibrationResult,
     ScaleCalibrationState,
+    ScaleDivision,
     ScaleRawRegisters,
     ScaleStatusFlags,
 )
@@ -331,10 +332,10 @@ class LabelScanRequest(BaseModel):
 
 
 class ScaleCalibrationParamsRequest(BaseModel):
-    full_scale: int = Field(..., description="Full scale value in grams (e.g., 6000 for 6kg)")
-    calibration_weight: int = Field(..., description="Known calibration weight in grams")
-    precision: int = Field(default=1, ge=0, le=3, description="Decimal precision (0-3)")
-    division: int = Field(default=1, ge=1, description="Division value")
+    full_scale: int = Field(..., description="Scale range in display counts, without the decimal point (100.00 at precision 2 is 10000)")
+    calibration_weight: int = Field(..., description="Reference weight in display counts, without the decimal point")
+    precision: int = Field(default=1, ge=0, le=3, description="Decimal places shown, 0-3")
+    division: ScaleDivision = Field(default=ScaleDivision.ONE, description="Division step code: 0 is a step of 1, 1 a step of 2, 2 a step of 5")
 
 
 class MotorProbeResult(BaseModel):

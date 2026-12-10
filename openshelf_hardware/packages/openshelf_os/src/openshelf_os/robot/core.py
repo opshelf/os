@@ -10,10 +10,12 @@ from typing import Any, AsyncIterator, Awaitable, Callable, Dict, Iterable, Lite
 from hardware.controller import SharedModbusController as Controller
 from hardware.curtain import MotionSafetyInterlock
 from hardware.motor import MotorStatus
+from hardware.scale.scale import Scale
 from hardware.scale.scale_configs import (
     ScaleCalibrationParams,
     ScaleCalibrationResult,
     ScaleCalibrationState,
+    ScaleDivision,
     ScaleReading,
 )
 from openshelf_os.cabinet import Cabinet
@@ -301,8 +303,7 @@ class Robot:
     def get_init_component_names(self) -> List[str]:
         names: List[str] = ["motor_bus"]
 
-        io_scale_config = self._config.get("robot.io.scale", None)
-        scale_enabled = getattr(io_scale_config, "enabled", True) if io_scale_config is not None else True
+        scale_enabled = self._config.get("robot.io.scale").enabled
         if scale_enabled is True and self._scalebus is not self._motorbus:
             names.append("scale_bus")
 
@@ -349,8 +350,7 @@ class Robot:
         self._failed_init_components = set()
         await self._connect_motor_bus()
 
-        io_scale_config = self._config.get("robot.io.scale", None)
-        scale_enabled = getattr(io_scale_config, "enabled", True) if io_scale_config is not None else True
+        scale_enabled = self._config.get("robot.io.scale").enabled
         laser_config = self._config.get("robot.tool.laser", None)
         laser_enabled = getattr(laser_config, "enabled", False) if laser_config is not None else False
 
@@ -2177,28 +2177,30 @@ class Robot:
     #  Scale API
     # ------------------------------------------------------------------ #
 
-    def _require_scale(self):
+    @property
+    def scale(self) -> Scale:
+        """The IO box scale; raises `ConfigError` when the scale is disabled on this machine."""
         if self._io._scale is None:
             raise ConfigError("The scale is not available on this machine.")
         return self._io._scale
 
     async def get_scale_data(self) -> ScaleReading:
-        return await self._require_scale().read_weight_data()
+        return await self.scale.read_weight_data()
 
     async def get_scale_calibration_status(self) -> ScaleCalibrationState:
-        return await self._require_scale().get_calibration_status()
+        return await self.scale.get_calibration_status()
 
     async def get_scale_calibration_params(self) -> ScaleCalibrationParams:
-        return await self._require_scale().get_calibration_params()
+        return await self.scale.get_calibration_params()
 
     async def set_scale_calibration_params(
         self,
         full_scale: int,
         calibration_weight: int,
         precision: int = 1,
-        division: int = 1,
+        division: ScaleDivision = ScaleDivision.ONE,
     ) -> bool:
-        return await self._require_scale().set_calibration_params(
+        return await self.scale.set_calibration_params(
             full_scale=full_scale,
             calibration_weight=calibration_weight,
             precision=precision,
@@ -2206,13 +2208,13 @@ class Robot:
         )
 
     async def calibrate_scale_zero(self, timeout: float = 5.0) -> ScaleCalibrationResult:
-        return await self._require_scale().calibrate_zero(timeout=timeout)
+        return await self.scale.calibrate_zero(timeout=timeout)
 
     async def calibrate_scale_weight(self, timeout: float = 5.0) -> ScaleCalibrationResult:
-        return await self._require_scale().calibrate_weight(timeout=timeout)
+        return await self.scale.calibrate_weight(timeout=timeout)
 
     async def scale_tare(self) -> bool:
-        return await self._require_scale().tare()
+        return await self.scale.zero()
 
     # ------------------------------------------------------------------ #
     #  Laser API

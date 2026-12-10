@@ -90,8 +90,7 @@ class IOBox:
             motorcontroller, self._params.motors, "door", safety, self._logger, self._gpio,
             home_limit_pin="io_lim_min", home_trip_hold_s=DOOR_HOME_TRIP_HOLD_S,
         )
-        scale_cfg = getattr(self._params, "scale", None)
-        self._scale_enabled = scale_cfg is None or getattr(scale_cfg, "enabled", True)
+        self._scale_enabled = self._params.scale.enabled
         self._scale = Scale(scalecontroller) if self._scale_enabled is True else None
         self._scale_bus_ready = True
         self._scale_ready = False
