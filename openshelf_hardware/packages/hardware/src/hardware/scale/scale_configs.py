@@ -202,6 +202,10 @@ class WordOrder(IntEnum):
 # reads end the wait early with no measurement (None) instead of the full timeout.
 STABLE_ZERO_CONFIRM_READS = 3
 
+# The V101 firmware takes at most 10 commands a second (V1.04: 20, with at least 50 ms
+# between them), so the driver starts requests at least this far apart to suit either.
+MIN_REQUEST_INTERVAL_S = 0.1
+
 
 class ScaleStatusFlags(BaseModel):
     """The decoded status register: bit 0 stable, bit 1 zero, bit 2 overload, bit 4 valid."""

@@ -10,7 +10,6 @@ from typing import Any, AsyncIterator, Awaitable, Callable, Dict, Iterable, Lite
 from hardware.controller import SharedModbusController as Controller
 from hardware.curtain import MotionSafetyInterlock
 from hardware.motor import MotorStatus
-from hardware.scale.scale_manager import ScaleManager
 from hardware.scale.scale_configs import (
     ScaleCalibrationParams,
     ScaleCalibrationResult,
@@ -19,6 +18,7 @@ from hardware.scale.scale_configs import (
     ScaleReading,
 )
 from openshelf_os.cabinet import Cabinet
+from openshelf_os.scale_manager import DisabledScaleManager, ScaleManager
 from openshelf_os.common import AxisCoordinate, ConfigError, load_config_file, CONFIG_PATH, resolve_grid_path
 from openshelf_os.demo_side_rename import migrate_demo_side_rename
 from openshelf_os.config.models import compare_gpio_pins_to_defaults
@@ -2181,14 +2181,14 @@ class Robot:
     def scale(self) -> ScaleManager:
         """The IO box scale; raises `ConfigError` when the scale is disabled on this machine."""
         scale = self._io.scale
-        if scale is None:
+        if not isinstance(scale, ScaleManager):
             raise ConfigError("The scale is not available on this machine.")
         return scale
 
-    def scale_generation(self) -> int:
-        """The scale's reading generation (`ScaleManager.generation`); 0 when it is disabled."""
-        scale = self._io.scale
-        return 0 if scale is None else scale.generation
+    @property
+    def scale_manager(self) -> ScaleManager | DisabledScaleManager:
+        """The IO box scale, enabled or not; for polling, status and weighing on any machine."""
+        return self._io.scale
 
     async def get_scale_data(self) -> ScaleReading:
         return await self.scale.read()

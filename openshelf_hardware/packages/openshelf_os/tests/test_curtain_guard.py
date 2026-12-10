@@ -121,9 +121,12 @@ except Exception:
     sys.modules.setdefault("serial.tools.list_ports", serial_tools.list_ports)
 
 from openshelf_os.robot.worker import RobotWorker
+from openshelf_os.scale_manager import DisabledScaleManager
 
 
 class FakeRobot:
+    scale_manager = DisabledScaleManager()
+
     def __init__(self) -> None:
         self._curtain_state = False
         self._door_state = False

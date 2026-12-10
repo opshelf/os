@@ -12,11 +12,12 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
-from collections.abc import Callable
-from contextlib import AbstractAsyncContextManager
+import time
+from collections.abc import AsyncIterator
 
 from hardware.controller import SharedModbusController
 from hardware.scale.scale_configs import (
+    MIN_REQUEST_INTERVAL_S,
     STABLE_ZERO_CONFIRM_READS,
     CalibrationCommand,
     ScaleCalibrationErrorCode,
@@ -45,16 +46,34 @@ class Scale:
         self,
         modbus_controller: SharedModbusController,
         scale_id: int = 1,
-        request_gate: Callable[[], AbstractAsyncContextManager[None]] | None = None,
+        min_request_interval_s: float = MIN_REQUEST_INTERVAL_S,
     ):
         """Bind the scale to the shared bus controller and its Modbus unit id.
 
-        `request_gate`, when given, is entered around every Modbus request this driver
-        sends, so its owner (`ScaleManager`) can serialize and pace them.
+        Every request this driver sends goes through one lock and starts at least
+        `min_request_interval_s` after the previous one, so concurrent callers (a status
+        poll, a weigh, a calibration) can neither overlap nor exceed the module's rate limit.
         """
         self.modbus_controller = modbus_controller
         self.scale_id = scale_id
-        self._request_gate = request_gate if request_gate is not None else contextlib.nullcontext
+        self._min_request_interval_s = min_request_interval_s
+        self._request_lock = asyncio.Lock()
+        self._last_request_started: float | None = None
+
+    @contextlib.asynccontextmanager
+    async def _request(self) -> AsyncIterator[None]:
+        """Hold the scale for one request, starting it no sooner than the spacing allows.
+
+        Held per request, not per operation, so a long weigh does not block other callers
+        between its reads.
+        """
+        async with self._request_lock:
+            if self._last_request_started is not None:
+                wait_s = self._last_request_started + self._min_request_interval_s - time.monotonic()
+                if wait_s > 0:
+                    await asyncio.sleep(wait_s)
+            self._last_request_started = time.monotonic()
+            yield
 
     async def _read_block(self, start: int, count: int) -> tuple[int, ...] | None:
         """Read `count` consecutive registers in one Modbus request (function 03).
@@ -64,7 +83,7 @@ class Scale:
         retries and reconnects, so a failure here is final.
         """
         try:
-            async with self._request_gate():
+            async with self._request():
                 regs = await self.modbus_controller.read_holding_register_block(self.scale_id, start, count)
         except Exception as exc:
             LOG.warning(
@@ -238,7 +257,7 @@ class Scale:
     async def _write_one(self, addr: int, value: int) -> bool:
         """Write one holding register (function 06); False when the write fails."""
         try:
-            async with self._request_gate():
+            async with self._request():
                 await self.modbus_controller.write_single_register(self.scale_id, addr, value)
 
             return True

@@ -5,12 +5,10 @@ import contextlib
 from collections.abc import AsyncIterator, Awaitable, Callable
 from enum import Enum
 
-import sentry_sdk
 from hardware.controller import SharedModbusController as Controller
 from hardware.curtain import CurtainMonitor, CurtainSensor
 from hardware.exceptions import MotorError as HardwareMotorError
 from hardware.motor import Motor
-from hardware.scale.scale_manager import ScaleManager
 from hardware.curtain import CurtainSensor, CurtainMonitor
 from openshelf_os.exceptions import (
     IOBoxError, IODoorClearanceError, MotorError, ConfigError
@@ -18,6 +16,7 @@ from openshelf_os.exceptions import (
 import openshelf_os.common as c
 from openshelf_os.common import load_config_file
 from openshelf_os.exceptions import ConfigError, IOBoxError, MotorError
+from openshelf_os.scale_manager import DisabledScaleManager, ScaleManager
 
 DOOR_LIMIT_ALARM_CODE = 32
 DOOR_HOME_VERIFY_TOLERANCE_MM = 1.0
@@ -90,8 +89,8 @@ class IOBox:
             motorcontroller, self._params.motors, "door", safety, self._logger, self._gpio,
             home_limit_pin="io_lim_min", home_trip_hold_s=DOOR_HOME_TRIP_HOLD_S,
         )
-        self._scale: ScaleManager | None = (
-            ScaleManager(scalecontroller) if self._params.scale.enabled is True else None
+        self._scale: ScaleManager | DisabledScaleManager = (
+            ScaleManager(scalecontroller) if self._params.scale.enabled is True else DisabledScaleManager()
         )
         self._curtain_monitors: list[CurtainMonitor] = []
         self._curtain_state: bool | None = None
@@ -186,7 +185,7 @@ class IOBox:
         else:
             self._logger.info("Door motor disabled via config")
 
-        if self._scale is not None:
+        if isinstance(self._scale, ScaleManager):
             self._scale.set_bus_ready(scale_bus_ready)
             if self._scale.ready is True:
                 self._emit_init("scale", "ready")
@@ -250,34 +249,21 @@ class IOBox:
             raise
 
     @property
-    def scale(self) -> ScaleManager | None:
-        """The IO box scale, or None when it is disabled in config."""
+    def scale(self) -> ScaleManager | DisabledScaleManager:
+        """The IO box scale, or a `DisabledScaleManager` when it is disabled in config."""
         return self._scale
 
     @property
     def scale_enabled(self) -> bool:
         """Whether the IO box has a scale (`robot.io.scale.enabled`)."""
-        return self._scale is not None
+        return self._scale.enabled
 
     async def get_weight(self) -> float | None:
         """Weigh the IO box load once it settles; None when disabled, empty or unreadable.
 
-        A failed weigh never fails the command that asked for it: the error is logged and
-        reported, and the weight is unknown.
+        Never raises: see `ScaleManager.weigh_load`.
         """
-        if self._scale is None:
-            return None
-
-        start_time = time.monotonic()
-
-        try:
-            return await self._scale.weigh_settled(timeout=15.0, poll_interval=0.1)
-        except Exception as e:
-            elapsed = time.monotonic() - start_time
-            self._logger.error(
-                "Scale read failed after %.3fs: %s", elapsed, e, extra={"elapsed_s": round(elapsed, 3)}, exc_info=e)
-            sentry_sdk.capture_exception(e)
-            return None
+        return await self._scale.weigh_load()
 
     def set_safety_guard_bypassed(self, enabled: bool) -> None:
         self._safety_guard_bypassed = enabled

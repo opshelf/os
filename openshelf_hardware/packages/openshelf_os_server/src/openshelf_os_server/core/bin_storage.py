@@ -32,9 +32,9 @@ from openshelf_os.exceptions import (
 from openshelf_os.robot.commands import DeliverTrayCommand, ReturnTrayCommand
 
 
+from openshelf_os.scale_manager import SCALE_OCCUPIED_THRESHOLD_GRAMS
 from openshelf_os.robot.worker import (
     EMERGENCY_STOP_CODE,
-    SCALE_OCCUPIED_THRESHOLD_GRAMS,
     TRAY_ON_TOOL_CODE,
     RobotWorker,
     log_io_box_guard,

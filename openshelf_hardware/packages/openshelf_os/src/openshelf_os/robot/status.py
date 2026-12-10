@@ -2,6 +2,7 @@ from typing import Any, Literal, Optional, Union
 
 from pydantic import BaseModel, Field
 
+from openshelf_os.scale_manager import ScaleStatus
 from openshelf_os.storage import StorageGrid, StorageModuleCellLocation
 
 
@@ -67,21 +68,6 @@ class SafetyStatus(BaseModel):
     bypassed: bool = False
     component_bypasses: dict[str, bool] = Field(default_factory=dict)
 
-
-class ScaleStatus(BaseModel):
-    enabled: bool = True
-    available: bool = False
-    weight_grams: Optional[float] = None
-    stable: bool = False
-    valid: bool = False
-    overload: bool = False
-    zero: bool = False
-    occupied: bool = False
-    threshold_grams: float = 5.0
-    decimal_position: Optional[int] = None
-    updated_at: Optional[str] = None
-    error: Optional[str] = None
-    error_code: Optional[str] = None
 
 
 class RobotStatus(BaseModel):

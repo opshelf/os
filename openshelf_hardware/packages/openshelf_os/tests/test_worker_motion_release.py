@@ -12,6 +12,7 @@ from hardware.curtain import MotionSafetyInterlock
 from openshelf_os.robot.commands import HomeCommand
 from openshelf_os.robot.status import RobotCommandSuccessful
 from openshelf_os.robot.worker import PHYSICAL_ESTOP_REASON, RobotWorker
+from openshelf_os.scale_manager import DisabledScaleManager
 
 
 class Pin:
@@ -23,6 +24,8 @@ class Pin:
 
 
 class InterlockRobot:
+    scale_manager = DisabledScaleManager()
+
     def __init__(self, *, estop: bool = False) -> None:
         self._motion_safety = MotionSafetyInterlock()
         self.estop = Pin(estop)
@@ -70,9 +73,6 @@ class InterlockRobot:
         return RobotCommandSuccessful(command=command.command)
 
     async def get_status(self) -> None:
-        return None
-
-    async def get_scale_data(self) -> None:
         return None
 
     def clear_operation_context(self) -> None:

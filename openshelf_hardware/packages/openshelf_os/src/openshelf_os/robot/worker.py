@@ -33,7 +33,12 @@ from openshelf_os.robot.commands import (
     StoreItemCommand,
 )
 from openshelf_os.robot.status import (
-    CabinetDoorState, RobotCommandSuccessful, RobotResponse, SafetyStatus, ScaleStatus,
+    CabinetDoorState, RobotCommandSuccessful, RobotResponse, SafetyStatus,
+)
+from openshelf_os.scale_manager import (
+    SCALE_OCCUPIED_THRESHOLD_GRAMS,
+    SCALE_STATUS_FRESH_SECONDS,
+    ScaleStatus,
 )
 from openshelf_os.robot.models import (
     CrashReportArtifacts,
@@ -135,10 +140,6 @@ def log_io_box_guard(
 # merge every crash with the same exception and stack, across machines, into one issue.
 CRASH_INCIDENT_ERROR_TYPES = frozenset({"HardwareFault", "GripVerification"})
 
-SCALE_OCCUPIED_THRESHOLD_GRAMS = IO_BOX_OCCUPIED_THRESHOLD_GRAMS
-SCALE_POLL_INTERVAL_SECONDS = 1.0
-SCALE_STATUS_FRESH_SECONDS = 3.0
-SCALE_WEIGHT_PUBLISH_DELTA_GRAMS = 1.0
 SCALE_PRE_RETRIEVE_READ_TIMEOUT_SECONDS = 2.0
 IO_BOX_OCCUPIED_ERROR = "The IO box is not empty. Take the item off the scale and wait for it to read empty."
 SCALE_UNREADABLE_ERROR = "Could not read the scale. Check its cable."
@@ -522,7 +523,6 @@ class RobotWorker:
         self._held_operation: Optional[QueuedOperation] = None
         self._scheduled_home_failed = False
         self._worker_task: Optional[asyncio.Task] = None
-        self._scale_poll_task: Optional[asyncio.Task] = None
         self._estop_monitor_task: Optional[asyncio.Task] = None
         self._estop_subscription: Any = None
         self._estop_poll_wakeup: Optional[asyncio.Event] = None
@@ -546,10 +546,6 @@ class RobotWorker:
         self._barcode_task: Optional[asyncio.Task] = None
         self._latest_status_payload: Optional[str] = None
         self._last_published_safety: Optional[str] = None
-        self._latest_scale_status: Optional[ScaleStatus] = None
-        self._latest_scale_status_monotonic: Optional[float] = None
-        self._latest_scale_status_generation: Optional[int] = None
-        self._last_published_scale_key: Optional[str] = None
         self._curtain_blocked: Optional[bool] = None
         self._door_open: Optional[bool] = None
         self._cabinet_doors: Optional[Dict[str, bool]] = None
@@ -616,32 +612,17 @@ class RobotWorker:
     async def get_scale_data(self) -> ScaleReading:
         return await self._robot.get_scale_data()
 
+    def _scale_status(self) -> ScaleStatus:
+        """The scale part of the published status; disabled when the machine has no scale."""
+        return self._robot.scale_manager.status
+
     def get_cached_scale_status(self, max_age_s: float = SCALE_STATUS_FRESH_SECONDS) -> Optional[ScaleStatus]:
-        if self._latest_scale_status is None or self._latest_scale_status_monotonic is None:
-            return None
-
-        if time.monotonic() - self._latest_scale_status_monotonic > max_age_s:
-            return None
-
-        # A zero or calibration since the sample makes it stale, even if it is recent.
-        if self._latest_scale_status_generation != self._robot.scale_generation():
-            return None
-
-        if self._latest_scale_status.available is False:
-            return None
-
-        if self._latest_scale_status.stable is False:
-            return None
-
-        if self._latest_scale_status.weight_grams is None:
-            return None
-        return self._latest_scale_status
+        """The polled status if usable for an occupancy check; see `ScaleManager.cached_status`."""
+        return self._robot.scale_manager.cached_status(max_age_s)
 
     def get_cached_scale_status_age_s(self) -> Optional[float]:
         """Seconds since the cached scale status was sampled, for guard logs."""
-        if self._latest_scale_status_monotonic is None:
-            return None
-        return time.monotonic() - self._latest_scale_status_monotonic
+        return self._robot.scale_manager.cached_status_age_s()
 
     async def get_scale_calibration_status(self) -> ScaleCalibrationState:
         return await self._robot.get_scale_calibration_status()
@@ -711,87 +692,6 @@ class RobotWorker:
     def _invariant_mode(self, name: str) -> str:
         invariants = getattr(getattr(self._robot, "_tool", None), "motion_invariants", None)
         return "off" if invariants is None else getattr(invariants, name, "off")
-
-    def _build_scale_status_from_data(self, data: ScaleReading) -> ScaleStatus:
-        weight_grams = data.absolute_weight
-
-        return ScaleStatus(
-            enabled=True,
-            available=True,
-            weight_grams=weight_grams,
-            stable=data.status.stable,
-            valid=data.status.valid,
-            overload=data.status.overload,
-            zero=data.status.zero,
-            occupied=weight_grams > SCALE_OCCUPIED_THRESHOLD_GRAMS,
-            threshold_grams=SCALE_OCCUPIED_THRESHOLD_GRAMS,
-            decimal_position=data.decimal_position,
-            updated_at=datetime.now(timezone.utc).isoformat(),
-        )
-
-    def _build_scale_error_status(self) -> ScaleStatus:
-        return ScaleStatus(
-            enabled=True,
-            available=False,
-            occupied=False,
-            threshold_grams=SCALE_OCCUPIED_THRESHOLD_GRAMS,
-            updated_at=datetime.now(timezone.utc).isoformat(),
-            error=SCALE_UNREADABLE_ERROR,
-            error_code="scale_unreadable",
-        )
-
-    def _scale_publish_key(self, scale_status: ScaleStatus) -> str:
-        payload = scale_status.model_dump(mode="json")
-        payload.pop("updated_at", None)
-
-        weight_grams = scale_status.weight_grams
-        payload.pop("weight_grams", None)
-        payload["weight_bucket"] = (
-            None
-            if weight_grams is None
-            else round(weight_grams / SCALE_WEIGHT_PUBLISH_DELTA_GRAMS)
-        )
-
-        return json.dumps(payload, sort_keys=True)
-
-    async def _refresh_scale_status(self) -> bool:
-        try:
-            generation = self._robot.scale_generation()
-            data = await self._robot.get_scale_data()
-            scale_status = self._build_scale_status_from_data(data)
-            if scale_status.stable is False:
-                return False
-            self._latest_scale_status = scale_status
-            self._latest_scale_status_monotonic = time.monotonic()
-            self._latest_scale_status_generation = generation
-        except Exception as err:
-            # Polled every tick: log the failure when the scale goes down, not on every read.
-            previous = self._latest_scale_status
-            if previous is None or previous.error is None:
-                logger.warning("Scale read failed", exc_info=err)
-            scale_status = self._build_scale_error_status()
-            self._latest_scale_status = scale_status
-            self._latest_scale_status_monotonic = time.monotonic()
-        scale_key = self._scale_publish_key(scale_status)
-
-        if scale_key == self._last_published_scale_key:
-            return False
-
-        self._last_published_scale_key = scale_key
-        return True
-
-    async def _poll_scale_status(self) -> None:
-        while self._running is True:
-            try:
-                should_publish = await self._refresh_scale_status()
-                if should_publish is True:
-                    await self._publish_status()
-            except asyncio.CancelledError:
-                raise
-            except Exception as err:
-                logger.warning("Scale poll failed: %s", err)
-
-            await asyncio.sleep(SCALE_POLL_INTERVAL_SECONDS)
 
     def get_scanner_status(self) -> Dict[str, Any]:
         return {
@@ -2024,7 +1924,7 @@ class RobotWorker:
             )
             robot_status.io_door_open = self._door_open
             robot_status.safety = SafetyStatus(**self.get_safety_status())
-            robot_status.scale = self._latest_scale_status
+            robot_status.scale = self._scale_status()
         status: WorkerStatusWithQueue
 
         pending_count, queued_ops = await self._get_pending_messages_info()
@@ -2192,7 +2092,7 @@ class RobotWorker:
         # The raw sensor counts even when a bypass dropped the cabinet from the safety sources.
         if (self._cabinet_doors or {}).get("open") is True:
             return False
-        scale = self._latest_scale_status
+        scale = self._scale_status()
         return self._door_open is not True and (scale is None or scale.occupied is not True)
 
     async def _start_scheduled_home(self) -> bool:
@@ -2366,17 +2266,10 @@ class RobotWorker:
             except asyncio.CancelledError:
                 pass
             self._worker_task = None
-        if self._scale_poll_task:
-            self._scale_poll_task.cancel()
-            try:
-                await self._scale_poll_task
-            except asyncio.CancelledError:
-                pass
-            self._scale_poll_task = None
         await self._stop_estop_monitor()
         logger.info("Creating process_commands task")
         self._worker_task = asyncio.create_task(self.process_commands())
-        self._scale_poll_task = asyncio.create_task(self._poll_scale_status())
+        await self._robot.scale_manager.start(on_change=self._publish_status)
         await self._start_estop_monitor()
         logger.info("Task created: %s", self._worker_task)
         await self.refresh_tray_on_tool()
@@ -2405,14 +2298,8 @@ class RobotWorker:
         logger.info("Shutting down robot worker")
         self._running = False
 
-        if self._scale_poll_task:
-            logger.info("Stopping scale poll")
-            self._scale_poll_task.cancel()
-            try:
-                await self._scale_poll_task
-            except asyncio.CancelledError:
-                pass
-            self._scale_poll_task = None
+        logger.info("Stopping scale poll")
+        await self._robot.scale_manager.stop()
 
         await self._stop_estop_monitor()
 

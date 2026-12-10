@@ -53,8 +53,8 @@ from hardware.scale.scale_configs import (
     ScaleRawRegisters,
     ScaleStatusFlags,
 )
+from openshelf_os.scale_manager import SCALE_OCCUPIED_THRESHOLD_GRAMS
 from openshelf_os.robot.worker import (
-    SCALE_OCCUPIED_THRESHOLD_GRAMS,
     TRAY_ON_TOOL_ALLOWED_COMMANDS,
     RobotWorker,
     axis_named_in,
