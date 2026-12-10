@@ -49,6 +49,13 @@ def test_device_pin_disabled_without_a_key(
 	assert device_pin_matches(TEST_PIN, now=TEST_WINDOW * 60) is False
 
 
+def test_device_pin_rejects_non_ascii_digit_strings(device_pin_env: None) -> None:
+	# Four-character non-ASCII digit strings used to reach hmac.compare_digest
+	# and raise TypeError (unhandled 500, no record_failure); they must be False.
+	assert device_pin_matches("\u0660\u0661\u0662\u0663") is False  # Arabic-Indic digits
+	assert device_pin_matches("\u00b2\u00b2\u00b2\u00b2") is False  # superscript two
+
+
 @pytest.mark.asyncio
 async def test_device_pin_logs_in_as_the_hidden_recovery_account(
 	unauthenticated_client: httpx.AsyncClient,

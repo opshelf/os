@@ -52,7 +52,13 @@ def _read_file(env_name: str, default_path: str) -> Optional[bytes]:
 
 def device_pin_matches(candidate: str, now: Optional[float] = None) -> bool:
 	"""True when candidate is this device's PIN for the current one-minute window."""
-	if len(candidate) != 4 or candidate.isdigit() is False:
+	# Only ASCII decimal digits: isdigit() also accepts non-ASCII digit strings
+	# (Arabic-Indic, superscripts), which hmac.compare_digest rejects with TypeError.
+	if (
+		len(candidate) != 4
+		or candidate.isascii() is False
+		or candidate.isdecimal() is False
+	):
 		return False
 	key = _read_file(KEY_PATH_ENV, DEFAULT_KEY_PATH)
 	if key is None or not key:
