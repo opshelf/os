@@ -137,6 +137,7 @@ export const ZH_ERRORS: Record<string, string> = {
 	'power_cycle_failed': '设备无法对该部件断电重启。检查其电源轨设置。',
 	'power_rail_not_configured': '该设备未配置该电源轨。',
 	'queue_full': '机器人忙碌。等待当前移动完成。',
+	'recovery_user_missing': '该设备缺少恢复账户。',
 	'reference_cell_missing': '该侧没有手动校准的参考仓位。勾选保留手动后先校准其左下角仓位。',
 	'refresh_token_invalid': '登录已过期。重新登录。',
 	'relay_identity_unavailable': '中继服务身份不可用。',
