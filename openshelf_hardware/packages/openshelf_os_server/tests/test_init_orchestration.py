@@ -1,4 +1,5 @@
 import asyncio
+from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
@@ -7,7 +8,13 @@ import openshelf_os_server.core.robot as robot_module
 import openshelf_os_server.main as main_module
 import pytest
 from openshelf_os.operating_mode import OperatingMode
+from openshelf_os_server.core.auth import AuthService
 from openshelf_os_server.core.init_progress import get_init_tracker
+from openshelf_os_server.core.login import resolve_identifier
+from openshelf_os_server.database.models import AuditLog, Role, User
+from openshelf_os_server.database.session import AsyncSessionLocal
+from openshelf_os_server.settings import RECOVERY_SYSTEM_USER_EMAIL, get_settings
+from sqlalchemy import delete, func, select
 
 
 @pytest.mark.anyio
@@ -336,3 +343,95 @@ async def test_robot_initialization_blocks_startup_scans_before_worker_exposure(
     ]
     assert worker.return_enqueued is False
     assert robot_module.robot_worker is worker
+
+
+@pytest.mark.anyio
+async def test_recovery_user_repair_matches_reserved_email_case_insensitively(
+    seeded_db: AsyncGenerator[None, None],
+) -> None:
+    # EmailStr preserves local-part case and pre-branch uniqueness was case-sensitive,
+    # so a field database can hold a person-owned "Recovery@opshelf.com" row next to
+    # the reserved address. The startup repair must find it case-insensitively and
+    # repair it in place: an exact-match lookup would miss that row and seed the
+    # canonical lowercase row, and the case-duplicate pair would make
+    # resolve_identifier raise MultipleResultsFound, breaking that person's sign-in
+    # and every device-PIN break-glass login.
+    variant_email = "Recovery@opshelf.com"
+    seeded_pin = "4321"
+    settings = get_settings()
+    auth = AuthService(settings.auth.jwt_secret, settings.auth.jwt_algorithm)
+
+    async with AsyncSessionLocal() as db:
+        # Random-order runs can leave recovery-address rows behind; audit rows
+        # referencing a user must be deleted first.
+        leftover_ids = list(
+            (
+                await db.execute(
+                    select(User.id).where(
+                        func.lower(User.email) == RECOVERY_SYSTEM_USER_EMAIL
+                    )
+                )
+            ).scalars()
+        )
+        for row_id in leftover_ids:
+            await db.execute(delete(AuditLog).where(AuditLog.user_id == row_id))
+            await db.execute(delete(User).where(User.id == row_id))
+        operator_role_id = (
+            await db.execute(select(Role.id).where(Role.name == "operator"))
+        ).scalar_one()
+        admin_role_id = (
+            await db.execute(select(Role.id).where(Role.name == "admin"))
+        ).scalar_one()
+        db.add(
+            User(
+                email=variant_email,
+                first_name="Former",
+                last_name="Owner",
+                pin_hash=auth.hash_pin(seeded_pin),
+                role_id=operator_role_id,
+                is_active=True,
+                is_system=False,
+            )
+        )
+        await db.commit()
+        seeded_id = (
+            await db.execute(select(User.id).where(User.email == variant_email))
+        ).scalar_one()
+
+    try:
+        await main_module._ensure_recovery_user()
+
+        async with AsyncSessionLocal() as db:
+            matches = (
+                await db.execute(
+                    select(User).where(
+                        func.lower(User.email) == RECOVERY_SYSTEM_USER_EMAIL
+                    )
+                )
+            ).scalars().all()
+            assert len(matches) == 1  # repaired in place, no case-duplicate seeded
+            repaired = matches[0]
+            assert repaired.id == seeded_id
+            assert repaired.is_system is True
+            assert repaired.is_active is True
+            assert repaired.role_id == admin_role_id
+            assert auth.verify_pin(seeded_pin, repaired.pin_hash) is False
+
+            # Sign-in resolution must now succeed instead of raising
+            # MultipleResultsFound over two case-duplicate rows.
+            resolved = await resolve_identifier(db, variant_email)
+            assert resolved is not None
+            assert resolved.id == seeded_id
+    finally:
+        async with AsyncSessionLocal() as db:
+            row_id = (
+                await db.execute(
+                    select(User.id).where(
+                        func.lower(User.email) == RECOVERY_SYSTEM_USER_EMAIL
+                    )
+                )
+            ).scalar_one_or_none()
+            if row_id is not None:
+                await db.execute(delete(AuditLog).where(AuditLog.user_id == row_id))
+                await db.execute(delete(User).where(User.id == row_id))
+            await db.commit()

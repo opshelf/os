@@ -49,7 +49,7 @@ from sentry_sdk.integrations.fastapi import FastApiIntegration
 from sentry_sdk.integrations.logging import LoggingIntegration
 from sentry_sdk.integrations.starlette import StarletteIntegration
 from sentry_sdk.transport import HttpTransport
-from sqlalchemy import create_engine, inspect, select
+from sqlalchemy import create_engine, func, inspect, select
 from sqlalchemy.pool import NullPool
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
@@ -1027,8 +1027,13 @@ async def _ensure_recovery_user() -> None:
     APIs refuse system rows, so no identifier login can reach it.
     """
     async with AsyncSessionLocal() as db:
+        # Sign-in matches emails case-insensitively (core.login.resolve_identifier), so
+        # the repair must find pre-existing case variants of the reserved address. An
+        # exact match would miss a person-owned "Recovery@opshelf.com" row, seed the
+        # canonical lowercase row, and the case-duplicate pair would make login
+        # resolution raise MultipleResultsFound for both rows.
         result = await db.execute(
-            select(User).filter(User.email == RECOVERY_SYSTEM_USER_EMAIL)
+            select(User).filter(func.lower(User.email) == RECOVERY_SYSTEM_USER_EMAIL)
         )
         existing_user = result.scalar_one_or_none()
 
