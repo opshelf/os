@@ -462,11 +462,17 @@ async def test_device_pin_login_with_a_person_owned_recovery_row_returns_503(
 async def test_login_with_duplicate_email_rows_signs_in_as_the_oldest_row(
     unauthenticated_client: httpx.AsyncClient,
     caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
 ) -> None:
     # Sign-in matches emails case-insensitively while the stored unique index was
     # case-sensitive, so a field database can hold two active rows that one typed
     # address matches. The login must resolve the oldest row instead of answering
     # 500 db_error, and warn once with both ids and no credential value.
+    # Point DEVICE_PIN_KEY at a missing file (the file's missing-key convention)
+    # so device PINs stay disabled: the younger row's 401 leg then cannot depend
+    # on the host's ambient key minting newest_pin for the current window.
+    monkeypatch.setenv("DEVICE_PIN_KEY", str(tmp_path / "missing-key"))
     shared_email = "shared@opshelf.com"
     variant_email = "Shared@opshelf.com"
     oldest_pin, newest_pin = "1357", "2468"
@@ -518,8 +524,13 @@ async def test_login_with_duplicate_email_rows_signs_in_as_the_oldest_row(
         assert duplicates[0].user_ids == [oldest_id, newest_id]
         assert duplicates[0].count == 2
         # A login identifier is a credential: only ids and the count are logged.
-        assert shared_email not in caplog.text
-        assert variant_email not in caplog.text
+        # caplog.text renders only the event name (pytest.ini sets no log_format),
+        # so absence is checked over each record's dict, where structlog kwargs land.
+        assert all(
+            value not in f"{record.__dict__}"
+            for record in caplog.records
+            for value in (shared_email, variant_email)
+        )
 
         # The younger duplicate is never tried: its own PIN is a failed login.
         younger = await unauthenticated_client.post(
@@ -600,7 +611,7 @@ async def test_login_with_a_duplicated_login_barcode_signs_in_as_the_oldest_row(
         assert duplicates[0].user_ids == ids
         assert duplicates[0].count == 2
         # The scanned barcode is a credential: it never reaches the log line.
-        assert barcode not in caplog.text
+        assert all(barcode not in f"{record.__dict__}" for record in caplog.records)
     finally:
         async with AsyncSessionLocal() as db:
             for row_id in ids:
@@ -742,7 +753,7 @@ async def test_resolve_login_barcode_with_duplicate_rows_returns_oldest(
         assert duplicates[0].user_ids == ids
         assert duplicates[0].count == 2
         # The scanned barcode is a credential: it never reaches the log line.
-        assert barcode not in caplog.text
+        assert all(barcode not in f"{record.__dict__}" for record in caplog.records)
     finally:
         async with AsyncSessionLocal() as db:
             for row_id in ids:
