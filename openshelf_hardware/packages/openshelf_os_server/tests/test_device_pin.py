@@ -46,7 +46,10 @@ def device_pin_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setenv("DEVICE_ID", TEST_DEVICE_ID)
 
 
-DUPLICATE_BARCODE_EMAILS = ("oldest-duplicate@opshelf.com", "younger-duplicate@opshelf.com")
+DUPLICATE_BARCODE_EMAILS = (
+    "oldest-duplicate@opshelf.com",
+    "younger-duplicate@opshelf.com",
+)
 
 
 @pytest_asyncio.fixture
