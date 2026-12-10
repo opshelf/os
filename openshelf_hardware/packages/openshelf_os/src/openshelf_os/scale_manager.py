@@ -40,6 +40,8 @@ SCALE_WEIGHT_PUBLISH_DELTA_GRAMS = 1.0
 # How long an item put in the IO box gets to settle on the pan, and how often it is read.
 IO_BOX_WEIGH_TIMEOUT_SECONDS = 15.0
 IO_BOX_WEIGH_POLL_SECONDS = 0.1
+# How long a scan's scale zero waits for a stable reading before giving up.
+SCALE_ZERO_ON_SCAN_TIMEOUT_SECONDS = 2.0
 
 
 class ScaleStatus(BaseModel):
@@ -76,6 +78,8 @@ class ScaleManager:
         self._scale = Scale(controller, unit_id)
         self._bus_ready = True
         self._generation = 0
+        # Zeroes and calibrations running now; `zero_if_empty` stays out of their way.
+        self._readings_changing = 0
         self._status: ScaleStatus | None = None
         self._status_monotonic: float | None = None
         self._status_generation: int | None = None
@@ -173,14 +177,19 @@ class ScaleManager:
             await asyncio.sleep(IO_BOX_WEIGH_POLL_SECONDS)
 
     async def zero_if_empty(self, timeout_s: float) -> str:
-        """Zero the scale when it settles reading empty; for a box the robot has just emptied.
+        """Zero the scale when it settles reading empty, before the next item goes in.
 
         Zeroes when the stable signed weight is at most the occupancy threshold. A negative
         reading always qualifies: it means less on the pan than at the last zero, so that zero
         was taken with something on the pan. Anything heavier is left alone, since zeroing it
         would hide a real load from the IO box guards. Never raises; returns what happened:
-        `zeroed`, `occupied`, `unsettled` or `failed`.
+        `zeroed`, `occupied`, `unsettled`, `busy` (a zero or calibration is already running)
+        or `failed`. Callers decide how loudly to report an outcome.
         """
+        if self._readings_changing > 0:
+            LOG.info("Scale zero skipped: a zero or calibration is running")
+            return "busy"
+
         try:
             data, _ = await self._read_stable(timeout_s)
         except TimeoutError:
@@ -191,7 +200,7 @@ class ScaleManager:
             return "failed"
 
         if data.weight > SCALE_OCCUPIED_THRESHOLD_GRAMS:
-            LOG.warning("Scale zero skipped: the emptied IO box still reads a load", extra={"weight_grams": data.weight})
+            LOG.info("Scale zero skipped: the IO box reads a load", extra={"weight_grams": data.weight})
             return "occupied"
 
         try:
@@ -221,9 +230,11 @@ class ScaleManager:
     def _changes_readings(self) -> Iterator[None]:
         """Advance the reading generation when an operation that changes readings starts and ends."""
         self._generation += 1
+        self._readings_changing += 1
         try:
             yield
         finally:
+            self._readings_changing -= 1
             self._generation += 1
 
     async def zero(self) -> bool:

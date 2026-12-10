@@ -1690,7 +1690,9 @@ class Robot:
         except Exception as exc:
             self._logger.warning("Scale zero after io_pick failed", exc_info=exc)
             return
-        self._logger.info("Scale zero after io_pick", extra={"outcome": outcome})
+        # The robot just emptied the box: a load or a failed zero here is worth a look.
+        level = logging.WARNING if outcome in ("occupied", "failed") else logging.INFO
+        self._logger.log(level, "Scale zero after io_pick", extra={"outcome": outcome})
 
     async def _close_io_box_and_return(self, coord: AxisCoordinate, *, expect_occupied: bool, phase: str) -> None:
         """Close the door while the gantry returns, with the outcome check in front (enforce: no

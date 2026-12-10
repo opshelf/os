@@ -313,7 +313,7 @@
 	"scale_tare_failed": "The scale could not be zeroed. Check that it is empty and steady, then zero it again.",
 	"scale_unreadable": "Could not read the scale. Check its cable.",
 	"scale_weight_command_failed": "The scale did not take the weight calibration command. Check its cable, then calibrate again.",
-	"scale_weight_failed": "The scale rejected the weight calibration. Check that the zero calibration succeeded and only the reference weight is on the scale, then calibrate again.",
+	"scale_weight_failed": "Failed weight calibration. Check that the zero calibration succeeded and only the reference weight is on the scale, then calibrate again.",
 	"scale_weight_timeout": "The scale weight calibration did not finish in time. Check that only the reference weight is on the scale, then calibrate again.",
 	"scale_zero_command_failed": "The scale did not take the zero calibration command. Check its cable, then calibrate again.",
 	"scale_zero_failed": "The scale rejected the zero calibration. Check that the scale is empty and steady, then calibrate again.",

@@ -409,7 +409,7 @@ class Scale:
             ),
             rejected=(
                 ScaleCalibrationErrorCode.WEIGHT_FAILED,
-                "The scale rejected the weight calibration. Check that the zero calibration succeeded and only the reference weight is on the scale, then calibrate again.",
+                "Failed weight calibration. Check that the zero calibration succeeded and only the reference weight is on the scale, then calibrate again.",
             ),
             timed_out=(
                 ScaleCalibrationErrorCode.WEIGHT_TIMEOUT,

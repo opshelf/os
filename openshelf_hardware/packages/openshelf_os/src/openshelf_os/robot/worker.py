@@ -6,52 +6,12 @@ import re
 import time
 import traceback
 import uuid
-import sentry_sdk
-
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager, contextmanager
 from datetime import datetime, timezone
-from typing import Optional, List, Any, Dict
-from openshelf_os import SIMULATED_FAULT_CONTEXT_KEY, SIMULATED_MOTOR_FAULT_PREFIX
-from openshelf_os.correlation import correlation_id_var
-from openshelf_os.faults import (
-    EXECUTION_ERROR_CODE,
-    WORKER_ERROR_CODE,
-    fault_failure,
-)
-from openshelf_os.robot.core import Robot
-from openshelf_os.tool import TOOL_AXES
-from openshelf_os.robot.commands import (
-    RobotCommands,
-    StopCommand,
-    HomeCommand,
-    RecoverCommand,
-    InitializeCommand,
-    DeliverTrayCommand,
-    RetrieveItemCommand,
-    StoreItemCommand,
-)
-from openshelf_os.robot.status import (
-    CabinetDoorState, RobotCommandSuccessful, RobotResponse, SafetyStatus,
-)
-from openshelf_os.scale_manager import (
-    SCALE_OCCUPIED_THRESHOLD_GRAMS,
-    SCALE_STATUS_FRESH_SECONDS,
-    ScaleStatus,
-)
-from openshelf_os.robot.models import (
-    CrashReportArtifacts,
-    CrashReportAttachment,
-    QueuedOperation,
-    WorkerError,
-    WorkerStatusWithQueue,
-)
-from openshelf_os.barcode_service import (
-    DEFAULT_BARCODE_PORT,
-    BarcodeService,
-    SCANNER_HID_MODE_REASON,
-    describe_missing_scanner,
-)
+from typing import Any, Dict, List, Optional
+
+import sentry_sdk
 from hardware.exceptions import MotorSafetyStopError
 from hardware.scale.scale_configs import (
     ScaleCalibrationParams,
@@ -60,16 +20,61 @@ from hardware.scale.scale_configs import (
     ScaleDivision,
     ScaleReading,
 )
+
+from openshelf_os import SIMULATED_FAULT_CONTEXT_KEY, SIMULATED_MOTOR_FAULT_PREFIX
+from openshelf_os.barcode_service import (
+    DEFAULT_BARCODE_PORT,
+    SCANNER_HID_MODE_REASON,
+    BarcodeService,
+    describe_missing_scanner,
+)
+from openshelf_os.correlation import correlation_id_var
 from openshelf_os.exceptions import (
     GripVerificationError,
     MotionInvariantError,
     MotorError,
     MovementError,
     RotationClearanceError,
-    YAxisClearanceError,
     ToolError,
     TrayOnToolError,
+    YAxisClearanceError,
 )
+from openshelf_os.faults import (
+    EXECUTION_ERROR_CODE,
+    WORKER_ERROR_CODE,
+    fault_failure,
+)
+from openshelf_os.robot.commands import (
+    DeliverTrayCommand,
+    HomeCommand,
+    InitializeCommand,
+    RecoverCommand,
+    RetrieveItemCommand,
+    RobotCommands,
+    StopCommand,
+    StoreItemCommand,
+)
+from openshelf_os.robot.core import Robot
+from openshelf_os.robot.models import (
+    CrashReportArtifacts,
+    CrashReportAttachment,
+    QueuedOperation,
+    WorkerError,
+    WorkerStatusWithQueue,
+)
+from openshelf_os.robot.status import (
+    CabinetDoorState,
+    RobotCommandSuccessful,
+    RobotResponse,
+    SafetyStatus,
+)
+from openshelf_os.scale_manager import (
+    SCALE_OCCUPIED_THRESHOLD_GRAMS,
+    SCALE_STATUS_FRESH_SECONDS,
+    SCALE_ZERO_ON_SCAN_TIMEOUT_SECONDS,
+    ScaleStatus,
+)
+from openshelf_os.tool import TOOL_AXES
 
 logger = logging.getLogger(__name__)
 
@@ -527,6 +532,7 @@ class RobotWorker:
         self._estop_poll_wakeup: Optional[asyncio.Event] = None
         self._current_task: Optional[asyncio.Task] = None
         self._background_tasks: set[asyncio.Task[Any]] = set()
+        self._scale_zero_on_scan_task: asyncio.Task[Any] | None = None
         self._terminalization_lock = asyncio.Lock()
         self._interruption_generation = 0
         self._latest_interruption_reason: Optional[str] = None
@@ -1446,6 +1452,11 @@ class RobotWorker:
             async for code in self._barcode:
                 logger.info("Received barcode: %s", code)
                 try:
+                    self._start_scale_zero_on_scan()
+                except Exception as zero_error:
+                    # A scale problem must never stop the scanner.
+                    logger.warning("Scale zero on scan could not start", exc_info=zero_error)
+                try:
                     await self.publish_event({"kind": "label_scanned", "payload": code})
                 except Exception as publish_error:  # pragma: no cover - hardware dependent
                     logger.warning("Barcode event publish error: %s", publish_error, exc_info=publish_error)
@@ -1468,6 +1479,27 @@ class RobotWorker:
                 ),
                 exc=bridge_error,
             )
+
+    def _start_scale_zero_on_scan(self) -> None:
+        """Zero the scale in the background after a scan, if the IO box reads empty.
+
+        A scan usually comes just before an item goes into the IO box, so this is the last
+        moment the pan is known to be empty. It never delays the scan event, and it is skipped
+        while a command runs or waits, since the tool may be in the box or about to be, and
+        while an earlier scan's zero is still running. `zero_if_empty` leaves any load alone.
+        """
+        if self._scale_zero_on_scan_task is not None and self._scale_zero_on_scan_task.done() is False:
+            return
+        if self._current_command is not None or len(self._queued_commands) > 0:
+            logger.info("Scale zero on scan skipped: the robot is busy")
+            return
+        self._scale_zero_on_scan_task = self._track_background_task(
+            self._zero_scale_on_scan(), name="scale-zero-on-scan"
+        )
+
+    async def _zero_scale_on_scan(self) -> None:
+        outcome = await self._robot.scale_manager.zero_if_empty(SCALE_ZERO_ON_SCAN_TIMEOUT_SECONDS)
+        logger.info("Scale zero on scan", extra={"outcome": outcome})
 
     def _snapshot_command(
         self,

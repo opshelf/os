@@ -222,3 +222,33 @@ async def test_zero_if_empty_never_zeroes_a_load_but_clears_a_bad_zero(weight, o
 
     assert await manager.zero_if_empty(timeout_s=1.0) == outcome
     assert (zero_calls == 1) is zeroed
+
+
+@pytest.mark.asyncio
+async def test_zero_if_empty_never_zeroes_during_a_calibration():
+    # A zero written mid-calibration would shift the point the module is recording.
+    manager, fake = _manager([_reading(0.0)])
+    started = asyncio.Event()
+    finish = asyncio.Event()
+    zero_calls = 0
+
+    async def calibrate_zero(timeout: float = 5.0) -> ScaleCalibrationResult:
+        started.set()
+        await finish.wait()
+        return ScaleCalibrationResult(success=True)
+
+    async def zero() -> bool:
+        nonlocal zero_calls
+        zero_calls += 1
+        return True
+
+    fake.calibrate_zero = calibrate_zero
+    fake.zero = zero
+    calibration = asyncio.create_task(manager.calibrate_zero())
+    await started.wait()
+
+    assert await manager.zero_if_empty(timeout_s=1.0) == "busy"
+    assert zero_calls == 0
+
+    finish.set()
+    await calibration
