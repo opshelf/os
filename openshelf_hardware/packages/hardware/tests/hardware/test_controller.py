@@ -255,3 +255,32 @@ async def test_a_stop_takes_the_port_ahead_of_queued_reads():
 
     assert order == ["stop", "read-1", "read-2"]
     assert lock.locked() is False
+
+
+async def test_a_held_unit_waits_while_other_units_keep_the_port():
+    # A homing drive is held through its alarm-32 trip; the gripper's carry reads must go
+    # straight through meanwhile instead of queueing behind it.
+    sent: dict[int, float] = {}
+    ok_result = Mock(isError=Mock(return_value=False), registers=[0])
+
+    async def read_holding_registers(*, device_id, **_kwargs):
+        sent[device_id] = time.monotonic()
+        return ok_result
+
+    client = AsyncMock()
+    client.connected = True
+    client.read_holding_registers = read_holding_registers
+    controller = SharedModbusController("/dev/ttyUSB0", 9600)
+    controller.client = client
+
+    started = time.monotonic()
+    controller.hold_unit(31, 0.2)
+    assert controller.is_unit_busy(31) is True
+    await asyncio.gather(
+        controller.read_register_block(31, 0x1003, 1, attempts=1),
+        controller.read_register_block(9, 0x07D0, 1, attempts=1),
+    )
+
+    assert sent[9] - started < 0.05
+    assert sent[31] - started >= 0.2
+    assert controller.is_unit_busy(31) is False

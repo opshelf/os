@@ -1,4 +1,5 @@
 import asyncio
+import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
@@ -314,3 +315,115 @@ async def test_homing_seek_stops_once_it_turns_past_the_full_travel(mock_control
     assert motor._home_guard_trip == "overtravel"
     travelled_mm = motor._last_seen_raw_position / 10000 * 80.0
     assert 120.0 < travelled_mm <= 136.0
+
+
+def _unit_holds(controller):
+    """Give the mock controller the real hold semantics: hold_unit sets a deadline per unit."""
+    held: dict[int, float] = {}
+
+    def hold_unit(unit_id, seconds):
+        held[unit_id] = max(held.get(unit_id, 0.0), time.monotonic() + seconds)
+
+    controller.hold_unit = Mock(side_effect=hold_unit)
+    controller.is_unit_busy = Mock(side_effect=lambda unit_id: held.get(unit_id, 0.0) > time.monotonic())
+    return held
+
+
+def _door_seek(controller, *, hold_s, positions, engaged_from_mm=2.0):
+    """A homing seek onto its switch and stop: alarm 32 shows only once the hold is armed (the
+    drive trips at its stop), and every bus read is timestamped."""
+    motor = Motor(
+        controller,
+        make_motor_params(motor_id=31),
+        home_limit_input=Mock(read=Mock(side_effect=lambda: (motor._cur_pos or 0.0) >= engaged_from_mm)),
+        home_trip_hold_s=hold_s,
+    )
+    reads: list[float] = []
+    queue = iter(positions)
+    last = {"pos": positions[0]}
+
+    async def did_get_position():
+        reads.append(time.monotonic())
+        last["pos"] = next(queue, last["pos"])
+        motor._cur_pos = last["pos"]
+        return motor._cur_pos
+
+    async def did_get_param(name):
+        reads.append(time.monotonic())
+        tripped = hold_s is None and (motor._cur_pos or 0.0) >= engaged_from_mm
+        return 32 if tripped or controller.hold_unit.called else 0
+
+    async def did_read_status(*_args):
+        reads.append(time.monotonic())
+        return 0
+
+    motor.get_position = AsyncMock(side_effect=did_get_position)
+    motor.get_param = AsyncMock(side_effect=did_get_param)
+    controller.read_holding_registers = AsyncMock(side_effect=did_read_status)
+    motor.stop = AsyncMock(return_value=MotorStatus.STOPPED)
+    return motor, reads
+
+
+@pytest.mark.asyncio
+async def test_homing_seek_sends_nothing_to_its_drive_through_the_trip_hold(mock_controller):
+    """lb4a-3's door trips alarm 32 ~0.13 s after its switch and then answers ~0.45 s late or not
+    at all; a read in that window held the shared motor bus 0.45-2 s every IO cycle."""
+    held = _unit_holds(mock_controller)
+    motor, reads = _door_seek(mock_controller, hold_s=0.3, positions=[0.0, 1.0, 2.0, 2.5])
+    motor._bus_watch_mode = "shadow"
+    motor._note_supervision_miss = Mock()
+
+    started = time.monotonic()
+    status = await motor.wait_for_move(timeout=5.0, homing=True)
+
+    assert status is MotorStatus.STOPPED
+    mock_controller.hold_unit.assert_called_once_with(31, 0.3)
+    hold_until = held[31]
+    assert not [t for t in reads if hold_until - 0.3 < t < hold_until]
+    assert time.monotonic() - started >= 0.3
+    motor.stop.assert_awaited_once()
+    motor._note_supervision_miss.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_homing_seek_without_a_trip_hold_reads_straight_through(mock_controller):
+    _unit_holds(mock_controller)
+    motor, _reads = _door_seek(mock_controller, hold_s=None, positions=[0.0, 1.0, 2.0, 2.5])
+
+    status = await motor.wait_for_move(timeout=5.0, homing=True)
+
+    assert status is MotorStatus.STOPPED
+    mock_controller.hold_unit.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_trip_hold_waits_for_the_seek_to_move_on_its_switch(mock_controller):
+    """A seek that starts on its switch must read a position change first, or its alarm 32
+    after the hold would not count as the limit stop."""
+    _unit_holds(mock_controller)
+    motor, _reads = _door_seek(mock_controller, hold_s=0.3, positions=[5.0])
+
+    status = await motor.wait_for_move(timeout=0.2, homing=True)
+
+    assert status is MotorStatus.TIMEOUT
+    mock_controller.hold_unit.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_a_cancel_during_the_trip_hold_stops_the_seek_at_once(mock_controller):
+    _unit_holds(mock_controller)
+    motor, _reads = _door_seek(mock_controller, hold_s=5.0, positions=[0.0, 1.0, 2.0, 2.5])
+
+    task = asyncio.create_task(motor.wait_for_move(timeout=30.0, homing=True))
+    deadline = time.monotonic() + 2.0
+    while not mock_controller.hold_unit.called and time.monotonic() < deadline:
+        await asyncio.sleep(0.005)
+    assert mock_controller.hold_unit.called
+    cancelled_at = time.monotonic()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert time.monotonic() - cancelled_at < 0.2
+    motor.stop.assert_awaited_once()
+    assert motor.is_homed() is False

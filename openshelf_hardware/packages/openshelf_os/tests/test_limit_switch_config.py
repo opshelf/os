@@ -97,3 +97,23 @@ async def test_homing_a_motor_with_a_switch_still_requires_it_to_engage() -> Non
     assert isinstance(motor, Motor)
     with pytest.raises(MotorLimitError, match="s_lim_min"):
         await motor._verify_home_limit_engaged()
+
+
+def test_only_the_io_door_holds_its_drive_through_the_homing_trip() -> None:
+    # The door homes at the end of every IO cycle while Z carries a tray; its trip hold keeps
+    # that home off the shared bus. Tool axes trip up to ~1 s after their switches, past the
+    # door's hold, and home only when nothing is carried.
+    from types import SimpleNamespace
+
+    from openshelf_os.iobox import DOOR_HOME_TRIP_HOLD_S, IOBox
+
+    motors = c.Motors.model_validate([motor_entry("door", 31), motor_entry("stage", 3)])
+    gpio = FakeGpio()
+    iobox = IOBox(AsyncMock(), AsyncMock(), SimpleNamespace(motors=motors, scale=None, curtain=None), gpio=gpio)
+    stage = create_tool_motor(
+        AsyncMock(), motors, "stage", None, logging.getLogger("test"), gpio, home_limit_pin="s_lim_min"
+    )
+
+    assert iobox._md._home_trip_hold_s == DOOR_HOME_TRIP_HOLD_S
+    assert "io_lim_min" in gpio.requested
+    assert stage._home_trip_hold_s is None
