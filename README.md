@@ -164,6 +164,16 @@ every database gets the system user `developer@opshelf.com` (admin role, hidden 
 
 the dev ui never asks for the pin: behind the relay it signs in with the pin from the `opshelf_developer_pin` cookie the relay sets, and on a development or mock device reached directly it needs no sign-in.
 
+### recovery service account
+
+every database also gets the hidden system user `recovery@opshelf.com` (admin role, `is_system`, excluded from every user listing and the user apis). it authenticates only through the rotating device pin: its stored pin hash is random and never checked, and no identifier login can reach the row.
+
+the device pin is a 4-digit value derived from the shared fleet key and the device id, rotating every minute with no clock-skew tolerance, so a leaked pin stops working on the minute. the fleet dashboard shows the same value to engineers. the api reads the key from the file named by `DEVICE_PIN_KEY`, default `/run/secrets/fleet_key`, which compose mounts read-only; surrounding whitespace is stripped from the key file so a trailing newline does not change the pin.
+
+the startup repair owns the row on every start: it matches the reserved address case-insensitively, marks the row `is_system`, reactivates it, restores the admin role, resets the pin hash when a person ever owned the address, and canonicalizes the stored address. a database holding two case variants of the address is skipped and left for an operator to resolve.
+
+failure shapes: a device pin login that finds no active recovery account answers `503` with code `recovery_user_missing`. a missing, empty, or unreadable key disables the pin path entirely, normal logins stay unaffected, and the api logs `device_pin_key_unavailable` once per process. the key is re-read on every attempt, so a key provisioned later takes effect without a restart.
+
 ### relay service authentication
 
 The integration relay authenticates to a device with a unique opaque bearer token instead of a
