@@ -949,7 +949,7 @@ async def _ensure_recovery_user() -> None:
 				email=RECOVERY_SYSTEM_USER_EMAIL,
 				first_name="Recovery",
 				last_name="System",
-				pin_hash=ph.hash(secrets.token_urlsafe(32)),
+				pin_hash=_developer_pin_hash(ph, None),
 				role_id=admin_role.id,
 				is_active=True,
 				is_system=True,
