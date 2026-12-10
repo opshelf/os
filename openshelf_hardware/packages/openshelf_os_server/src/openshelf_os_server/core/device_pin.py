@@ -29,7 +29,7 @@ logger = get_logger(__name__)
 WINDOW_SECONDS = 60
 _MESSAGE_LABEL = "opshelf-device-pin-v1"
 KEY_PATH_ENV = "DEVICE_PIN_KEY"
-DEFAULT_KEY_PATH = "/etc/opshelf/fleet_key"
+DEFAULT_KEY_PATH = "/run/secrets/fleet_key"
 
 
 def current_window(epoch_seconds: Optional[float] = None) -> int:

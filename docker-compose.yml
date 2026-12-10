@@ -18,9 +18,15 @@ services:
       - /run/dbus/system_bus_socket:/run/dbus/system_bus_socket
       - /boot/firmware:/boot/firmware
       # Rotating recovery PIN verification (core/device_pin.py): the shared fleet
-      # key provisioning installs as the device SSH identity. On a machine without
-      # it the PIN path stays disabled and normal logins are unaffected.
-      - /root/.ssh/id_ed25519:/etc/opshelf/fleet_key:ro
+      # key provisioning installs as the device SSH identity. The bind target lives
+      # outside /etc/opshelf (mounted read-only above) because nesting a bind inside
+      # an already-mounted tree is fragile and can mask a provisioned
+      # /etc/opshelf/fleet_key, and with short-syntax volumes Docker creates a host
+      # directory when the source is missing, leaving the container a directory at
+      # the key path. /run/secrets is the conventional secrets location. On a
+      # machine without the key the PIN path stays disabled and normal logins are
+      # unaffected.
+      - /root/.ssh/id_ed25519:/run/secrets/fleet_key:ro
     environment:
       - ENV=${ENV:-dev}
       - MODBUS_TRACE=${MODBUS_TRACE:-false}
