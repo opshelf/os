@@ -274,6 +274,7 @@
 	"printer_unrecoverable_error": "The printer has an error it cannot recover from. Restart the printer.",
 	"printer_waiting_online": "The printer is waiting to come back online.",
 	"queue_full": "The robot is busy. Wait for the current move to finish.",
+	"recovery_user_missing": "The recovery user is missing on this machine.",
 	"reference_cell_missing": "That side has no hand-calibrated reference cell. Calibrate its bottom-left cell with keep manual ticked first.",
 	"refresh_token_invalid": "Your sign-in expired. Sign in again.",
 	"relay_identity_unavailable": "The relay service identity is not available.",

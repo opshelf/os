@@ -230,6 +230,7 @@ CODE_MESSAGES: dict[str, str] = {
 	"power_cycle_failed": "The machine could not power cycle that part. Check its power rail settings.",
 	"power_rail_not_configured": "That power rail is not configured on this machine.",
 	"queue_full": "The robot is busy. Wait for the current move to finish.",
+	"recovery_user_missing": "The recovery user is missing on this machine.",
 	"reference_cell_missing": "That side has no hand-calibrated reference cell. Calibrate its bottom-left cell with keep manual ticked first.",
 	"refresh_token_invalid": "Your sign-in expired. Sign in again.",
 	"relay_identity_unavailable": "The relay service identity is not available.",

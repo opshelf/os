@@ -12,7 +12,9 @@ from sqlalchemy.orm import selectinload
 from openshelf_os_server.sse import EventSourceResponse
 
 from ..core.auth import AuthService
+from ..core.device_pin import device_pin_matches
 from ..core.event_log import latest_robot_event_seq
+from ..core.logging_config import get_logger
 from ..core.login import (
 	credential_backoff_key,
 	login_backoff,
@@ -24,9 +26,11 @@ from ..core.login import (
 )
 from ..database.models import User
 from ..database.session import get_db
-from ..settings import get_settings
+from ..settings import RECOVERY_SYSTEM_USER_EMAIL, get_settings
 from .auth_deps import get_current_user
 from openshelf_os_server.errors import api_error, error_detail
+
+logger = get_logger(__name__)
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
 
@@ -180,7 +184,7 @@ async def stream_login_scans() -> EventSourceResponse:
     "/login/json",
     response_model=TokenResponse,
     summary="Log in with an identity and PIN",
-    responses=response_docs(errors=(401, 429)),
+    responses=response_docs(errors=(401, 429, 503)),
 )
 async def login_json(
 	payload: LoginRequest,
@@ -226,16 +230,40 @@ async def login_json(
 			headers={"Retry-After": str(retry_after)},
 		)
 
-	if not verify_pin_or_dummy(auth_service, payload.pin, user) or user is None:
-		retry_after = login_backoff.record_failure(backoff_key)
-		raise HTTPException(
-			status_code=status.HTTP_401_UNAUTHORIZED,
-			detail=error_detail("", "login_failed"),
-			headers={"Retry-After": str(retry_after)},
+	device_pin_ok = device_pin_matches(payload.pin)
+
+	if device_pin_ok:
+		# The rotating device PIN authenticates as the hidden recovery service
+		# account whatever identifier came with it, because that account never
+		# appears in the identity listings a regular user can pick from.
+		recovery_result = await db.execute(
+			select(User)
+			.options(selectinload(User.role), selectinload(User.access_level))
+			.filter(
+				User.email == RECOVERY_SYSTEM_USER_EMAIL,
+				User.is_active.is_(True),
+				User.is_system.is_(True),
+			)
 		)
+		user = recovery_result.scalar_one_or_none()
+		if user is None:
+			logger.warning("recovery_user_missing_on_device_pin_login")
+			raise api_error(
+				status.HTTP_503_SERVICE_UNAVAILABLE, "recovery_user_missing", ""
+			)
+	else:
+		if not verify_pin_or_dummy(auth_service, payload.pin, user) or user is None:
+			retry_after = login_backoff.record_failure(backoff_key)
+			raise HTTPException(
+				status_code=status.HTTP_401_UNAUTHORIZED,
+				detail=error_detail("", "login_failed"),
+				headers={"Retry-After": str(retry_after)},
+			)
 
 	login_backoff.record_success(backoff_key)
 	request.state.authenticated_user_id = user.id
+	if device_pin_ok:
+		logger.info("device_pin_login", user_id=user.id)
 
 	access_token = auth_service.create_access_token(
 		user_id=user.id,

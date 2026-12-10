@@ -58,6 +58,12 @@ DEVELOPER_PIN_ENV = "DEVELOPER_PIN"
 DEFAULT_DEVELOPER_PIN = "1111"
 _DEVELOPER_PIN_DEFAULT_MODES = frozenset({OperatingMode.development, OperatingMode.mock})
 
+# The hidden recovery service account. It authenticates only through the rotating
+# device PIN (core.device_pin), never through a stored credential, and every
+# public user listing filters it out with `is_system`. main._ensure_recovery_user
+# recreates it on every startup, like the developer user.
+RECOVERY_SYSTEM_USER_EMAIL = "recovery@opshelf.com"
+
 
 def configured_developer_pin(mode: OperatingMode) -> Optional[str]:
     """Return the PIN the developer user must have in `mode`, or None when the

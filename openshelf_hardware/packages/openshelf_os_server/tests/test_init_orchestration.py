@@ -56,6 +56,7 @@ async def test_lifespan_recovers_workflows_before_hardware_init_failure(monkeypa
     monkeypatch.setattr(main_module, "restore_cycle_test_inventory", AsyncMock(return_value=None))
     monkeypatch.setattr(main_module, "_ensure_default_role_permissions", AsyncMock())
     monkeypatch.setattr(main_module, "_ensure_developer_user", AsyncMock())
+    monkeypatch.setattr(main_module, "_ensure_recovery_user", AsyncMock())
     monkeypatch.setattr(main_module, "_apply_mode_transition", AsyncMock())
     monkeypatch.setattr(main_module.onboarding, "ensure_onboarding_state", AsyncMock())
     monkeypatch.setattr(main_module, "init_robot_worker", failed_hardware_initialization)

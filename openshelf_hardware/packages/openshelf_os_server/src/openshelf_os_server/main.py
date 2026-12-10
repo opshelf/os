@@ -97,6 +97,7 @@ from openshelf_os_server.routers import access_levels, audit, auth, cabinet, cal
 from openshelf_os_server.settings import (
 	DEFAULT_DEVELOPER_PIN,
 	DEVELOPER_SYSTEM_USER_EMAIL,
+	RECOVERY_SYSTEM_USER_EMAIL,
 	configured_developer_pin,
 	get_config_path,
 	get_config_store,
@@ -888,6 +889,59 @@ async def _ensure_developer_user() -> None:
 		logger.info("developer_user_created", email=DEVELOPER_SYSTEM_USER_EMAIL)
 
 
+async def _ensure_recovery_user() -> None:
+	"""Recreate the hidden recovery service account on every startup, so a machine
+	whose operator PINs are all unknown can still be recovered with the rotating
+	device PIN (see `core.device_pin`).
+
+	The account holds the admin role and `is_system`, which keeps it out of every
+	public user listing. Its stored PIN hash is random and never checked: the
+	device PIN path authenticates it without consulting `pin_hash`, and the user
+	APIs refuse system rows, so no identifier login can reach it.
+	"""
+	async with AsyncSessionLocal() as db:
+		result = await db.execute(
+			select(User).filter(User.email == RECOVERY_SYSTEM_USER_EMAIL)
+		)
+		existing_user = result.scalar_one_or_none()
+
+		if existing_user is not None:
+			changed = False
+			if existing_user.is_system is False:
+				existing_user.is_system = True
+				changed = True
+				logger.info("recovery_user_marked_system", email=RECOVERY_SYSTEM_USER_EMAIL)
+			if existing_user.is_active is False:
+				existing_user.is_active = True
+				changed = True
+				logger.info("recovery_user_activated", email=RECOVERY_SYSTEM_USER_EMAIL)
+			if changed is True:
+				await db.commit()
+			return
+
+		role_result = await db.execute(select(Role).filter(Role.name == "admin"))
+		admin_role = role_result.scalar_one_or_none()
+
+		if admin_role is None:
+			logger.warning("admin_role_not_found", action="skipping_recovery_user_creation")
+			return
+
+		ph = PasswordHasher()
+		db.add(
+			User(
+				email=RECOVERY_SYSTEM_USER_EMAIL,
+				first_name="Recovery",
+				last_name="System",
+				pin_hash=ph.hash(secrets.token_urlsafe(32)),
+				role_id=admin_role.id,
+				is_active=True,
+				is_system=True,
+			)
+		)
+		await db.commit()
+		logger.info("recovery_user_created", email=RECOVERY_SYSTEM_USER_EMAIL)
+
+
 async def _dev_auto_user_is_resolvable(email: str) -> bool:
 	"""Report whether the dev-mode fallback identity resolves to an active user.
 
@@ -1042,6 +1096,7 @@ async def _prepare_persistent_state(settings: Settings) -> None:
 	await _ensure_default_roles_and_access_levels()
 	await _ensure_default_role_permissions()
 	await _ensure_developer_user()
+	await _ensure_recovery_user()
 	if settings.auth.dev_mode and settings.auth.dev_auto_user:
 		await _ensure_dev_auto_user(settings.auth.dev_auto_user)
 		if await _dev_auto_user_is_resolvable(settings.auth.dev_auto_user) is False:
