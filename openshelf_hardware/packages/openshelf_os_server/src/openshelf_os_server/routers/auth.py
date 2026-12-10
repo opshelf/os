@@ -271,13 +271,19 @@ async def login_json(
             # identity listings a regular user can pick from.
             try:
                 user = await resolve_identifier(db, RECOVERY_SYSTEM_USER_EMAIL)
-            except MultipleResultsFound:
+            except MultipleResultsFound as exc:
                 # Both case variants of the reserved address survived the
                 # startup repair (it skips an ambiguous pair and leaves the
                 # rows untouched), so the recovery account is unusable on
-                # this device: take the missing-user path instead of letting
-                # the lookup crash into an unhandled 500.
-                user = None
+                # this device: answer the documented 503 with the exception
+                # chained, instead of letting the lookup crash into an
+                # unhandled 500.
+                logger.warning(
+                    "recovery_user_ambiguous_on_device_pin_login", exc_info=exc
+                )
+                raise api_error(
+                    status.HTTP_503_SERVICE_UNAVAILABLE, "recovery_user_missing", ""
+                ) from exc
             if user is None or user.is_system is not True:
                 logger.warning("recovery_user_missing_on_device_pin_login")
                 raise api_error(

@@ -280,12 +280,15 @@ async def test_device_pin_login_with_ambiguous_recovery_case_variants_returns_50
     unauthenticated_client: httpx.AsyncClient,
     device_pin_env: None,
     monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     # The startup repair skips an ambiguous pair of case variants of the
     # reserved address (it logs recovery_user_case_variants_ambiguous and
     # leaves the rows untouched), so a field database can hold both. The
     # break-glass recovery lookup must then answer the documented 503
-    # recovery_user_missing instead of crashing into a 500 db_error.
+    # recovery_user_missing instead of crashing into a 500 db_error, and the
+    # distinct ambiguous warning it logs must carry the traceback so the
+    # journal keeps it under the request's correlation id.
     monkeypatch.setattr(time, "time", lambda: TEST_WINDOW * 60 + 1)
     assert device_pin_matches(TEST_PIN) is True
 
@@ -298,7 +301,6 @@ async def test_device_pin_login_with_ambiguous_recovery_case_variants_returns_50
         operator_role_id = (
             await db.execute(select(Role.id).where(Role.name == "operator"))
         ).scalar_one()
-        seeded_ids: list[int] = []
         for email in (variant_email, RECOVERY_SYSTEM_USER_EMAIL):
             row = User(
                 email=email,
@@ -311,16 +313,34 @@ async def test_device_pin_login_with_ambiguous_recovery_case_variants_returns_50
             )
             db.add(row)
             await db.flush()
-            seeded_ids.append(row.id)
         await db.commit()
 
     try:
-        response = await unauthenticated_client.post(
-            "/api/auth/login/json",
-            json={"identifier": "admin@opshelf.com", "pin": TEST_PIN},
-        )
+        with caplog.at_level(
+            logging.WARNING, logger="openshelf_os_server.routers.auth"
+        ):
+            response = await unauthenticated_client.post(
+                "/api/auth/login/json",
+                json={"identifier": "admin@opshelf.com", "pin": TEST_PIN},
+            )
         assert response.status_code == 503
         assert response.json()["detail"]["code"] == "recovery_user_missing"
+        ambiguous = [
+            record
+            for record in caplog.records
+            if record.getMessage()
+            == "recovery_user_ambiguous_on_device_pin_login"
+        ]
+        assert len(ambiguous) == 1
+        assert "Traceback (most recent call last)" in ambiguous[0].exception
+        # The missing-user warning claims the wrong thing while two rows
+        # exist; only the genuinely missing or non-system case logs it.
+        missing = [
+            record
+            for record in caplog.records
+            if record.getMessage() == "recovery_user_missing_on_device_pin_login"
+        ]
+        assert missing == []
     finally:
         async with AsyncSessionLocal() as db:
             await _clear_recovery_rows(db)
