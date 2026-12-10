@@ -94,9 +94,7 @@ async def duplicate_login_barcode() -> AsyncGenerator[
             await db.execute(delete(AuditLog).where(AuditLog.user_id == row_id))
             await db.execute(delete(User).where(User.id == row_id))
         await db.execute(
-            text(
-                "CREATE UNIQUE INDEX ix_users_login_barcode ON users (login_barcode)"
-            )
+            text("CREATE UNIQUE INDEX ix_users_login_barcode ON users (login_barcode)")
         )
         await db.commit()
 

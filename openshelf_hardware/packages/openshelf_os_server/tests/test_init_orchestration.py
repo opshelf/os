@@ -31,9 +31,7 @@ async def _clear_recovery_rows(db: AsyncSession) -> None:
     The match is case-insensitive because a field database can hold
     person-owned case variants of the reserved address.
     """
-    await _clear_user_rows(
-        db, RECOVERY_SYSTEM_USER_EMAIL, case_insensitive=True
-    )
+    await _clear_user_rows(db, RECOVERY_SYSTEM_USER_EMAIL, case_insensitive=True)
 
 
 async def _clear_user_rows(
@@ -49,13 +47,9 @@ async def _clear_user_rows(
     own address before seeding and again in its teardown.
     """
     predicate = (
-        func.lower(User.email) == email
-        if case_insensitive
-        else User.email == email
+        func.lower(User.email) == email if case_insensitive else User.email == email
     )
-    row_ids = list(
-        (await db.execute(select(User.id).where(predicate))).scalars()
-    )
+    row_ids = list((await db.execute(select(User.id).where(predicate))).scalars())
     for row_id in row_ids:
         await db.execute(delete(AuditLog).where(AuditLog.user_id == row_id))
         await db.execute(delete(User).where(User.id == row_id))
