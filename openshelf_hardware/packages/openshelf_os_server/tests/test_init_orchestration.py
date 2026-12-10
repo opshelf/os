@@ -28,34 +28,33 @@ from sqlalchemy.ext.asyncio import AsyncSession
 async def _clear_recovery_rows(db: AsyncSession) -> None:
     """Delete every user row for the reserved recovery address.
 
-    Audit rows referencing a user must be deleted first (users.id is an FK),
-    and the match is case-insensitive because a field database can hold
-    person-owned case variants of the reserved address. The session-scoped
-    seeded_db fixture never resets users, so each recovery test clears
-    leftover rows before seeding and again in its teardown.
+    The match is case-insensitive because a field database can hold
+    person-owned case variants of the reserved address.
     """
-    leftover_ids = list(
-        (
-            await db.execute(
-                select(User.id).where(
-                    func.lower(User.email) == RECOVERY_SYSTEM_USER_EMAIL
-                )
-            )
-        ).scalars()
+    await _clear_user_rows(
+        db, RECOVERY_SYSTEM_USER_EMAIL, case_insensitive=True
     )
-    for row_id in leftover_ids:
-        await db.execute(delete(AuditLog).where(AuditLog.user_id == row_id))
-        await db.execute(delete(User).where(User.id == row_id))
 
 
-async def _clear_user_rows(db: AsyncSession, email: str) -> None:
-    """Delete every user row stored under exactly `email` and their audit rows.
+async def _clear_user_rows(
+    db: AsyncSession, email: str, *, case_insensitive: bool = False
+) -> None:
+    """Delete every user row stored under `email` and their audit rows.
 
-    The seeded_db fixture is session-scoped and never resets users, so each system
-    user test clears its own address before seeding and again in its teardown.
+    Audit rows referencing a user must be deleted first (users.id is an FK),
+    and this ordering is shared by every caller, so keep it in one place.
+    With `case_insensitive` the address match folds case, which the reserved
+    recovery address needs for person-owned case variants. The session-scoped
+    seeded_db fixture never resets users, so each system user test clears its
+    own address before seeding and again in its teardown.
     """
+    predicate = (
+        func.lower(User.email) == email
+        if case_insensitive
+        else User.email == email
+    )
     row_ids = list(
-        (await db.execute(select(User.id).where(User.email == email))).scalars()
+        (await db.execute(select(User.id).where(predicate))).scalars()
     )
     for row_id in row_ids:
         await db.execute(delete(AuditLog).where(AuditLog.user_id == row_id))
