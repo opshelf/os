@@ -171,7 +171,7 @@ def idle_state_problems(status: Optional[dict], scale_g: Optional[float], cycle_
 	safety = rs.get("safety") or status.get("safety") or {}
 	if safety.get("active") or safety.get("motion_blocked") or safety.get("awaiting_ack"):
 		problems.append(f"safety source active or unacknowledged: {safety.get('active_sources')}")
-	if safety.get("bypassed") or safety.get("component_bypasses"):
+	if safety.get("bypassed") or any((safety.get("component_bypasses") or {}).values()):
 		problems.append("a safety bypass is on")
 	if rs.get("io_door_open") is True:
 		problems.append("IO door open")
