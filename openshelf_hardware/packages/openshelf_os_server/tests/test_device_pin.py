@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import time
+from collections.abc import AsyncGenerator
 from pathlib import Path
 
 import httpx
@@ -9,7 +10,7 @@ from sqlalchemy import select
 
 from openshelf_os_server.core.auth import AuthService
 from openshelf_os_server.core.device_pin import compute_pin, current_window, device_pin_matches
-from openshelf_os_server.database.models import User
+from openshelf_os_server.database.models import Role, User
 from openshelf_os_server.database.session import AsyncSessionLocal
 from openshelf_os_server.main import _ensure_recovery_user
 from openshelf_os_server.settings import RECOVERY_SYSTEM_USER_EMAIL, get_settings
@@ -238,3 +239,57 @@ async def test_device_pin_login_without_an_active_recovery_user_returns_503(
 				if recovery is not None:
 					recovery.is_active = was_active
 				await db.commit()
+
+
+@pytest.mark.asyncio
+async def test_ensure_recovery_user_repairs_a_person_owned_row(
+	seeded_db: AsyncGenerator[None, None],
+) -> None:
+	# users.py blocks duplicate emails but not reserved system addresses, so a
+	# person can own recovery@opshelf.com. Startup must restore the admin role
+	# and is_system/is_active, and replace the former owner's PIN hash so their
+	# old PIN no longer authenticates through the reserved address.
+	settings = get_settings()
+	auth = AuthService(settings.auth.jwt_secret, settings.auth.jwt_algorithm)
+	seeded_pin = "4321"
+	async with AsyncSessionLocal() as db:
+		operator_role = (
+			await db.execute(select(Role).filter(Role.name == "operator"))
+		).scalar_one()
+		admin_role = (
+			await db.execute(select(Role).filter(Role.name == "admin"))
+		).scalar_one()
+		recovery = (
+			await db.execute(
+				select(User).filter(User.email == RECOVERY_SYSTEM_USER_EMAIL)
+			)
+		).scalar_one_or_none()
+		if recovery is None:
+			recovery = User(
+				email=RECOVERY_SYSTEM_USER_EMAIL,
+				first_name="Former",
+				last_name="Owner",
+				pin_hash=auth.hash_pin(seeded_pin),
+				role_id=operator_role.id,
+				is_active=False,
+				is_system=False,
+			)
+			db.add(recovery)
+		else:
+			recovery.pin_hash = auth.hash_pin(seeded_pin)
+			recovery.role_id = operator_role.id
+			recovery.is_active = False
+			recovery.is_system = False
+		await db.commit()
+		row_id = recovery.id
+
+	await _ensure_recovery_user()
+
+	async with AsyncSessionLocal() as db:
+		repaired = (
+			await db.execute(select(User).filter(User.id == row_id))
+		).scalar_one()
+		assert repaired.role_id == admin_role.id
+		assert repaired.is_system is True
+		assert repaired.is_active is True
+		assert auth.verify_pin(seeded_pin, repaired.pin_hash) is False

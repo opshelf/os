@@ -906,8 +906,15 @@ async def _ensure_recovery_user() -> None:
 		existing_user = result.scalar_one_or_none()
 
 		if existing_user is not None:
+			role_result = await db.execute(select(Role).filter(Role.name == "admin"))
+			admin_role = role_result.scalar_one_or_none()
+			if admin_role is None:
+				logger.warning("admin_role_not_found", action="skipping_recovery_user_repair")
+				return
+
 			changed = False
-			if existing_user.is_system is False:
+			person_owned = existing_user.is_system is False
+			if person_owned is True:
 				existing_user.is_system = True
 				changed = True
 				logger.info("recovery_user_marked_system", email=RECOVERY_SYSTEM_USER_EMAIL)
@@ -915,6 +922,16 @@ async def _ensure_recovery_user() -> None:
 				existing_user.is_active = True
 				changed = True
 				logger.info("recovery_user_activated", email=RECOVERY_SYSTEM_USER_EMAIL)
+			if existing_user.role_id != admin_role.id:
+				existing_user.role_id = admin_role.id
+				changed = True
+				logger.info("recovery_user_role_restored", email=RECOVERY_SYSTEM_USER_EMAIL)
+			if person_owned is True:
+				# The former owner must not keep signing in with their old PIN
+				# through the reserved address.
+				existing_user.pin_hash = _developer_pin_hash(PasswordHasher(), None)
+				changed = True
+				logger.info("recovery_user_pin_reset", email=RECOVERY_SYSTEM_USER_EMAIL)
 			if changed is True:
 				await db.commit()
 			return
