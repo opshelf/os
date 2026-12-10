@@ -75,15 +75,24 @@
 	.toast-stack {
 		position: fixed;
 		right: 1.5em;
-		bottom: 1.5em;
+		bottom: var(--toast-bottom);
 		z-index: 1001;
 		display: flex;
 		flex-direction: column;
 		gap: 1.5em;
 	}
 
+	/* narrow screens: the stack starts 1.5em right of the STOP button, so toasts never cover it */
+	@media (max-width: 640px) {
+		.toast-stack {
+			position-anchor: --remote-stop;
+			left: calc(anchor(right) + 1.5em);
+		}
+	}
+
 	.toast {
 		width: 320px;
+		max-width: 100%;
 		padding: 1em;
 		border: none;
 		color: white;

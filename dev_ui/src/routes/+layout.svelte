@@ -265,5 +265,5 @@
 	</div>
 {/if}
 
-<ToastStack />
 <RemoteStopButton isReady={authReady} />
+<ToastStack />

@@ -55,7 +55,9 @@
 	.remote-stop {
 		position: fixed;
 		left: var(--page-margin);
-		bottom: var(--page-margin);
+		bottom: var(--toast-bottom);
+		/* the toast stack on narrow screens is positioned from this button's right edge */
+		anchor-name: --remote-stop;
 		/* above the connection overlay and the toasts: the stop must stay reachable */
 		z-index: 1002;
 		touch-action: manipulation;
