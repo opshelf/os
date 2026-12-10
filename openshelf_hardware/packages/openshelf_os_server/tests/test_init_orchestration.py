@@ -3,16 +3,17 @@ from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
-import pytest
-
 import openshelf_os_server.core.robot as robot_module
 import openshelf_os_server.main as main_module
-from openshelf_os_server.core.init_progress import get_init_tracker
+import pytest
 from openshelf_os.operating_mode import OperatingMode
+from openshelf_os_server.core.init_progress import get_init_tracker
 
 
 @pytest.mark.anyio
-async def test_lifespan_recovers_workflows_before_hardware_init_failure(monkeypatch) -> None:
+async def test_lifespan_recovers_workflows_before_hardware_init_failure(
+    monkeypatch,
+) -> None:
     events: list[str] = []
 
     @asynccontextmanager
@@ -31,7 +32,9 @@ async def test_lifespan_recovers_workflows_before_hardware_init_failure(monkeypa
 
     bin_service = SimpleNamespace(
         sync_config=AsyncMock(side_effect=lambda: events.append("sync_bins")),
-        recover_interrupted_workflows=AsyncMock(side_effect=lambda: events.append("recover_workflows")),
+        recover_interrupted_workflows=AsyncMock(
+            side_effect=lambda: events.append("recover_workflows")
+        ),
     )
     runtime_paths = SimpleNamespace(
         mode=OperatingMode.production,
@@ -52,19 +55,27 @@ async def test_lifespan_recovers_workflows_before_hardware_init_failure(monkeypa
     monkeypatch.setattr(main_module, "engine", SimpleNamespace(begin=schema_connection))
     monkeypatch.setattr(main_module, "AsyncSessionLocal", Session)
     monkeypatch.setattr(main_module, "BinStorageService", lambda _session: bin_service)
-    monkeypatch.setattr(main_module, "_ensure_default_roles_and_access_levels", AsyncMock())
-    monkeypatch.setattr(main_module, "restore_cycle_test_inventory", AsyncMock(return_value=None))
+    monkeypatch.setattr(
+        main_module, "_ensure_default_roles_and_access_levels", AsyncMock()
+    )
+    monkeypatch.setattr(
+        main_module, "restore_cycle_test_inventory", AsyncMock(return_value=None)
+    )
     monkeypatch.setattr(main_module, "_ensure_default_role_permissions", AsyncMock())
     monkeypatch.setattr(main_module, "_ensure_developer_user", AsyncMock())
     monkeypatch.setattr(main_module, "_ensure_recovery_user", AsyncMock())
     monkeypatch.setattr(main_module, "_apply_mode_transition", AsyncMock())
     monkeypatch.setattr(main_module.onboarding, "ensure_onboarding_state", AsyncMock())
-    monkeypatch.setattr(main_module, "init_robot_worker", failed_hardware_initialization)
+    monkeypatch.setattr(
+        main_module, "init_robot_worker", failed_hardware_initialization
+    )
     monkeypatch.setattr(main_module, "_get_tool_camera_url", lambda _settings: None)
     monkeypatch.setattr(main_module, "_get_overhead_camera_url", lambda _settings: None)
     monkeypatch.setattr(main_module, "_get_overview_camera_urls", lambda _settings: {})
     monkeypatch.setattr(main_module, "init_iobox_sizer", AsyncMock())
-    monkeypatch.setattr(main_module, "get_iobox_sizer_status", lambda: {"enabled": False})
+    monkeypatch.setattr(
+        main_module, "get_iobox_sizer_status", lambda: {"enabled": False}
+    )
     monkeypatch.setattr(main_module, "stop_robot_worker", AsyncMock())
     monkeypatch.setattr(main_module, "stop_iobox_sizer", AsyncMock())
     monkeypatch.setattr(main_module, "start_crash_video_recorder", AsyncMock())
@@ -82,12 +93,17 @@ async def test_lifespan_recovers_workflows_before_hardware_init_failure(monkeypa
     [(False, False, True), (True, False, False), (False, True, False)],
 )
 async def test_robot_initialization_checks_recovered_bin_workflows_before_configuring_motion(
-    monkeypatch, has_active_bin_workflow, restarted_mid_motion, expected_home_on_init,
+    monkeypatch,
+    has_active_bin_workflow,
+    restarted_mid_motion,
+    expected_home_on_init,
 ):
     events: list[str] = []
     robot = MagicMock()
     robot.get_init_component_names.return_value = []
-    robot.configure = AsyncMock(side_effect=lambda **_kwargs: events.append("configure"))
+    robot.configure = AsyncMock(
+        side_effect=lambda **_kwargs: events.append("configure")
+    )
     worker = MagicMock()
     worker.connect = AsyncMock()
     worker.start = AsyncMock()
@@ -108,15 +124,25 @@ async def test_robot_initialization_checks_recovered_bin_workflows_before_config
         "_has_active_bin_workflow",
         read_active_bin_workflow,
     )
-    monkeypatch.setattr(robot_module, "StorageService", lambda _session: storage_service)
-    monkeypatch.setattr(robot_module, "reserved_bin_locations", AsyncMock(return_value=set()))
-    monkeypatch.setattr(robot_module.r_worker, "RobotWorker", lambda _robot, **_kwargs: worker)
+    monkeypatch.setattr(
+        robot_module, "StorageService", lambda _session: storage_service
+    )
+    monkeypatch.setattr(
+        robot_module, "reserved_bin_locations", AsyncMock(return_value=set())
+    )
+    monkeypatch.setattr(
+        robot_module.r_worker, "RobotWorker", lambda _robot, **_kwargs: worker
+    )
     monkeypatch.setattr(robot_module, "RobotEventListener", lambda _worker: listener)
     monkeypatch.setattr(robot_module, "_barcode_enabled", lambda: False)
     monkeypatch.setattr(robot_module, "_printer_enabled", lambda: False)
     monkeypatch.setattr(robot_module, "_home_on_init_enabled", lambda: True)
-    monkeypatch.setattr(robot_module, "interrupted_mid_motion", lambda: restarted_mid_motion)
-    monkeypatch.setattr(robot_module, "_interrupted_bin_crash_reason", AsyncMock(return_value=None))
+    monkeypatch.setattr(
+        robot_module, "interrupted_mid_motion", lambda: restarted_mid_motion
+    )
+    monkeypatch.setattr(
+        robot_module, "_interrupted_bin_crash_reason", AsyncMock(return_value=None)
+    )
     monkeypatch.setattr(robot_module, "robot_worker", None)
     monkeypatch.setattr(robot_module, "robot_instance", None)
     monkeypatch.setattr(robot_module, "event_listener", None)
@@ -134,7 +160,9 @@ async def test_robot_initialization_checks_recovered_bin_workflows_before_config
     await robot_module.init_robot_worker()
 
     assert events == ["active_workflow", "configure"]
-    robot.configure.assert_awaited_once_with(isolate=True, home_on_init=expected_home_on_init)
+    robot.configure.assert_awaited_once_with(
+        isolate=True, home_on_init=expected_home_on_init
+    )
     if has_active_bin_workflow:
         worker.set_needs_home.assert_called_once_with(
             "Automatic homing disabled on initialization",
@@ -147,7 +175,9 @@ async def test_robot_initialization_checks_recovered_bin_workflows_before_config
             robot_module.SERVICE_RESTARTED_MID_MOTION_REASON,
             axes=sorted(robot_module.CRITICAL_MOTOR_COMPONENTS),
         )
-        worker.set_crash_state.assert_called_once_with(robot_module.SERVICE_RESTARTED_MID_MOTION_REASON)
+        worker.set_crash_state.assert_called_once_with(
+            robot_module.SERVICE_RESTARTED_MID_MOTION_REASON
+        )
     else:
         worker.set_needs_home.assert_not_called()
         worker.set_crash_state.assert_not_called()
@@ -155,7 +185,13 @@ async def test_robot_initialization_checks_recovered_bin_workflows_before_config
 
 @pytest.mark.anyio
 @pytest.mark.parametrize(
-    ("has_active_bin_workflow", "failed_motor_components", "skip_reason", "expected_reason", "expected_axes"),
+    (
+        "has_active_bin_workflow",
+        "failed_motor_components",
+        "skip_reason",
+        "expected_reason",
+        "expected_axes",
+    ),
     [
         (
             True,
@@ -267,9 +303,15 @@ async def test_robot_initialization_blocks_startup_scans_before_worker_exposure(
         "_has_active_bin_workflow",
         read_active_bin_workflow,
     )
-    monkeypatch.setattr(robot_module, "StorageService", lambda _session: storage_service)
-    monkeypatch.setattr(robot_module, "reserved_bin_locations", AsyncMock(return_value=set()))
-    monkeypatch.setattr(robot_module.r_worker, "RobotWorker", lambda _robot, **_kwargs: worker)
+    monkeypatch.setattr(
+        robot_module, "StorageService", lambda _session: storage_service
+    )
+    monkeypatch.setattr(
+        robot_module, "reserved_bin_locations", AsyncMock(return_value=set())
+    )
+    monkeypatch.setattr(
+        robot_module.r_worker, "RobotWorker", lambda _robot, **_kwargs: worker
+    )
     monkeypatch.setattr(robot_module, "RobotEventListener", lambda _worker: listener)
     monkeypatch.setattr(robot_module, "_report_scanner_status", report_scanner_status)
     monkeypatch.setattr(robot_module, "_barcode_enabled", lambda: True)

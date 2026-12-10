@@ -5,39 +5,41 @@ import logging
 import os
 import secrets
 import threading
+from collections.abc import Callable
 from pathlib import Path
-from typing import Callable, Optional
-
-from pydantic import BaseModel
-
-from openshelf_os.config.schema import CURRENT_SCHEMA_VERSION
-
-from openshelf_os.config.store import ABSENT_REVISION, ConfigStore
 
 from openshelf_os.common import (
-    RootConfig,
-    StorageSettings,
-    PrinterSettings,
-    ScannerSettings,
-    ToolCameraSettings,
+    CONFIG_PATH,
+    AuthSettings,
+    ConfigValidationError,
+    OperatingMode,
     OverheadCameraSettings,
     OverviewCameraSettings,
-    AuthSettings,
-    ScaleAppSettings,
+    PrinterSettings,
     RobotAppSettings,
-    ConfigValidationError,
-    CONFIG_PATH,
-    is_insecure_published_secret,
-    OperatingMode,
+    RootConfig,
+    ScaleAppSettings,
+    ScannerSettings,
+    StorageSettings,
+    ToolCameraSettings,
     assert_config,
+    is_insecure_published_secret,
 )
-from openshelf_os.operating_mode import get_operating_mode as get_shared_operating_mode, has_production_traits
+from openshelf_os.config.schema import CURRENT_SCHEMA_VERSION
+from openshelf_os.config.store import ABSENT_REVISION, ConfigStore
+from openshelf_os.operating_mode import (
+    get_operating_mode as get_shared_operating_mode,
+)
+from openshelf_os.operating_mode import (
+    has_production_traits,
+)
 from openshelf_os.runtime_state import DATA_DIR_ENV
 from openshelf_os.serial_ports import (
     DEFAULT_LASER_PORT,
     DEFAULT_MOTOR_PORT,
     DEFAULT_SCALE_PORT,
 )
+from pydantic import BaseModel
 
 logger = logging.getLogger(__name__)
 
@@ -56,7 +58,9 @@ DEVELOPER_SYSTEM_USER_EMAIL = "developer@opshelf.com"
 # unguessable PIN nobody knows.
 DEVELOPER_PIN_ENV = "DEVELOPER_PIN"
 DEFAULT_DEVELOPER_PIN = "1111"
-_DEVELOPER_PIN_DEFAULT_MODES = frozenset({OperatingMode.development, OperatingMode.mock})
+_DEVELOPER_PIN_DEFAULT_MODES = frozenset(
+    {OperatingMode.development, OperatingMode.mock}
+)
 
 # The hidden recovery service account. It authenticates only through the rotating
 # device PIN (core.device_pin), never through a stored credential, and every
@@ -65,7 +69,7 @@ _DEVELOPER_PIN_DEFAULT_MODES = frozenset({OperatingMode.development, OperatingMo
 RECOVERY_SYSTEM_USER_EMAIL = "recovery@opshelf.com"
 
 
-def configured_developer_pin(mode: OperatingMode) -> Optional[str]:
+def configured_developer_pin(mode: OperatingMode) -> str | None:
     """Return the PIN the developer user must have in `mode`, or None when the
     mode has no known PIN and the user should be locked with a random one."""
     pin = os.getenv(DEVELOPER_PIN_ENV, "")
@@ -96,7 +100,7 @@ class Settings(BaseModel):
     auth: AuthSettings
 
     @classmethod
-    def from_root_config(cls, config: RootConfig) -> "Settings":
+    def from_root_config(cls, config: RootConfig) -> Settings:
         return cls(
             storage=config.storage,
             printer=config.printer,
@@ -111,14 +115,14 @@ class Settings(BaseModel):
         )
 
 
-_cached_settings: Optional[Settings] = None
+_cached_settings: Settings | None = None
 
 
 def get_operating_mode() -> OperatingMode:
     return get_shared_operating_mode(MODE_FILE)
 
 
-def _find_config_path() -> Optional[Path]:
+def _find_config_path() -> Path | None:
     for path in _config_paths():
         if path.exists() is True:
             return path
@@ -183,23 +187,23 @@ def _build_minimal_config(data: dict) -> dict:
                     "distance_register_index": 1,
                     "distance_scale_mm": 0.01,
                 },
+            },
+            "grid": {
+                "path": "storage.json",
+                "scan": {
+                    "laser_offset_x_mm": None,
+                    "laser_offset_y_mm": None,
+                    "fine_scan_step_mm": 1.0,
+                    "front_bounds_x_min_mm": 0.0,
+                    "front_bounds_x_max_mm": 950.0,
+                    "front_bounds_y_min_mm": 0.0,
+                    "front_bounds_y_max_mm": 1250.0,
+                    "back_bounds_x_min_mm": 0.0,
+                    "back_bounds_x_max_mm": 950.0,
+                    "back_bounds_y_min_mm": 0.0,
+                    "back_bounds_y_max_mm": 1250.0,
                 },
-                "grid": {
-                    "path": "storage.json",
-                    "scan": {
-                        "laser_offset_x_mm": None,
-                        "laser_offset_y_mm": None,
-                        "fine_scan_step_mm": 1.0,
-                        "front_bounds_x_min_mm": 0.0,
-                        "front_bounds_x_max_mm": 950.0,
-                        "front_bounds_y_min_mm": 0.0,
-                        "front_bounds_y_max_mm": 1250.0,
-                        "back_bounds_x_min_mm": 0.0,
-                        "back_bounds_x_max_mm": 950.0,
-                        "back_bounds_y_min_mm": 0.0,
-                        "back_bounds_y_max_mm": 1250.0,
-                    },
-                },
+            },
             "io": {
                 "motors": [],
             },
@@ -231,7 +235,7 @@ def _build_minimal_config(data: dict) -> dict:
     }
 
 
-_generated_jwt_secret: Optional[str] = None
+_generated_jwt_secret: str | None = None
 
 
 def _process_jwt_secret() -> str:
@@ -318,15 +322,20 @@ def check_config_requirements(config: RootConfig) -> None:
     assert_config(config, requirements=list(ROBOT_CONFIG_REQUIREMENTS))
 
 
-_store: Optional[ConfigStore] = None
+_store: ConfigStore | None = None
 _store_lock = threading.Lock()
 
 
 def _open_store() -> ConfigStore:
     config_path = CONFIG_PATH
 
-    def store(initial: Optional[dict] = None) -> ConfigStore:
-        return ConfigStore(config_path, overlay=_apply_env_overrides, check=check_config_requirements, initial=initial)
+    def store(initial: dict | None = None) -> ConfigStore:
+        return ConfigStore(
+            config_path,
+            overlay=_apply_env_overrides,
+            check=check_config_requirements,
+            initial=initial,
+        )
 
     if config_path.exists() is True:
         return store()
@@ -377,11 +386,15 @@ def clear_config_cache() -> None:
     _cached_settings = None
 
 
-def get_config_path() -> Optional[Path]:
+def get_config_path() -> Path | None:
     return get_config_store().path
 
 
-def update_root_config(mutate: Callable[[RootConfig], Optional[RootConfig]], *, version_id: str | None = None) -> RootConfig:
+def update_root_config(
+    mutate: Callable[[RootConfig], RootConfig | None],
+    *,
+    version_id: str | None = None,
+) -> RootConfig:
     """Change the config through a private copy; only the fields `mutate` changes are written."""
     global _cached_settings
     config = get_config_store().update(mutate, version_id=version_id)
@@ -389,7 +402,9 @@ def update_root_config(mutate: Callable[[RootConfig], Optional[RootConfig]], *, 
     return config
 
 
-def save_root_config(config: RootConfig, *, version_id: str | None = None) -> RootConfig:
+def save_root_config(
+    config: RootConfig, *, version_id: str | None = None
+) -> RootConfig:
     """Persist the fields of `config` that differ from the loaded config."""
     global _cached_settings
     saved = get_config_store().save(config, version_id=version_id)

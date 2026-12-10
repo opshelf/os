@@ -4,18 +4,25 @@ import time
 from collections.abc import AsyncGenerator
 from pathlib import Path
 
-from fastapi import HTTPException
 import httpx
 import pytest
-from sqlalchemy import delete, select
-
+from fastapi import HTTPException
 from openshelf_os_server.core.auth import AuthService
-from openshelf_os_server.core.device_pin import compute_pin, current_window, device_pin_matches
+from openshelf_os_server.core.device_pin import (
+    compute_pin,
+    current_window,
+    device_pin_matches,
+)
 from openshelf_os_server.database.models import AuditLog, Role, User
 from openshelf_os_server.database.session import AsyncSessionLocal
 from openshelf_os_server.main import _ensure_recovery_user
 from openshelf_os_server.routers import auth_deps
-from openshelf_os_server.settings import DEVELOPER_SYSTEM_USER_EMAIL, RECOVERY_SYSTEM_USER_EMAIL, get_settings
+from openshelf_os_server.settings import (
+    DEVELOPER_SYSTEM_USER_EMAIL,
+    RECOVERY_SYSTEM_USER_EMAIL,
+    get_settings,
+)
+from sqlalchemy import delete, select
 
 # Cross-language vector shared with the fleet dashboard helper
 # (fleet/pin/pin_server.py): the same key, device id and window must produce
@@ -28,349 +35,351 @@ TEST_PIN = "7600"
 
 @pytest.fixture
 def device_pin_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-	(tmp_path / "fleet_key").write_bytes(TEST_KEY)
-	monkeypatch.setenv("DEVICE_PIN_KEY", str(tmp_path / "fleet_key"))
-	# get_device_id() resolves DEVICE_ID env first; same source the dashboard sees.
-	monkeypatch.setenv("DEVICE_ID", TEST_DEVICE_ID)
+    (tmp_path / "fleet_key").write_bytes(TEST_KEY)
+    monkeypatch.setenv("DEVICE_PIN_KEY", str(tmp_path / "fleet_key"))
+    # get_device_id() resolves DEVICE_ID env first; same source the dashboard sees.
+    monkeypatch.setenv("DEVICE_ID", TEST_DEVICE_ID)
 
 
 def test_compute_pin_matches_shared_vector() -> None:
-	assert compute_pin(TEST_KEY, TEST_DEVICE_ID, TEST_WINDOW) == TEST_PIN
-	assert current_window(TEST_WINDOW * 60 + 59) == TEST_WINDOW
+    assert compute_pin(TEST_KEY, TEST_DEVICE_ID, TEST_WINDOW) == TEST_PIN
+    assert current_window(TEST_WINDOW * 60 + 59) == TEST_WINDOW
 
 
 def test_key_file_with_trailing_newline_matches_stripped_vector(
-	monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-	# OpenSSH key files always end with a newline and manual edits easily strip
-	# or add one. The key participates in the digest with surrounding whitespace
-	# stripped (matching the fleet dashboard helper), so raw digest from the
-	# newline-terminated bytes would diverge while the stripped key stays 7600.
-	key_file = tmp_path / "fleet_key"
-	key_file.write_bytes(TEST_KEY + b"\n")
-	monkeypatch.setenv("DEVICE_PIN_KEY", str(key_file))
-	monkeypatch.setenv("DEVICE_ID", TEST_DEVICE_ID)
+    # OpenSSH key files always end with a newline and manual edits easily strip
+    # or add one. The key participates in the digest with surrounding whitespace
+    # stripped (matching the fleet dashboard helper), so raw digest from the
+    # newline-terminated bytes would diverge while the stripped key stays 7600.
+    key_file = tmp_path / "fleet_key"
+    key_file.write_bytes(TEST_KEY + b"\n")
+    monkeypatch.setenv("DEVICE_PIN_KEY", str(key_file))
+    monkeypatch.setenv("DEVICE_ID", TEST_DEVICE_ID)
 
-	digest_key = key_file.read_bytes()
-	assert digest_key != TEST_KEY  # fixture really is newline-terminated
-	assert compute_pin(digest_key, TEST_DEVICE_ID, TEST_WINDOW) != TEST_PIN
-	assert compute_pin(digest_key.strip(), TEST_DEVICE_ID, TEST_WINDOW) == TEST_PIN
-	assert device_pin_matches(TEST_PIN, now=TEST_WINDOW * 60 + 1) is True
+    digest_key = key_file.read_bytes()
+    assert digest_key != TEST_KEY  # fixture really is newline-terminated
+    assert compute_pin(digest_key, TEST_DEVICE_ID, TEST_WINDOW) != TEST_PIN
+    assert compute_pin(digest_key.strip(), TEST_DEVICE_ID, TEST_WINDOW) == TEST_PIN
+    assert device_pin_matches(TEST_PIN, now=TEST_WINDOW * 60 + 1) is True
 
 
 def test_device_pin_accepts_only_the_current_window(device_pin_env: None) -> None:
-	now = TEST_WINDOW * 60 + 1
-	assert device_pin_matches(TEST_PIN, now=now) is True
-	# Exact windows: no clock-skew tolerance, so a leaked PIN dies on the minute.
-	assert device_pin_matches(TEST_PIN, now=now + 60) is False
-	assert device_pin_matches(TEST_PIN, now=now - 60) is False
+    now = TEST_WINDOW * 60 + 1
+    assert device_pin_matches(TEST_PIN, now=now) is True
+    # Exact windows: no clock-skew tolerance, so a leaked PIN dies on the minute.
+    assert device_pin_matches(TEST_PIN, now=now + 60) is False
+    assert device_pin_matches(TEST_PIN, now=now - 60) is False
 
 
 def test_device_pin_disabled_without_a_key(
-	monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-	monkeypatch.setenv("DEVICE_PIN_KEY", str(tmp_path / "missing-key"))
-	monkeypatch.setenv("DEVICE_ID", TEST_DEVICE_ID)
-	assert device_pin_matches(TEST_PIN, now=TEST_WINDOW * 60) is False
+    monkeypatch.setenv("DEVICE_PIN_KEY", str(tmp_path / "missing-key"))
+    monkeypatch.setenv("DEVICE_ID", TEST_DEVICE_ID)
+    assert device_pin_matches(TEST_PIN, now=TEST_WINDOW * 60) is False
 
 
 def test_device_pin_rejects_non_ascii_digit_strings(device_pin_env: None) -> None:
-	# Four-character non-ASCII digit strings used to reach hmac.compare_digest
-	# and raise TypeError (unhandled 500, no record_failure); they must be False.
-	assert device_pin_matches("\u0660\u0661\u0662\u0663") is False  # Arabic-Indic digits
-	assert device_pin_matches("\u00b2\u00b2\u00b2\u00b2") is False  # superscript two
+    # Four-character non-ASCII digit strings used to reach hmac.compare_digest
+    # and raise TypeError (unhandled 500, no record_failure); they must be False.
+    assert (
+        device_pin_matches("\u0660\u0661\u0662\u0663") is False
+    )  # Arabic-Indic digits
+    assert device_pin_matches("\u00b2\u00b2\u00b2\u00b2") is False  # superscript two
 
 
 @pytest.mark.asyncio
 async def test_device_pin_logs_in_as_the_hidden_recovery_account(
-	unauthenticated_client: httpx.AsyncClient,
-	device_pin_env: None,
-	monkeypatch: pytest.MonkeyPatch,
+    unauthenticated_client: httpx.AsyncClient,
+    device_pin_env: None,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-	await _ensure_recovery_user()
-	# Freeze only the window clock; tokens and backoff use datetime/monotonic.
-	monkeypatch.setattr(time, "time", lambda: TEST_WINDOW * 60 + 1)
+    await _ensure_recovery_user()
+    # Freeze only the window clock; tokens and backoff use datetime/monotonic.
+    monkeypatch.setattr(time, "time", lambda: TEST_WINDOW * 60 + 1)
 
-	response = await unauthenticated_client.post(
-		"/api/auth/login/json",
-		json={"identifier": "admin@opshelf.com", "pin": TEST_PIN},
-	)
-	assert response.status_code == 200
+    response = await unauthenticated_client.post(
+        "/api/auth/login/json",
+        json={"identifier": "admin@opshelf.com", "pin": TEST_PIN},
+    )
+    assert response.status_code == 200
 
-	me = await unauthenticated_client.get(
-		"/api/auth/me",
-		headers={"Authorization": f"Bearer {response.json()['access_token']}"},
-	)
-	assert me.status_code == 200
-	assert me.json()["email"] == RECOVERY_SYSTEM_USER_EMAIL
+    me = await unauthenticated_client.get(
+        "/api/auth/me",
+        headers={"Authorization": f"Bearer {response.json()['access_token']}"},
+    )
+    assert me.status_code == 200
+    assert me.json()["email"] == RECOVERY_SYSTEM_USER_EMAIL
 
-	# The account stays out of the card listings regular users see.
-	users = await unauthenticated_client.get("/api/auth/users")
-	assert users.status_code == 200
-	assert all(row["email"] != RECOVERY_SYSTEM_USER_EMAIL for row in users.json())
+    # The account stays out of the card listings regular users see.
+    users = await unauthenticated_client.get("/api/auth/users")
+    assert users.status_code == 200
+    assert all(row["email"] != RECOVERY_SYSTEM_USER_EMAIL for row in users.json())
 
-	# A wrong PIN still takes the normal failed-login path.
-	wrong = await unauthenticated_client.post(
-		"/api/auth/login/json",
-		json={"identifier": "admin@opshelf.com", "pin": "0000"},
-	)
-	assert wrong.status_code == 401
+    # A wrong PIN still takes the normal failed-login path.
+    wrong = await unauthenticated_client.post(
+        "/api/auth/login/json",
+        json={"identifier": "admin@opshelf.com", "pin": "0000"},
+    )
+    assert wrong.status_code == 401
 
 
 @pytest.mark.asyncio
 async def test_operator_pin_login_is_unchanged_by_the_device_pin_path(
-	unauthenticated_client: httpx.AsyncClient,
-	device_pin_env: None,
+    unauthenticated_client: httpx.AsyncClient,
+    device_pin_env: None,
 ) -> None:
-	response = await unauthenticated_client.post(
-		"/api/auth/login/json",
-		json={"identifier": "admin@opshelf.com", "pin": "1234"},
-	)
-	assert response.status_code == 200
+    response = await unauthenticated_client.post(
+        "/api/auth/login/json",
+        json={"identifier": "admin@opshelf.com", "pin": "1234"},
+    )
+    assert response.status_code == 200
 
-	me = await unauthenticated_client.get(
-		"/api/auth/me",
-		headers={"Authorization": f"Bearer {response.json()['access_token']}"},
-	)
-	assert me.status_code == 200
-	assert me.json()["email"] == "admin@opshelf.com"
+    me = await unauthenticated_client.get(
+        "/api/auth/me",
+        headers={"Authorization": f"Bearer {response.json()['access_token']}"},
+    )
+    assert me.status_code == 200
+    assert me.json()["email"] == "admin@opshelf.com"
 
 
 @pytest.mark.asyncio
 async def test_operator_pin_equal_to_the_window_pin_authenticates_the_operator(
-	unauthenticated_client: httpx.AsyncClient,
-	device_pin_env: None,
-	monkeypatch: pytest.MonkeyPatch,
+    unauthenticated_client: httpx.AsyncClient,
+    device_pin_env: None,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-	# Freeze the window clock so TEST_PIN is the current device PIN, then give
-	# the seeded operator that same PIN as their own. The operator verify runs
-	# first, so the login must land on the operator, not the recovery account.
-	monkeypatch.setattr(time, "time", lambda: TEST_WINDOW * 60 + 1)
-	assert device_pin_matches(TEST_PIN) is True
+    # Freeze the window clock so TEST_PIN is the current device PIN, then give
+    # the seeded operator that same PIN as their own. The operator verify runs
+    # first, so the login must land on the operator, not the recovery account.
+    monkeypatch.setattr(time, "time", lambda: TEST_WINDOW * 60 + 1)
+    assert device_pin_matches(TEST_PIN) is True
 
-	settings = get_settings()
-	auth = AuthService(settings.auth.jwt_secret, settings.auth.jwt_algorithm)
-	async with AsyncSessionLocal() as db:
-		admin = (
-			await db.execute(select(User).filter(User.email == "admin@opshelf.com"))
-		).scalar_one()
-		original_pin_hash = admin.pin_hash
-		admin.pin_hash = auth.hash_pin(TEST_PIN)
-		await db.commit()
-	try:
-		response = await unauthenticated_client.post(
-			"/api/auth/login/json",
-			json={"identifier": "admin@opshelf.com", "pin": TEST_PIN},
-		)
-		assert response.status_code == 200
+    settings = get_settings()
+    auth = AuthService(settings.auth.jwt_secret, settings.auth.jwt_algorithm)
+    async with AsyncSessionLocal() as db:
+        admin = (
+            await db.execute(select(User).filter(User.email == "admin@opshelf.com"))
+        ).scalar_one()
+        original_pin_hash = admin.pin_hash
+        admin.pin_hash = auth.hash_pin(TEST_PIN)
+        await db.commit()
+    try:
+        response = await unauthenticated_client.post(
+            "/api/auth/login/json",
+            json={"identifier": "admin@opshelf.com", "pin": TEST_PIN},
+        )
+        assert response.status_code == 200
 
-		me = await unauthenticated_client.get(
-			"/api/auth/me",
-			headers={"Authorization": f"Bearer {response.json()['access_token']}"},
-		)
-		assert me.status_code == 200
-		assert me.json()["email"] == "admin@opshelf.com"
-		assert me.json()["email"] != RECOVERY_SYSTEM_USER_EMAIL
-	finally:
-		async with AsyncSessionLocal() as db:
-			admin = (
-				await db.execute(select(User).filter(User.email == "admin@opshelf.com"))
-			).scalar_one()
-			admin.pin_hash = original_pin_hash
-			await db.commit()
+        me = await unauthenticated_client.get(
+            "/api/auth/me",
+            headers={"Authorization": f"Bearer {response.json()['access_token']}"},
+        )
+        assert me.status_code == 200
+        assert me.json()["email"] == "admin@opshelf.com"
+        assert me.json()["email"] != RECOVERY_SYSTEM_USER_EMAIL
+    finally:
+        async with AsyncSessionLocal() as db:
+            admin = (
+                await db.execute(select(User).filter(User.email == "admin@opshelf.com"))
+            ).scalar_one()
+            admin.pin_hash = original_pin_hash
+            await db.commit()
 
 
 @pytest.mark.asyncio
 async def test_correct_device_pin_with_an_unresolvable_identifier_is_rejected(
-	unauthenticated_client: httpx.AsyncClient,
-	device_pin_env: None,
-	monkeypatch: pytest.MonkeyPatch,
+    unauthenticated_client: httpx.AsyncClient,
+    device_pin_env: None,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-	# The device-PIN path only break-glasses for an identifier that resolved to
-	# a user row; an unknown identifier carrying the correct device PIN must
-	# fail and keep accumulating record_failure on its own bucket.
-	monkeypatch.setattr(time, "time", lambda: TEST_WINDOW * 60 + 1)
-	assert device_pin_matches(TEST_PIN) is True
+    # The device-PIN path only break-glasses for an identifier that resolved to
+    # a user row; an unknown identifier carrying the correct device PIN must
+    # fail and keep accumulating record_failure on its own bucket.
+    monkeypatch.setattr(time, "time", lambda: TEST_WINDOW * 60 + 1)
+    assert device_pin_matches(TEST_PIN) is True
 
-	response = await unauthenticated_client.post(
-		"/api/auth/login/json",
-		json={"identifier": "stranger@opshelf.com", "pin": TEST_PIN},
-	)
-	assert response.status_code == 401
-	assert response.json()["detail"]["code"] == "login_failed"
-	# First failure on this identifier's bucket answers Retry-After 1, proving
-	# the miss was recorded instead of a fresh bucket minted per guess.
-	assert response.headers["Retry-After"] == "1"
+    response = await unauthenticated_client.post(
+        "/api/auth/login/json",
+        json={"identifier": "stranger@opshelf.com", "pin": TEST_PIN},
+    )
+    assert response.status_code == 401
+    assert response.json()["detail"]["code"] == "login_failed"
+    # First failure on this identifier's bucket answers Retry-After 1, proving
+    # the miss was recorded instead of a fresh bucket minted per guess.
+    assert response.headers["Retry-After"] == "1"
 
 
 @pytest.mark.asyncio
 async def test_device_pin_login_without_an_active_recovery_user_returns_503(
-	unauthenticated_client: httpx.AsyncClient,
-	device_pin_env: None,
-	monkeypatch: pytest.MonkeyPatch,
+    unauthenticated_client: httpx.AsyncClient,
+    device_pin_env: None,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-	monkeypatch.setattr(time, "time", lambda: TEST_WINDOW * 60 + 1)
+    monkeypatch.setattr(time, "time", lambda: TEST_WINDOW * 60 + 1)
 
-	async with AsyncSessionLocal() as db:
-		recovery = (
-			await db.execute(
-				select(User).filter(User.email == RECOVERY_SYSTEM_USER_EMAIL)
-			)
-		).scalar_one_or_none()
-		was_active = recovery.is_active if recovery is not None else None
-		if recovery is not None:
-			recovery.is_active = False
-		await db.commit()
-	try:
-		# A resolvable identifier with the correct device PIN, but no active
-		# recovery row, answers 503 recovery_user_missing.
-		response = await unauthenticated_client.post(
-			"/api/auth/login/json",
-			json={"identifier": "admin@opshelf.com", "pin": TEST_PIN},
-		)
-		assert response.status_code == 503
-		assert response.json()["detail"]["code"] == "recovery_user_missing"
-	finally:
-		if was_active is not None:
-			async with AsyncSessionLocal() as db:
-				recovery = (
-					await db.execute(
-						select(User).filter(User.email == RECOVERY_SYSTEM_USER_EMAIL)
-					)
-				).scalar_one_or_none()
-				if recovery is not None:
-					recovery.is_active = was_active
-				await db.commit()
+    async with AsyncSessionLocal() as db:
+        recovery = (
+            await db.execute(
+                select(User).filter(User.email == RECOVERY_SYSTEM_USER_EMAIL)
+            )
+        ).scalar_one_or_none()
+        was_active = recovery.is_active if recovery is not None else None
+        if recovery is not None:
+            recovery.is_active = False
+        await db.commit()
+    try:
+        # A resolvable identifier with the correct device PIN, but no active
+        # recovery row, answers 503 recovery_user_missing.
+        response = await unauthenticated_client.post(
+            "/api/auth/login/json",
+            json={"identifier": "admin@opshelf.com", "pin": TEST_PIN},
+        )
+        assert response.status_code == 503
+        assert response.json()["detail"]["code"] == "recovery_user_missing"
+    finally:
+        if was_active is not None:
+            async with AsyncSessionLocal() as db:
+                recovery = (
+                    await db.execute(
+                        select(User).filter(User.email == RECOVERY_SYSTEM_USER_EMAIL)
+                    )
+                ).scalar_one_or_none()
+                if recovery is not None:
+                    recovery.is_active = was_active
+                await db.commit()
 
 
 @pytest.mark.asyncio
 async def test_ensure_recovery_user_repairs_a_person_owned_row(
-	seeded_db: AsyncGenerator[None, None],
+    seeded_db: AsyncGenerator[None, None],
 ) -> None:
-	# users.py blocks duplicate emails but not reserved system addresses, so a
-	# person can own recovery@opshelf.com. Startup must restore the admin role
-	# and is_system/is_active, and replace the former owner's PIN hash so their
-	# old PIN no longer authenticates through the reserved address.
-	settings = get_settings()
-	auth = AuthService(settings.auth.jwt_secret, settings.auth.jwt_algorithm)
-	seeded_pin = "4321"
-	async with AsyncSessionLocal() as db:
-		operator_role = (
-			await db.execute(select(Role).filter(Role.name == "operator"))
-		).scalar_one()
-		admin_role = (
-			await db.execute(select(Role).filter(Role.name == "admin"))
-		).scalar_one()
-		recovery = (
-			await db.execute(
-				select(User).filter(User.email == RECOVERY_SYSTEM_USER_EMAIL)
-			)
-		).scalar_one_or_none()
-		if recovery is None:
-			recovery = User(
-				email=RECOVERY_SYSTEM_USER_EMAIL,
-				first_name="Former",
-				last_name="Owner",
-				pin_hash=auth.hash_pin(seeded_pin),
-				role_id=operator_role.id,
-				is_active=False,
-				is_system=False,
-			)
-			db.add(recovery)
-		else:
-			recovery.pin_hash = auth.hash_pin(seeded_pin)
-			recovery.role_id = operator_role.id
-			recovery.is_active = False
-			recovery.is_system = False
-		await db.commit()
-		row_id = recovery.id
+    # users.py blocks duplicate emails but not reserved system addresses, so a
+    # person can own recovery@opshelf.com. Startup must restore the admin role
+    # and is_system/is_active, and replace the former owner's PIN hash so their
+    # old PIN no longer authenticates through the reserved address.
+    settings = get_settings()
+    auth = AuthService(settings.auth.jwt_secret, settings.auth.jwt_algorithm)
+    seeded_pin = "4321"
+    async with AsyncSessionLocal() as db:
+        operator_role = (
+            await db.execute(select(Role).filter(Role.name == "operator"))
+        ).scalar_one()
+        admin_role = (
+            await db.execute(select(Role).filter(Role.name == "admin"))
+        ).scalar_one()
+        recovery = (
+            await db.execute(
+                select(User).filter(User.email == RECOVERY_SYSTEM_USER_EMAIL)
+            )
+        ).scalar_one_or_none()
+        if recovery is None:
+            recovery = User(
+                email=RECOVERY_SYSTEM_USER_EMAIL,
+                first_name="Former",
+                last_name="Owner",
+                pin_hash=auth.hash_pin(seeded_pin),
+                role_id=operator_role.id,
+                is_active=False,
+                is_system=False,
+            )
+            db.add(recovery)
+        else:
+            recovery.pin_hash = auth.hash_pin(seeded_pin)
+            recovery.role_id = operator_role.id
+            recovery.is_active = False
+            recovery.is_system = False
+        await db.commit()
+        row_id = recovery.id
 
-	await _ensure_recovery_user()
+    await _ensure_recovery_user()
 
-	async with AsyncSessionLocal() as db:
-		repaired = (
-			await db.execute(select(User).filter(User.id == row_id))
-		).scalar_one()
-		assert repaired.role_id == admin_role.id
-		assert repaired.is_system is True
-		assert repaired.is_active is True
-		assert auth.verify_pin(seeded_pin, repaired.pin_hash) is False
+    async with AsyncSessionLocal() as db:
+        repaired = (
+            await db.execute(select(User).filter(User.id == row_id))
+        ).scalar_one()
+        assert repaired.role_id == admin_role.id
+        assert repaired.is_system is True
+        assert repaired.is_active is True
+        assert auth.verify_pin(seeded_pin, repaired.pin_hash) is False
 
 
 @pytest.mark.asyncio
 async def test_relay_identity_selection_excludes_the_recovery_account(
-	seeded_db: AsyncGenerator[None, None],
+    seeded_db: AsyncGenerator[None, None],
 ) -> None:
-	# The recovery account holds an active is_system admin row too, and the relay
-	# identity query picks the lowest-id match. Once the developer row is deleted
-	# and recreated (its new id above the recovery row's), the old selection
-	# silently authenticated relay service tokens as the break-glass account.
-	# Selection must exclude the recovery row by email and keep the no-match
-	# contract when no other candidate is left.
-	settings = get_settings()
-	auth = AuthService(settings.auth.jwt_secret, settings.auth.jwt_algorithm)
-	async with AsyncSessionLocal() as db:
-		admin_role = (
-			await db.execute(select(Role).filter(Role.name == "admin"))
-		).scalar_one()
-		# Start from no candidate rows so the seeded order is the only order;
-		# audit rows referencing a user must go first (users.id is an FK).
-		for email in (DEVELOPER_SYSTEM_USER_EMAIL, RECOVERY_SYSTEM_USER_EMAIL):
-			row_id = (
-				await db.execute(select(User.id).where(User.email == email))
-			).scalar_one_or_none()
-			if row_id is not None:
-				await db.execute(delete(AuditLog).where(AuditLog.user_id == row_id))
-				await db.execute(delete(User).where(User.id == row_id))
-		await db.commit()
+    # The recovery account holds an active is_system admin row too, and the relay
+    # identity query picks the lowest-id match. Once the developer row is deleted
+    # and recreated (its new id above the recovery row's), the old selection
+    # silently authenticated relay service tokens as the break-glass account.
+    # Selection must exclude the recovery row by email and keep the no-match
+    # contract when no other candidate is left.
+    settings = get_settings()
+    auth = AuthService(settings.auth.jwt_secret, settings.auth.jwt_algorithm)
+    async with AsyncSessionLocal() as db:
+        admin_role = (
+            await db.execute(select(Role).filter(Role.name == "admin"))
+        ).scalar_one()
+        # Start from no candidate rows so the seeded order is the only order;
+        # audit rows referencing a user must go first (users.id is an FK).
+        for email in (DEVELOPER_SYSTEM_USER_EMAIL, RECOVERY_SYSTEM_USER_EMAIL):
+            row_id = (
+                await db.execute(select(User.id).where(User.email == email))
+            ).scalar_one_or_none()
+            if row_id is not None:
+                await db.execute(delete(AuditLog).where(AuditLog.user_id == row_id))
+                await db.execute(delete(User).where(User.id == row_id))
+        await db.commit()
 
-		recovery = User(
-			email=RECOVERY_SYSTEM_USER_EMAIL,
-			first_name="Recovery",
-			last_name="Account",
-			pin_hash=auth.hash_pin("0000"),
-			role_id=admin_role.id,
-			is_active=True,
-			is_system=True,
-		)
-		db.add(recovery)
-		await db.commit()
-		developer = User(
-			email=DEVELOPER_SYSTEM_USER_EMAIL,
-			first_name="Developer",
-			last_name="System",
-			pin_hash=auth.hash_pin("1111"),
-			role_id=admin_role.id,
-			is_active=True,
-			is_system=True,
-		)
-		db.add(developer)
-		await db.commit()
-		assert developer.id > recovery.id  # the recreated-developer scenario
+        recovery = User(
+            email=RECOVERY_SYSTEM_USER_EMAIL,
+            first_name="Recovery",
+            last_name="Account",
+            pin_hash=auth.hash_pin("0000"),
+            role_id=admin_role.id,
+            is_active=True,
+            is_system=True,
+        )
+        db.add(recovery)
+        await db.commit()
+        developer = User(
+            email=DEVELOPER_SYSTEM_USER_EMAIL,
+            first_name="Developer",
+            last_name="System",
+            pin_hash=auth.hash_pin("1111"),
+            role_id=admin_role.id,
+            is_active=True,
+            is_system=True,
+        )
+        db.add(developer)
+        await db.commit()
+        assert developer.id > recovery.id  # the recreated-developer scenario
 
-		selected = await auth_deps._get_relay_system_user(db)
-		assert selected.id == developer.id
-		assert selected.email == DEVELOPER_SYSTEM_USER_EMAIL
+        selected = await auth_deps._get_relay_system_user(db)
+        assert selected.id == developer.id
+        assert selected.email == DEVELOPER_SYSTEM_USER_EMAIL
 
-		# With the developer row absent no candidate remains: the existing
-		# no-match contract is 503 relay_identity_unavailable, never the
-		# recovery account. Restore a usable developer row for later tests.
-		await db.execute(delete(User).where(User.id == developer.id))
-		await db.commit()
-		with pytest.raises(HTTPException) as excinfo:
-			await auth_deps._get_relay_system_user(db)
-		assert excinfo.value.status_code == 503
-		assert excinfo.value.detail["code"] == "relay_identity_unavailable"
+        # With the developer row absent no candidate remains: the existing
+        # no-match contract is 503 relay_identity_unavailable, never the
+        # recovery account. Restore a usable developer row for later tests.
+        await db.execute(delete(User).where(User.id == developer.id))
+        await db.commit()
+        with pytest.raises(HTTPException) as excinfo:
+            await auth_deps._get_relay_system_user(db)
+        assert excinfo.value.status_code == 503
+        assert excinfo.value.detail["code"] == "relay_identity_unavailable"
 
-		db.add(
-			User(
-				email=DEVELOPER_SYSTEM_USER_EMAIL,
-				first_name="Developer",
-				last_name="System",
-				pin_hash=auth.hash_pin("1111"),
-				role_id=admin_role.id,
-				is_active=True,
-				is_system=True,
-			)
-		)
-		await db.commit()
+        db.add(
+            User(
+                email=DEVELOPER_SYSTEM_USER_EMAIL,
+                first_name="Developer",
+                last_name="System",
+                pin_hash=auth.hash_pin("1111"),
+                role_id=admin_role.id,
+                is_active=True,
+                is_system=True,
+            )
+        )
+        await db.commit()
