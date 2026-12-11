@@ -137,7 +137,7 @@ async def _save_evidence_async(
 ) -> None:
     try:
         name = await asyncio.to_thread(_save_evidence, gray, details, max_saved)
-        logger.info("tray_clear_evidence_saved", name=name)
+        logger.info("tray_clear_evidence_saved", evidence=name)
     except Exception as exc:
         logger.warning("tray_clear_evidence_save_failed", exc_info=exc)
 
