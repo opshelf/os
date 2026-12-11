@@ -274,3 +274,26 @@ async def test_a_blocked_look_with_no_second_look_is_unknown_never_blocked(camer
 
     assert outcome.verdict == "unknown"
     assert outcome.details["looks"] == ["blocked", "unknown"]
+
+
+@pytest.mark.asyncio
+async def test_place_checks_that_hang_past_the_budget_count_toward_the_inactive_report(camera, monkeypatch):
+    import asyncio
+
+    calibrated(camera)
+    tray_clear.register_health()
+    assert health(camera) == ("ready", None)
+    monkeypatch.setattr(tray_clear, "PLACE_CHECK_BUDGET_S", 0.05)
+
+    async def hung_grab(after, cfg):
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(tray_clear, "grab", hung_grab)
+
+    for _ in range(tray_clear.INACTIVE_AFTER):
+        outcome = await tray_clear.check_after_place(0.0, "place")
+        assert outcome.verdict == "unknown"
+        assert outcome.details["reason"] == "timeout"
+
+    assert health(camera) == ("failed", "tray_clear_inactive")
+    assert camera.errors == ["tray_clear_check_inactive"]

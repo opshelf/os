@@ -17,6 +17,7 @@ import numpy as np
 
 from openshelf_os import tray_clear
 from openshelf_os.runtime_state import RuntimeStatePaths
+from openshelf_os.tool import TRAY_CLEAR_CHECK_TIMEOUT_S
 from openshelf_os_server.core.camera import (
     DecodedFrame,
     ToolCameraStreamManager,
@@ -39,6 +40,9 @@ LEARN_FRAMES = 9
 # Place checks in a row that cannot judge a frame before the check reports itself inactive.
 INACTIVE_AFTER = 3
 HEALTH_COMPONENT = "tray_check"
+# A place check that outlives this is counted as unknown here. It must end before the Tool's own
+# TRAY_CLEAR_CHECK_TIMEOUT_S cancels the hook, which would skip _track_place_outcome.
+PLACE_CHECK_BUDGET_S = TRAY_CLEAR_CHECK_TIMEOUT_S - 2.0
 
 
 @dataclass
@@ -330,14 +334,32 @@ async def check_after_place(
         return None
     # Switched on by a config write that did not restart the API.
     register_health()
-    if is_calibrated(cfg) is False:
-        outcome = await _learn_after_place(retracted_at + cfg.settle_s, phase, cfg)
-        _track_place_outcome(outcome, cfg)
-        return outcome
-    outcome = await check_now(
-        after=retracted_at + cfg.settle_s, source="place", phase=phase
-    )
+    learning = is_calibrated(cfg) is False
+    after = retracted_at + cfg.settle_s
+    started = time.monotonic()
+    try:
+        outcome = await asyncio.wait_for(
+            _learn_after_place(after, phase, cfg)
+            if learning
+            else check_now(after=after, source="place", phase=phase),
+            PLACE_CHECK_BUDGET_S,
+        )
+    except asyncio.TimeoutError:
+        # The Tool abandons the check at TRAY_CLEAR_CHECK_TIMEOUT_S and drops it; ending first
+        # lets the place count toward the inactive report.
+        details = {
+            "source": "place",
+            "phase": phase,
+            "mode": cfg.mode,
+            "verdict": "unknown",
+            "reason": "timeout",
+            "wait_ms": round((time.monotonic() - started) * 1000),
+        }
+        logger.warning("tray_clear_check", **details)
+        outcome = TrayClearOutcome("unknown", cfg.mode == "enforce", details)
     _track_place_outcome(outcome, cfg)
+    if learning:
+        return outcome
     if cfg.mode == "shadow":
         if outcome.verdict == "blocked":
             logger.warning("tray_left_on_tool_would_trip", **outcome.details)
