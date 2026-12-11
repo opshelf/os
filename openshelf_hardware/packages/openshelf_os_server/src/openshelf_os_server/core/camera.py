@@ -48,7 +48,7 @@ NALE_RING_MAX_BYTES = 8 * MIB
 NALE_CATCHUP_SECONDS = 2.0
 
 # Worker queue item: (source, kind, pts_seconds, arrival_seconds, payload).
-# source: "view" | "record"; kind: "au" (Annex-B access unit), "config"
+# source: "view" | "record"; kind: "au" (Annex-B access unit, payload (data, sequence)), "config"
 # (h264 avcC extradata) or "meta" ((width, height, fps, codec name)).
 NaluQueueItem = tuple[str, str, float, float, Any]
 
@@ -57,8 +57,6 @@ NaluQueueItem = tuple[str, str, float, float, Any]
 _DECODE_EXECUTOR = concurrent.futures.ThreadPoolExecutor(max_workers=1, thread_name_prefix="nalu-decode")
 # A longer run back to the last key frame means a broken GOP or a misconfigured camera.
 _MAX_DECODE_AUS = 150
-# One lost unit doubles a pts step; encoder clocks step evenly (1/24 s, every step, on lb4a-3).
-_MAX_PTS_STEP_RATIO = 1.5
 
 
 @dataclass(frozen=True)
@@ -97,25 +95,6 @@ def _decode_last_gray(codec_name: str, extradata: Optional[bytes], access_units:
 	if last is None or decoded != len(access_units):
 		return None
 	return last.to_ndarray(format="gray")
-
-
-def _pts_gap(entries: list, first: int, last: int) -> Optional[float]:
-	"""Largest pts step from `first` to `last` over the ring's usual step, when it shows lost
-	units. The decoder rebuilds a picture over a gap without an error, on the wrong reference, and
-	the ring loses units when the queue drops its oldest under a stall. None when unbroken."""
-	steps = [entries[i + 1][0] - entries[i][0] for i in range(first, last)]
-	if not steps:
-		return None
-	usual = sorted(
-		step for step in (entries[i + 1][0] - entries[i][0] for i in range(len(entries) - 1)) if step > 0
-	)
-	if not usual:
-		return None
-	nominal = usual[len(usual) // 2]
-	worst = max(steps) / nominal
-	if min(steps) <= 0 or worst > _MAX_PTS_STEP_RATIO:
-		return round(worst, 2)
-	return None
 
 
 def _annexb_au_is_key(unit: bytes, is_hevc: bool) -> bool:
@@ -409,9 +388,13 @@ def _nalu_source_reader(
 	stop_event: multiprocessing.synchronize.Event,
 ) -> None:
 	backoff = 2.0
+	# Numbers every AU before the drop-oldest queue, so the main process sees units it never got.
+	# A reconnect skips one: the new session is not a continuation for the decoder.
+	sequence = 0
 
 	while stop_event.is_set() is False:
 		delivered = False
+		sequence += 1
 
 		try:
 			container = av.open(rtsp_url, options=PYAV_LOW_LATENCY_OPTIONS)
@@ -452,7 +435,8 @@ def _nalu_source_reader(
 					pts = time.monotonic()
 
 				delivered = True
-				_nalu_queue_put(nalu_queue, (source, "au", pts, time.monotonic(), data))
+				sequence += 1
+				_nalu_queue_put(nalu_queue, (source, "au", pts, time.monotonic(), (data, sequence)))
 
 				# SPS/PPS arrive with the first in-band parameter sets; ffmpeg
 				# surfaces them as extradata once seen.
@@ -811,6 +795,9 @@ class ToolCameraStreamManager:
 		self.nalu_queue: Optional[Queue] = None
 		self.nalu_process_context: BaseContext = self.process_context
 		self.nalu_view_ring: deque = deque()
+		# Arrival times of view AUs received after units the queue dropped; see decode_gray_after.
+		self.nalu_view_breaks: deque = deque()
+		self.nalu_view_sequence = 0
 		self.nalu_record_ring: deque = deque()
 		self.nalu_ring_bytes = {"view": 0, "record": 0}
 		self.nalu_last_frame_at: Optional[float] = None
@@ -872,6 +859,7 @@ class ToolCameraStreamManager:
 			self.last_frame_at = None
 			self.nalu_last_frame_at = None
 			self.nalu_view_ring.clear()
+			self.nalu_view_breaks.clear()
 			self.nalu_record_ring.clear()
 			self.nalu_ring_bytes = {"view": 0, "record": 0}
 
@@ -1006,6 +994,11 @@ class ToolCameraStreamManager:
 				break
 
 			if kind == "au":
+				payload, sequence = payload
+				if source == "view":
+					if sequence != self.nalu_view_sequence + 1:
+						self.nalu_view_breaks.append(_arrival)
+					self.nalu_view_sequence = sequence
 				ring = self.nalu_record_ring if source == "record" else self.nalu_view_ring
 				ring.append((pts, payload, _arrival))
 				byte_counter = self.nalu_ring_bytes
@@ -1017,6 +1010,10 @@ class ToolCameraStreamManager:
 						break
 					removed = ring.popleft()
 					byte_counter[source] = byte_counter[source] - len(removed[1])
+				while len(self.nalu_view_breaks) > 0 and (
+					len(self.nalu_view_ring) == 0 or self.nalu_view_breaks[0] < self.nalu_view_ring[0][2]
+				):
+					self.nalu_view_breaks.popleft()
 				if source == "view":
 					# View AUs alone drive the freshness signal; record traffic must
 					# not mask a dead view stream (liveness, init probe, WS gate).
@@ -1085,9 +1082,11 @@ class ToolCameraStreamManager:
 			logger.warning("nalu_decode_no_key_frame", codec=codec_name, access_units=target_entry + 1)
 			return None
 
-		gap = _pts_gap(entries, key, target_entry)
-		if gap is not None:
-			logger.warning("nalu_decode_gap", codec=codec_name, access_units=target_entry + 1 - key, step_ratio=gap)
+		# The decoder rebuilds a picture over lost units without an error, on the wrong reference.
+		# pts cannot show the loss: the camera changes frame rate while the gantry moves.
+		first_arrival, target_arrival = entries[key][2], entries[target_entry][2]
+		if any(first_arrival < arrival <= target_arrival for arrival in self.nalu_view_breaks):
+			logger.warning("nalu_decode_gap", codec=codec_name, access_units=target_entry + 1 - key)
 			return None
 		units = [entry[1] for entry in entries[key : target_entry + 1]]
 		started = time.perf_counter()
