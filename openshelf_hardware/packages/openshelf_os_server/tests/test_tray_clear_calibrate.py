@@ -33,12 +33,16 @@ def tray_over_edge() -> np.ndarray:
 def camera(monkeypatch):
     saved = []
     tracker = RobotInitTracker()
-    state = SimpleNamespace(frames=[], cfg=TrayClearCheck(), saved=saved, tracker=tracker)
+    state = SimpleNamespace(
+        frames=[], cfg=TrayClearCheck(), saved=saved, tracker=tracker
+    )
 
     async def grab(after, cfg):
         if not state.frames:
             return None
-        return SimpleNamespace(gray=state.frames.pop(0), arrival=after, decode_ms=1.0, access_units=1)
+        return SimpleNamespace(
+            gray=state.frames.pop(0), arrival=after, decode_ms=1.0, access_units=1
+        )
 
     monkeypatch.setattr(tray_clear, "get_init_tracker", lambda: tracker)
     monkeypatch.setattr(tray_clear, "_learning", deque(maxlen=tray_clear.LEARN_FRAMES))
@@ -47,12 +51,18 @@ def camera(monkeypatch):
     monkeypatch.setattr(tray_clear, "_registered", False)
     monkeypatch.setattr(tray_clear, "_failed_fits", 0)
     errors = []
-    monkeypatch.setattr(tray_clear.logger, "error", lambda event, **kw: errors.append(event))
+    monkeypatch.setattr(
+        tray_clear.logger, "error", lambda event, **kw: errors.append(event)
+    )
     state.errors = errors
     monkeypatch.setattr(tray_clear, "_spawn", lambda coro: coro.close())
 
     def update(apply):
-        draft = SimpleNamespace(robot=SimpleNamespace(tool=SimpleNamespace(tray_clear_check=SimpleNamespace())))
+        draft = SimpleNamespace(
+            robot=SimpleNamespace(
+                tool=SimpleNamespace(tray_clear_check=SimpleNamespace())
+            )
+        )
         apply(draft)
         saved.append(vars(draft.robot.tool.tray_clear_check))
         state.cfg = state.cfg.model_copy(update=saved[-1])
@@ -66,7 +76,9 @@ def camera(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_frames_that_disagree_leave_the_stored_calibration_alone(camera):
-    camera.frames = [empty_tool() for _ in range(5)] + [tray_over_edge() for _ in range(4)]
+    camera.frames = [empty_tool() for _ in range(5)] + [
+        tray_over_edge() for _ in range(4)
+    ]
 
     result = await tray_clear.calibrate(spacing_s=0)
 
@@ -87,7 +99,11 @@ async def test_agreeing_empty_tool_frames_are_saved(camera):
 
 
 def health(camera) -> tuple[str, str | None]:
-    component = next(c for c in camera.tracker.snapshot()["components"] if c["component"] == "tray_check")
+    component = next(
+        c
+        for c in camera.tracker.snapshot()["components"]
+        if c["component"] == "tray_check"
+    )
     return component["phase"], component["code"]
 
 
@@ -97,7 +113,9 @@ async def place(camera, frame):
 
 
 @pytest.mark.asyncio
-async def test_an_uncalibrated_machine_learns_the_edge_from_its_first_places_then_judges(camera):
+async def test_an_uncalibrated_machine_learns_the_edge_from_its_first_places_then_judges(
+    camera,
+):
     camera.cfg = TrayClearCheck(mode="enforce")
     tray_clear.register_health()
     assert health(camera) == ("configuring", "tray_clear_learning")
@@ -108,8 +126,15 @@ async def test_an_uncalibrated_machine_learns_the_edge_from_its_first_places_the
         assert outcome.verdict == "unknown"
         assert outcome.details["reason"] == "learning"
         if index < tray_clear.LEARN_FRAMES - 1:
-            component = next(c for c in camera.tracker.snapshot()["components"] if c["component"] == "tray_check")
-            assert component["params"] == {"count": index + 1, "total": tray_clear.LEARN_FRAMES}
+            component = next(
+                c
+                for c in camera.tracker.snapshot()["components"]
+                if c["component"] == "tray_check"
+            )
+            assert component["params"] == {
+                "count": index + 1,
+                "total": tray_clear.LEARN_FRAMES,
+            }
     assert len(camera.saved) == 1
     assert health(camera) == ("ready", None)
 
@@ -135,7 +160,9 @@ async def test_a_tray_left_on_the_tool_while_learning_is_kept_out_of_the_edge(ca
 
 
 @pytest.mark.asyncio
-async def test_a_check_that_cannot_judge_frames_reports_itself_inactive_and_recovers(camera):
+async def test_a_check_that_cannot_judge_frames_reports_itself_inactive_and_recovers(
+    camera,
+):
     camera.cfg = TrayClearCheck(mode="enforce")
     tray_clear.register_health()
     for _ in range(tray_clear.LEARN_FRAMES):
@@ -159,7 +186,9 @@ async def test_a_check_that_cannot_judge_frames_reports_itself_inactive_and_reco
 
 
 @pytest.mark.asyncio
-async def test_a_fit_saved_by_the_place_that_ends_an_inactive_episode_shows_ready(camera):
+async def test_a_fit_saved_by_the_place_that_ends_an_inactive_episode_shows_ready(
+    camera,
+):
     camera.cfg = TrayClearCheck(mode="enforce")
     tray_clear.register_health()
     for _ in range(tray_clear.LEARN_FRAMES - 1):
@@ -209,7 +238,9 @@ async def test_a_check_that_is_off_neither_learns_nor_shows_a_component(camera):
 
 
 @pytest.mark.asyncio
-async def test_a_camera_that_never_shows_the_edge_while_learning_reports_itself_inactive(camera):
+async def test_a_camera_that_never_shows_the_edge_while_learning_reports_itself_inactive(
+    camera,
+):
     camera.cfg = TrayClearCheck(mode="enforce")
     tray_clear.register_health()
     covered = np.full((HEIGHT, WIDTH), 40, np.uint8)
@@ -277,7 +308,9 @@ async def test_a_blocked_look_with_no_second_look_is_unknown_never_blocked(camer
 
 
 @pytest.mark.asyncio
-async def test_place_checks_that_hang_past_the_budget_count_toward_the_inactive_report(camera, monkeypatch):
+async def test_place_checks_that_hang_past_the_budget_count_toward_the_inactive_report(
+    camera, monkeypatch
+):
     import asyncio
 
     calibrated(camera)

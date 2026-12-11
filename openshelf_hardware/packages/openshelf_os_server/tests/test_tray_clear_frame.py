@@ -117,7 +117,12 @@ async def test_the_wait_runs_from_the_target_time_not_from_the_call():
     assert 0.25 < time.monotonic() - started < 1.0
 
 
-def queued_manager(units: list[bytes], extradata: bytes, skip: set[int] = frozenset(), pts_step=lambda index: index / 10) -> ToolCameraStreamManager:
+def queued_manager(
+    units: list[bytes],
+    extradata: bytes,
+    skip: set[int] = frozenset(),
+    pts_step=lambda index: index / 10,
+) -> ToolCameraStreamManager:
     """A manager fed through the worker queue, as on the robot; `skip` are units the drop-oldest
     queue lost after the worker numbered them."""
     import queue
@@ -131,7 +136,9 @@ def queued_manager(units: list[bytes], extradata: bytes, skip: set[int] = frozen
     manager.nalu_queue.put(("view", "config", 0.0, 0.0, extradata))
     for index, unit in enumerate(units):
         if index not in skip:
-            manager.nalu_queue.put(("view", "au", pts_step(index), base + index / 10, (unit, index + 1)))
+            manager.nalu_queue.put(
+                ("view", "au", pts_step(index), base + index / 10, (unit, index + 1))
+            )
     manager._drain_nalu_queue()
     assert len(manager.nalu_view_ring) == len(units) - len(skip)
     manager.base = base
@@ -166,7 +173,13 @@ async def test_a_camera_changing_frame_rate_is_not_a_loss():
     units, extradata = encoded_ramp(frames=30, gop=10)
 
     # lb4a-3 drops from 24 to 15 fps while the gantry moves.
-    manager = queued_manager(units, extradata, pts_step=lambda index: index / 24 if index < 13 else 13 / 24 + (index - 13) / 15)
+    manager = queued_manager(
+        units,
+        extradata,
+        pts_step=lambda index: (
+            index / 24 if index < 13 else 13 / 24 + (index - 13) / 15
+        ),
+    )
 
     frame = await manager.decode_gray_after(manager.base + 1.45, timeout=0.1)
     assert frame is not None

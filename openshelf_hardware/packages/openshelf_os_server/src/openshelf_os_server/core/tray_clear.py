@@ -126,7 +126,12 @@ def _track_place_outcome(outcome: "TrayClearOutcome", cfg: Any) -> None:
     _inactive = True
     reason = str(outcome.details.get("reason") or "unknown")
     if _registered is False:
-        logger.error("tray_clear_check_inactive", reason=reason, places=_unknown_streak, mode=cfg.mode)
+        logger.error(
+            "tray_clear_check_inactive",
+            reason=reason,
+            places=_unknown_streak,
+            mode=cfg.mode,
+        )
         return
     # ERROR files a Sentry issue once per episode; the component shows it on the machine.
     logger.error(
@@ -367,7 +372,9 @@ async def check_after_place(
     return outcome
 
 
-async def _fit_and_save(frames: list[np.ndarray], cfg: Any, source: str) -> dict[str, Any]:
+async def _fit_and_save(
+    frames: list[np.ndarray], cfg: Any, source: str
+) -> dict[str, Any]:
     """Fit the edge to `frames` and store it, only when every frame then scores clear: frames
     that disagree (a tray or hand in some, the tool moving) give per-bin medians that fit none."""
     result = await asyncio.to_thread(tray_clear.calibrate, frames, cfg)
@@ -432,7 +439,11 @@ async def _learn_after_place(
         logger.warning("tray_clear_learn_failed", exc_info=exc)
         frame = None
     if frame is None:
-        details.update(verdict="unknown", reason="no_frame", wait_ms=round((time.monotonic() - started) * 1000))
+        details.update(
+            verdict="unknown",
+            reason="no_frame",
+            wait_ms=round((time.monotonic() - started) * 1000),
+        )
         logger.warning("tray_clear_check", **details)
         return TrayClearOutcome("unknown", cfg.mode == "enforce", details)
     global _failed_fits
@@ -455,7 +466,9 @@ async def _learn_after_place(
         except Exception as exc:
             logger.warning("tray_clear_learn_failed", exc_info=exc)
             result = {"calibrated": False, "reason": "error"}
-        details["calibration"] = result.get("reason", "saved") if result["calibrated"] is False else "saved"
+        details["calibration"] = (
+            result.get("reason", "saved") if result["calibrated"] is False else "saved"
+        )
         if result["calibrated"] is True:
             _learning.clear()
             _failed_fits = 0
