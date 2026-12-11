@@ -1,7 +1,11 @@
 from __future__ import annotations
 
-from datetime import datetime, timezone
+import dataclasses
+import hashlib
+from datetime import UTC, datetime
 from pathlib import Path
+from statistics import median
+from typing import Literal
 
 from openshelf_os.config.laser_scan import (
     LaserScanShelfInterceptConfig,
@@ -14,10 +18,6 @@ from openshelf_os_server.core.storage import StorageService
 from openshelf_os_server.database.session import AsyncSessionLocal
 
 from .models import *
-
-
-_MANUAL_SHELF_MATCH_TOLERANCE_MM = 60.0
-_MANUAL_CELL_MATCH_TOLERANCE_MM = 40.0
 
 
 def _reference_derivation_scope(
@@ -51,16 +51,19 @@ def _reference_offset_scan_config(
 
 	The apply reads the offset from the scan config, and the caller saves that same config
 	after a successful run: one assignment both frames the run and persists what it derived.
+	A taught marker is carried over: it names the value it blessed, so it stops counting by
+	itself when the derived value differs.
 	"""
-	offset = LaserScanXYOffsetConfig(
-		x_mm=float(result.offset_x_mm),
-		y_mm=float(result.offset_y_mm),
+	name = f"{_side_to_short_name(side)}_gripper_xy_correction_mm"
+	setattr(
+		scan_config,
+		name,
+		LaserScanXYOffsetConfig(
+			x_mm=float(result.offset_x_mm),
+			y_mm=float(result.offset_y_mm),
+			taught=getattr(getattr(scan_config, name, None), "taught", None),
+		),
 	)
-
-	if side == StorageModuleSide.FRONT:
-		scan_config.front_gripper_xy_correction_mm = offset
-	else:
-		scan_config.back_gripper_xy_correction_mm = offset
 
 
 def _build_reference_offset_entry(
@@ -115,102 +118,6 @@ async def _occupied_cells(side: StorageModuleSide) -> frozenset[tuple[int, int]]
     )
 
 
-def _shelf_center_y(shelf: Any) -> float | None:
-    ys = [float(cell.calibration_point.y) for cell in shelf.cells if cell.calibration_point is not None]
-
-    if len(ys) == 0:
-        return None
-
-    return sum(ys) / len(ys)
-
-
-def _manual_cell_groups(existing_shelves: list[Any]) -> list[tuple[Any, list[Any]]]:
-    manual_groups: list[tuple[Any, list[Any]]] = []
-    for shelf in existing_shelves:
-        manual_cells = [
-            cell for cell in shelf.cells
-            if getattr(cell, "is_manual", False) is True and cell.calibration_point is not None
-        ]
-        if len(manual_cells) > 0:
-            manual_groups.append((shelf, manual_cells))
-
-    return manual_groups
-
-
-def _match_manual_shelf(shelves: list[Any], manual_cells: list[Any]) -> Any:
-    # Match on the manual cells alone: the stale auto cells of the old shelf can sit on a
-    # different row and drag its center away from the opening the datum actually belongs to.
-    source_y = sum(float(cell.calibration_point.y) for cell in manual_cells) / len(manual_cells)
-    target = None
-
-    if source_y is not None:
-        within = [
-            (abs((_shelf_center_y(shelf) or 1e9) - source_y), shelf)
-            for shelf in shelves
-            if _shelf_center_y(shelf) is not None
-        ]
-        within = [pair for pair in within if pair[0] <= _MANUAL_SHELF_MATCH_TOLERANCE_MM]
-        if len(within) > 0:
-            target = min(within, key=lambda pair: pair[0])[1]
-
-    return target
-
-
-def _renumber_cells(shelf: Any) -> None:
-    calibrated = sorted(
-        [cell for cell in shelf.cells if cell.calibration_point is not None],
-        key=lambda cell: float(cell.calibration_point.x),
-    )
-    uncalibrated = [cell for cell in shelf.cells if cell.calibration_point is None]
-    for idx, cell in enumerate(calibrated):
-        cell.cell_idx = idx
-    shelf.cells = calibrated + uncalibrated
-
-
-def _preserve_manual_cells(scanned_shelves: list[Any], existing_shelves: list[Any]) -> list[Any]:
-    manual_groups = _manual_cell_groups(existing_shelves)
-
-    if len(manual_groups) == 0:
-        return scanned_shelves
-
-    result = list(scanned_shelves)
-    modified_shelf_ids: set[int] = set()
-    appended_shelf = False
-
-    for source_shelf, manual_cells in manual_groups:
-        target = _match_manual_shelf(result, manual_cells)
-
-        if target is None:
-            preserved = source_shelf.model_copy(deep=True)
-            preserved.cells = [cell.model_copy(deep=True) for cell in manual_cells]
-            result.append(preserved)
-            modified_shelf_ids.add(id(preserved))
-            appended_shelf = True
-            continue
-
-        for manual_cell in manual_cells:
-            manual_x = float(manual_cell.calibration_point.x)
-            target.cells = [
-                cell for cell in target.cells
-                if cell.calibration_point is None
-                or abs(float(cell.calibration_point.x) - manual_x) > _MANUAL_CELL_MATCH_TOLERANCE_MM
-            ]
-            target.cells.append(manual_cell.model_copy(deep=True))
-        modified_shelf_ids.add(id(target))
-
-    for shelf in result:
-        if id(shelf) in modified_shelf_ids:
-            _renumber_cells(shelf)
-
-    # An appended shelf still carries its old index, which can collide with a scanned one.
-    if appended_shelf is True:
-        result.sort(key=lambda shelf: _shelf_center_y(shelf) or float("inf"))
-        for idx, shelf in enumerate(result):
-            shelf.shelf_idx = idx
-
-    return result
-
-
 def _get_x_axis_limit_mm(worker: RobotWorker) -> float | None:
     """Max reachable X for the tool carriage, or None when the motor does not expose it."""
     motor = getattr(getattr(worker._robot, "_tool", None), "_mx", None)
@@ -232,6 +139,147 @@ def _get_x_axis_lower_limit_mm(worker: RobotWorker) -> float | None:
         return None
 
     return float(limit)
+
+
+async def _live_side_geometry(
+    worker: RobotWorker,
+    scan_config: Any,
+    side: StorageModuleSide,
+    *,
+    with_limits: bool = True,
+) -> laser_module.SideToolGeometry:
+    """The side's geometry as the tool holds it now, which is what its taught constants are judged against.
+
+    The z reach needs the z travel limit and the pick extension; a tool without a z motor gives no
+    reach limit instead of failing the apply.
+    """
+    tool = worker._robot._tool
+    z_axis_limit_mm = (
+        getattr(getattr(getattr(tool, "_mg", None), "_params", None), "lim", None) if with_limits else None
+    )
+    side_name = "FRONT" if side == StorageModuleSide.FRONT else "BACK"
+    names = [f"ROTATION_{side_name}", _side_to_stage_extension_param_name(side), "Z_EXTENSION_PLACE"]
+
+    if z_axis_limit_mm is not None:
+        names.append("Z_EXTENSION_PICK")
+
+    return laser_module.resolve_side_tool_geometry(
+        scan_config=scan_config,
+        side=side,
+        tool_parameters={name: await tool.get_param(name) for name in names},
+        z_axis_limit_mm=z_axis_limit_mm,
+        x_axis_limit_mm=_get_x_axis_limit_mm(worker) if with_limits else None,
+    )
+
+
+async def _live_taught_status(
+    worker: RobotWorker, scan_config: Any, side: StorageModuleSide
+) -> laser_module.TaughtStatus:
+    """Whether the side's constants are taught and valid for the tool as it is now.
+
+    A side with no marker is untaught without the tool being asked anything, so a machine that
+    was never taught runs exactly as before.
+    """
+    if _has_taught_marker(scan_config, side) is False:
+        return laser_module.TaughtStatus(xy_taught=False, z_taught=False)
+
+    return laser_module.check_side_taught(
+        scan_config=scan_config,
+        side=side,
+        geometry=await _live_side_geometry(worker, scan_config, side, with_limits=False),
+    )
+
+
+def _shelf_cell_points(grid: Any, side: StorageModuleSide, shelf_idx: int) -> dict[int, Any]:
+    return {
+        int(cell.cell_idx): dataclasses.replace(cell.calibration_point)
+        for shelf in grid.get_side(side)
+        if int(shelf.shelf_idx) == int(shelf_idx)
+        for cell in shelf.cells
+        if cell.calibration_point is not None
+    }
+
+
+def _report_rescan_deltas(
+    *, side: StorageModuleSide, shelf_idx: int, before: dict[int, Any], after: dict[int, Any]
+) -> None:
+    """Say how far a shelf or cell rescan moved the cells it rewrote: these runs have no decision step."""
+    deltas = [
+        (after[cell_idx].x - point.x, after[cell_idx].y - point.y, after[cell_idx].z_offset - point.z_offset)
+        for cell_idx, point in before.items()
+        if cell_idx in after and after[cell_idx] != point
+    ]
+    summary = (
+        ""
+        if len(deltas) == 0
+        else " ".join(
+            f"median_d{axis}_mm={median(delta[position] for delta in deltas):.3f} "
+            f"max_abs_d{axis}_mm={max(abs(delta[position]) for delta in deltas):.3f}"
+            for position, axis in enumerate("xyz")
+        )
+    )
+    laser_module.print_status(
+        f"rescan_delta side={side.value} shelf={int(shelf_idx)} moved_cells={len(deltas)} "
+        f"new_cells={sorted(set(after) - set(before))} missing_cells={sorted(set(before) - set(after))} {summary}".rstrip()
+    )
+
+
+def _grid_fingerprint(grid_path: Path) -> str:
+    try:
+        return hashlib.sha256(grid_path.read_bytes()).hexdigest()
+    except FileNotFoundError:
+        return "missing"
+
+
+def _stamp_taught_at(scan_config: Any, plan: laser_module.SideApplyPlan, version_id: str) -> None:
+    """Date the markers a teach plan installed with the version they are saved under."""
+    prefix = _side_to_short_name(plan.side)
+    taught_blocks = [
+        name
+        for name, taught_now in (
+            ("gripper_xy_correction_mm", plan.mode == "teach"),
+            ("wall_depth_to_gripper_z_model", plan.report.z_source in ("median", "datum")),
+        )
+        if plan.config_changed and taught_now
+    ]
+
+    for name in taught_blocks:
+        block = getattr(scan_config, f"{prefix}_{name}")
+        block.taught = block.taught.model_copy(update={"taught_at": version_id})
+
+
+def _change_report(
+    pending: _PendingApply,
+    plans: dict[StorageModuleSide, laser_module.SideApplyPlan],
+    outcome: Literal["pending", "applied", "retaught", "discarded"],
+) -> LaserAutoCalibrationChangeReport:
+    offered: list[LaserAutoCalibrationDecision] = []
+
+    if outcome == "pending":
+        offered = ["apply", *(["reteach"] if pending.reteach_plans is not None else []), "discard"]
+
+    return LaserAutoCalibrationChangeReport(
+        outcome=outcome,
+        decision_required=any(plan.decision_required for plan in pending.plans.values()),
+        offered_decisions=offered,
+        sides=[plan.report.model_copy(deep=True) for plan in plans.values()],
+    )
+
+
+def _print_side_plan(plan: laser_module.SideApplyPlan, *, reteach: bool = False) -> None:
+    report = plan.report
+    shift = (
+        "none"
+        if report.common_shift_x_mm is None
+        else f"{report.common_shift_x_mm:.3f},{report.common_shift_y_mm:.3f}"
+    )
+    laser_module.print_status(
+        f"apply_plan side={plan.side.value} mode={plan.mode} reteach={reteach} xy_method={report.xy_method} "
+        f"z_source={report.z_source} correction_mm={report.correction_x_mm:.3f},{report.correction_y_mm:.3f} "
+        f"z_intercept_mm={report.z_intercept_mm:.3f} common_shift_mm={shift} matched={report.matched_count} "
+        f"new={len(report.new_cells)} missing={len(report.missing_cells)} clamped={len(report.clamped_cells)} "
+        f"decision={plan.decision_required} reasons={','.join(plan.reasons) or 'none'}"
+    )
 
 
 async def _install_applied_grid(worker: RobotWorker, grid_path: Path) -> None:
@@ -667,10 +715,10 @@ class ApplyRunnerMixin:
         z_place_mm: float,
         shelf_intercepts: list[tuple[float, float]],
     ) -> None:
-        side_name = "front" if side == StorageModuleSide.FRONT else "back"
+        name = f"{_side_to_short_name(side)}_wall_depth_to_gripper_z_model"
         setattr(
             scan_config,
-            f"{side_name}_wall_depth_to_gripper_z_model",
+            name,
             LaserScanZOffsetModelConfig(
                 intercept_mm=float(intercept_mm),
                 x_slope_mm_per_mm=float(slope_per_mm),
@@ -681,109 +729,176 @@ class ApplyRunnerMixin:
                     LaserScanShelfInterceptConfig(y_mm=float(y_mm), intercept_mm=float(shelf_mm))
                     for y_mm, shelf_mm in sorted(shelf_intercepts)
                 ],
+                # Carried over: the marker names the intercept it blessed, so a new one unteaches it.
+                taught=getattr(getattr(scan_config, name, None), "taught", None),
             ),
         )
 
+    async def _grip_edge_z_source(
+        self,
+        worker: RobotWorker,
+        side: StorageModuleSide,
+        analysis: Any,
+        scan_config: Any,
+        *,
+        source_grid: Any,
+        frame: laser_module.SideFrame,
+        occupied_cells: frozenset[tuple[int, int]],
+    ) -> laser_module.ExternalZSource:
+        """Measure every cell's z with the grip-edge sweep, anchored on the hand-set datum as before.
 
-    async def _persist_completed_results(
+        The sweep is aimed with the frame's xy correction and installs its model on a scratch
+        copy of the config: the plan decides what is stored.
+        """
+        reference = frame.reference or await self._derive_reference_offset(
+            side=side,
+            analysis=analysis,
+            source_grid=source_grid,
+            occupied_cells=occupied_cells,
+        )
+        sweep_config = scan_config.model_copy(deep=True)
+        prefix = _side_to_short_name(side)
+        setattr(
+            sweep_config,
+            f"{prefix}_gripper_xy_correction_mm",
+            LaserScanXYOffsetConfig(x_mm=frame.correction_x_mm, y_mm=frame.correction_y_mm),
+        )
+        intercept_mm, slope_per_mm, shelf_intercepts, cell_z_offsets, wall_depth_gain = (
+            await self._derive_z_model_from_grip_edge(
+                worker,
+                side,
+                analysis,
+                sweep_config,
+                source_grid=source_grid,
+                manual_reference=reference,
+            )
+        )
+
+        return laser_module.ExternalZSource(
+            intercept_mm=intercept_mm,
+            wall_depth_gain=wall_depth_gain,
+            slope_per_mm=slope_per_mm,
+            shelf_intercepts=tuple(shelf_intercepts),
+            cell_z_offsets=cell_z_offsets,
+            model=getattr(sweep_config, f"{prefix}_wall_depth_to_gripper_z_model"),
+        )
+
+    async def _plan_completed_results(
         self,
         worker: RobotWorker,
         completed_results: list[_CompletedSideResult],
-    ) -> None:
-        await self._update_snapshot(
-            state="applying",
-            current_stage="apply",
-        )
-
+    ) -> _PendingApply:
+        """Plan every scanned side against the grid file as it is now; nothing is written."""
         config = get_root_config()
-        next_config = config.model_copy(deep=True)
-        reference_results: dict[StorageModuleSide, laser_module.ReferenceOffsetResult] = {}
-        reference_persisted: dict[StorageModuleSide, bool] = {}
-
-        scan_config = next_config.robot.grid.scan
-        grid_path = Path(resolve_grid_path(next_config))
+        scan_config = config.model_copy(deep=True).robot.grid.scan
+        grid_path = Path(resolve_grid_path(config))
         source_grid = laser_module.load_grid(grid_path)
-        front_module = list(source_grid.front_module)
-        back_module = list(source_grid.back_module)
+        # Taken after the load: loading may rewrite a legacy file, and the commit compares against this.
+        grid_fingerprint = _grid_fingerprint(grid_path)
+        plans: dict[StorageModuleSide, laser_module.SideApplyPlan] = {}
+        reteach_plans: dict[StorageModuleSide, laser_module.SideApplyPlan] | None = {}
 
         for completed_result in completed_results:
-            if len(completed_result.analysis.shelves) == 0:
-                raise ValueError("No tray openings detected from scan")
+            side = completed_result.side
+            analysis = completed_result.analysis
+            occupied_cells = await _occupied_cells(side)
+            geometry = await _live_side_geometry(worker, scan_config, side)
+            inputs = {
+                "grid": source_grid,
+                "analysis": analysis,
+                "side": side,
+                "scan_config": scan_config,
+                "geometry": geometry,
+                "occupied_cells": occupied_cells,
+            }
+            frame = None
+            z_source = None
 
-            reference_result = await self._derive_reference_offset(
-                side=completed_result.side,
-                analysis=completed_result.analysis,
-                source_grid=source_grid,
-                occupied_cells=await _occupied_cells(completed_result.side),
-            )
-
-            if reference_result is not None:
-                _reference_offset_scan_config(scan_config, completed_result.side, reference_result)
-                reference_results[completed_result.side] = reference_result
-                reference_persisted[completed_result.side] = True
-
-            scanned_shelves = laser_module.build_shelves_from_scan(
-                side=completed_result.side,
-                analysis=completed_result.analysis,
-                existing_shelves=None,
-            )
-            laser_module.apply_xy_reference_offsets(
-                scanned_shelves=scanned_shelves,
-                scan_config=scan_config,
-                side=completed_result.side,
-            )
-            z_delta_model = await self._resolve_z_delta_model(
-                worker,
-                completed_result.side,
-                completed_result.analysis,
-                scan_config,
-                source_grid=source_grid,
-                manual_reference=reference_result,
-            )
-
-            if z_delta_model is None:
-                raise ValueError("z offset model could not be resolved for a full side rebuild")
-
-            z_delta_intercept_mm, z_delta_slope_per_mm, z_shelf_intercepts, z_cell_offsets, z_wall_depth_gain = z_delta_model
-            laser_module.apply_wall_depth_z_offsets(
-                analysis=completed_result.analysis,
-                scanned_shelves=scanned_shelves,
-                metadata_path=str(completed_result.analysis.metadata_path),
-                z_delta_mm=z_delta_intercept_mm,
-                wall_depth_gain=z_wall_depth_gain,
-                z_delta_slope_per_mm=z_delta_slope_per_mm,
-                shelf_intercepts=z_shelf_intercepts,
-                cell_z_offsets=z_cell_offsets,
-            )
-
-            existing_side_shelves = (
-                list(source_grid.front_module)
-                if completed_result.side == StorageModuleSide.FRONT
-                else list(source_grid.back_module)
-            )
-            scanned_shelves = _preserve_manual_cells(scanned_shelves, existing_side_shelves)
-
-            # Reachability is a hard physical constraint, so this runs last and covers
-            # manual cells too: the laser can see holes past the tool's X travel.
-            x_axis_limit_mm = _get_x_axis_limit_mm(worker)
-            if x_axis_limit_mm is not None:
-                laser_module.disable_unreachable_cells(
-                    scanned_shelves=scanned_shelves,
-                    x_axis_limit_mm=x_axis_limit_mm,
+            if _z_stall_requested(scan_config) is True:
+                frame = laser_module.resolve_side_frame(**inputs, external_z=True)
+                z_source = await self._grip_edge_z_source(
+                    worker,
+                    side,
+                    analysis,
+                    scan_config,
+                    source_grid=source_grid,
+                    frame=frame,
+                    occupied_cells=occupied_cells,
                 )
 
-            if completed_result.side == StorageModuleSide.FRONT:
-                front_module = scanned_shelves
-            else:
-                back_module = scanned_shelves
+            plan = laser_module.plan_side_apply(**inputs, z_source=z_source, frame=frame)
+            plans[side] = plan
+            _print_side_plan(plan)
 
-        storage_grid = laser_module.StorageGrid(
-            front_module=front_module,
-            back_module=back_module,
-            filename=source_grid.filename if source_grid.filename != "" else str(grid_path),
+            if plan.frame.reference is not None:
+                await self._update_snapshot(
+                    reference_offset_results=self._record_reference_offset_result(
+                        _build_reference_offset_entry(plan.frame.reference, applied=False, persisted=False)
+                    )
+                )
+
+            if plan.mode != "follow" or reteach_plans is None:
+                continue
+
+            # Re-teaching keeps the grid: the frame comes from the same scan and the same grid.
+            try:
+                reteach_frame = (
+                    None
+                    if z_source is None
+                    else laser_module.resolve_side_frame(**inputs, force_teach=True, external_z=True)
+                )
+                reteach_plans[side] = laser_module.plan_side_apply(
+                    **inputs, force_teach=True, z_source=z_source, frame=reteach_frame
+                )
+                _print_side_plan(reteach_plans[side], reteach=True)
+            except ValueError:
+                logger.warning("laser_auto_calibration_reteach_unavailable", exc_info=True)
+                reteach_plans = None
+
+        return _PendingApply(
+            session_id=self._snapshot.session_id,
+            grid_path=grid_path,
+            grid_fingerprint=grid_fingerprint,
+            source_grid=source_grid,
+            plans=plans,
+            reteach_plans=reteach_plans or None,
         )
 
-        version_id = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S_%f")
+    async def _commit_pending_apply(
+        self,
+        worker: RobotWorker,
+        pending: _PendingApply,
+        plans: dict[StorageModuleSide, laser_module.SideApplyPlan],
+        outcome: Literal["applied", "retaught"],
+    ) -> None:
+        """Save the plans' grid and constants under one version, rolling both back on failure.
+
+        The constants are installed on the config as it is now, not as it was when the plans
+        were made, so a setting saved in between is not reverted.
+        """
+        config = get_root_config()
+        next_config = config.model_copy(deep=True)
+        version_id = datetime.now(UTC).strftime("%Y%m%d_%H%M%S_%f")
+
+        for plan in plans.values():
+            laser_module.install_side_plan_config(next_config.robot.grid.scan, plan)
+            _stamp_taught_at(next_config.robot.grid.scan, plan, version_id)
+
+        source_grid = pending.source_grid
+        storage_grid = laser_module.StorageGrid(
+            front_module=(
+                plans[StorageModuleSide.FRONT].shelves
+                if StorageModuleSide.FRONT in plans
+                else list(source_grid.front_module)
+            ),
+            back_module=(
+                plans[StorageModuleSide.BACK].shelves
+                if StorageModuleSide.BACK in plans
+                else list(source_grid.back_module)
+            ),
+            filename=source_grid.filename if source_grid.filename != "" else str(pending.grid_path),
+        )
+
         try:
             storage_grid.save(version_id=version_id)
             save_root_config(next_config, version_id=version_id)
@@ -802,14 +917,31 @@ class ApplyRunnerMixin:
 
             raise
 
-        for completed_result in completed_results:
-            if reference_results.get(completed_result.side) is not None:
-                await self._publish_reference_offset_applied(
-                    reference_results[completed_result.side],
-                    persisted=reference_persisted.get(completed_result.side, False),
-                )
+        for plan in plans.values():
+            if plan.frame.reference is not None:
+                await self._publish_reference_offset_applied(plan.frame.reference, persisted=plan.config_changed)
 
-        await _install_applied_grid(worker, grid_path)
+        await self._update_snapshot(change_report=_change_report(pending, plans, outcome))
+        await _install_applied_grid(worker, pending.grid_path)
+
+    async def _persist_completed_results(
+        self,
+        worker: RobotWorker,
+        completed_results: list[_CompletedSideResult],
+    ) -> None:
+        """Plan the scanned sides, then commit them, or hold them for the operator's decision."""
+        await self._update_snapshot(
+            state="applying",
+            current_stage="apply",
+        )
+        pending = await self._plan_completed_results(worker, completed_results)
+
+        if any(plan.decision_required for plan in pending.plans.values()):
+            self._pending_apply = pending
+            await self._update_snapshot(change_report=_change_report(pending, pending.plans, "pending"))
+            return
+
+        await self._commit_pending_apply(worker, pending, pending.plans, "applied")
 
     async def _persist_single_shelf_result(
         self,
@@ -826,25 +958,36 @@ class ApplyRunnerMixin:
         config = get_root_config()
         grid_path = Path(resolve_grid_path(config))
         grid = laser_module.load_grid(grid_path)
-        reference_result = await self._derive_reference_offset(
-            side=side,
-            analysis=analysis,
-            source_grid=grid,
-            occupied_cells=await _occupied_cells(side),
-        )
+        points_before = _shelf_cell_points(grid, side, shelf_idx)
         # The probe's model is judged against the datum, so a rescan whose scope does not hold the
         # datum cannot fit one: it keeps whatever model the machine already has.
         datum_in_scan = _reference_derivation_scope(self._snapshot.requested_scope) is not None
         z_stall_requested = _z_stall_requested(config.robot.grid.scan) and datum_in_scan
+        # A taught constant is applied as it is: a rescan of the datum's shelf neither re-derives
+        # nor rewrites it. An untaught one, and the probe, still read the hand-set datum.
+        taught = await _live_taught_status(worker, config.robot.grid.scan, side)
+        reference_result = None
+
+        if taught.xy_taught is False or taught.z_taught is False or z_stall_requested is True:
+            reference_result = await self._derive_reference_offset(
+                side=side,
+                analysis=analysis,
+                source_grid=grid,
+                occupied_cells=await _occupied_cells(side),
+            )
+
+        frames_from_reference = reference_result is not None and taught.xy_taught is False
+        z_reference = None if taught.z_taught is True and z_stall_requested is False else reference_result
 
         # Both derivations write to the config copy, and that copy is what gets saved: editing the
         # live config in place would leave the probe's model unpersisted if the apply then failed.
         apply_config = config
 
+        # The stamped datum installs its model on the config too, so any reference needs the copy.
         if reference_result is not None or z_stall_requested is True:
             apply_config = config.model_copy(deep=True)
 
-            if reference_result is not None:
+            if frames_from_reference is True:
                 _reference_offset_scan_config(apply_config.robot.grid.scan, side, reference_result)
 
         # A single-shelf rescan may legitimately run with no z source at all: apply_single_shelf_analysis
@@ -856,7 +999,8 @@ class ApplyRunnerMixin:
             apply_config.robot.grid.scan,
             allow_missing=True,
             source_grid=grid,
-            manual_reference=reference_result,
+            # Without a reference the stored model is used as it is, which is what a taught one asks for.
+            manual_reference=z_reference,
             allow_probe=datum_in_scan,
         )
 
@@ -877,9 +1021,15 @@ class ApplyRunnerMixin:
         if apply_config is not config:
             save_root_config(apply_config)
 
-        if reference_result is not None:
+        if frames_from_reference is True:
             await self._publish_reference_offset_applied(reference_result, persisted=True)
 
+        _report_rescan_deltas(
+            side=side,
+            shelf_idx=shelf_idx,
+            before=points_before,
+            after=_shelf_cell_points(laser_module.load_grid(grid_path), side, shelf_idx),
+        )
         await _install_applied_grid(worker, grid_path)
 
     async def _persist_single_cell_result(
@@ -907,22 +1057,31 @@ class ApplyRunnerMixin:
         if detected_cell is None:
             raise ValueError("No detected cell matched the single-cell calibration target")
 
-        reference_result = await self._derive_reference_offset(
-            side=side,
-            analysis=analysis,
-            source_grid=grid,
-            occupied_cells=await _occupied_cells(side),
-        )
+        points_before = _shelf_cell_points(grid, side, target.shelf_idx)
         # A run scoped to some other opening cannot see the datum, so neither the frame nor a
         # probed model can be re-derived from it.
         datum_in_scan = _reference_derivation_scope(self._snapshot.requested_scope) is not None
         z_stall_requested = _z_stall_requested(scan_config) and datum_in_scan
+        # A taught correction is applied as it is, to the datum cell like any other; only the
+        # probe still reads the hand-set datum. A cell rescan never re-derives z without it.
+        taught = await _live_taught_status(worker, scan_config, side)
+        reference_result = None
+
+        if taught.xy_taught is False or z_stall_requested is True:
+            reference_result = await self._derive_reference_offset(
+                side=side,
+                analysis=analysis,
+                source_grid=grid,
+                occupied_cells=await _occupied_cells(side),
+            )
+
+        frames_from_reference = reference_result is not None and taught.xy_taught is False
         next_config = config
 
-        if reference_result is not None or z_stall_requested is True:
+        if frames_from_reference is True or z_stall_requested is True:
             next_config = config.model_copy(deep=True)
 
-        if reference_result is not None:
+        if frames_from_reference is True:
             # The scanned cell *is* the reference: rewriting it from its own detection would
             # replace the operator's datum with the derived frame it just defined.
             laser_module.print_status(
@@ -954,7 +1113,13 @@ class ApplyRunnerMixin:
         if next_config is not config:
             save_root_config(next_config)
 
-            if reference_result is not None:
+            if frames_from_reference is True:
                 await self._publish_reference_offset_applied(reference_result, persisted=True)
 
+        _report_rescan_deltas(
+            side=side,
+            shelf_idx=int(target.shelf_idx),
+            before=points_before,
+            after=_shelf_cell_points(grid, side, target.shelf_idx),
+        )
         await _install_applied_grid(worker, grid_path)

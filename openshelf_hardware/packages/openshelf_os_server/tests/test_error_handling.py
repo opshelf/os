@@ -736,6 +736,7 @@ _CODED_EXCEPTIONS = {
 	"ValidationError": (0, 1),
 	"CellOccupiedError": (0, 1),
 	"ImportJobError": (1, 2),
+	"LaserAutoCalibrationDecisionRefused": (0, None),
 }
 
 

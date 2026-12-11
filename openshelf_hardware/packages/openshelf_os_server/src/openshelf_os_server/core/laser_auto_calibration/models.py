@@ -4,6 +4,7 @@ from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 import logging
+from pathlib import Path
 import re
 from typing import Any, Literal
 
@@ -11,6 +12,7 @@ from pydantic import BaseModel, Field
 
 from openshelf_os import laser_calibration as laser_module
 from openshelf_os.common import resolve_grid_path
+from openshelf_os.laser_calibration.apply_plan import SideApplyPlan, SideChangeReport
 from openshelf_os.laser_calibration.scan import ScanBounds
 from openshelf_os.storage import StorageModuleSide
 from openshelf_os.robot.worker import RobotWorker
@@ -154,8 +156,37 @@ class LaserAutoCalibrationErrorRef(BaseModel):
     correlation_id: str | None = None
 
 
+LaserAutoCalibrationDecision = Literal["apply", "reteach", "discard"]
+
+
+class LaserAutoCalibrationChangeReport(BaseModel):
+    """What a full-side apply changes on each scanned side, and where its decision stands."""
+
+    # "pending": held for the operator; "applied": the grid follows the scan; "retaught": the
+    # follow-mode sides re-taught their constants from the grid instead; "discarded": nothing
+    # was written.
+    outcome: Literal["pending", "applied", "retaught", "discarded"]
+    # Whether the planned result needed the operator's decision.
+    decision_required: bool
+    # What the decision route accepts for this result; empty once it is no longer pending.
+    offered_decisions: list[LaserAutoCalibrationDecision] = Field(default_factory=list)
+    # One entry per scanned side, in scan order: the plan committed, or the one waiting.
+    sides: list[SideChangeReport] = Field(default_factory=list)
+
+
+class LaserAutoCalibrationDecisionRefused(Exception):
+    """A decision the pending result cannot take; `code` is the API error code."""
+
+    def __init__(self, code: str) -> None:
+        super().__init__(code)
+        self.code = code
+
+
 class LaserAutoCalibrationSnapshot(BaseModel):
-    state: Literal["idle", "starting", "running", "applying", "completed", "failed", "cancelled"] = "idle"
+    # "awaiting_decision" is terminal: the run is over and its result waits for the decision route.
+    state: Literal[
+        "idle", "starting", "running", "applying", "completed", "failed", "cancelled", "awaiting_decision"
+    ] = "idle"
     session_id: str | None = None
     run_id: str | None = None
     requested_scope: LaserAutoCalibrationScope = Field(default_factory=LaserAutoCalibrationScope)
@@ -178,6 +209,7 @@ class LaserAutoCalibrationSnapshot(BaseModel):
     detected_cells: list[LaserAutoCalibrationCell] = Field(default_factory=list)
     reference_offset_results: list[LaserAutoCalibrationReferenceOffset] = Field(default_factory=list)
     gripper_open_position: LaserAutoCalibrationGripperResult | None = None
+    change_report: LaserAutoCalibrationChangeReport | None = None
     error: str | None = None
     error_detail: LaserAutoCalibrationErrorRef | None = None
 
@@ -198,6 +230,26 @@ class _SideState:
 class _CompletedSideResult:
     side: StorageModuleSide
     analysis: Any
+
+
+@dataclass
+class _PendingApply:
+    """A planned full-side apply: committed at once, or held while the operator decides.
+
+    The plans were computed against `source_grid`; the fingerprint is how a later commit knows
+    the grid file is still that grid. Both plan sets come from the same analyses and, in
+    grip-edge mode, the same measured depth, so a decision needs neither again.
+    """
+
+    session_id: str | None
+    grid_path: Path
+    grid_fingerprint: str
+    source_grid: Any
+    # Scanned sides in scan order.
+    plans: dict[StorageModuleSide, SideApplyPlan]
+    # The follow-mode sides planned again in teach mode; None when there is none, or one of
+    # them cannot be taught.
+    reteach_plans: dict[StorageModuleSide, SideApplyPlan] | None = None
 
 
 def _get_timestamp() -> str:
@@ -291,6 +343,38 @@ def _build_candidate_rows(
     return candidates
 
 
+def _has_taught_marker(scan_config: Any, side: StorageModuleSide) -> bool:
+    prefix = _side_to_short_name(side)
+
+    return any(
+        getattr(getattr(scan_config, f"{prefix}_{name}", None), "taught", None) is not None
+        for name in ("gripper_xy_correction_mm", "wall_depth_to_gripper_z_model")
+    )
+
+
+def _configured_taught_status(
+    scan_config: Any, side: StorageModuleSide, tool_parameters: Any
+) -> laser_module.TaughtStatus:
+    """Whether the side's constants are taught and valid for the configured tool geometry.
+
+    A side with no marker, or whose geometry cannot be resolved, is untaught: it keeps every
+    check an untaught side has.
+    """
+    untaught = laser_module.TaughtStatus(xy_taught=False, z_taught=False)
+
+    if _has_taught_marker(scan_config, side) is False:
+        return untaught
+
+    try:
+        geometry = laser_module.resolve_side_tool_geometry(
+            scan_config=scan_config, side=side, tool_parameters=tool_parameters
+        )
+    except ValueError:
+        return untaught
+
+    return laser_module.check_side_taught(scan_config=scan_config, side=side, geometry=geometry)
+
+
 def _z_stall_requested(scan_config: Any) -> bool:
     """`z_stall_anchor_enabled` is the machine's setting: a probed model is only valid for the
     machine it was probed on, so fitting one is an explicit per-machine choice, not a per-run one."""
@@ -368,9 +452,13 @@ __all__ = [
     "LaserAutoCalibrationGripperSample",
     "LaserAutoCalibrationGripperResult",
     "LaserAutoCalibrationScope",
+    "LaserAutoCalibrationDecision",
+    "LaserAutoCalibrationChangeReport",
+    "LaserAutoCalibrationDecisionRefused",
     "LaserAutoCalibrationSnapshot",
     "_SideState",
     "_CompletedSideResult",
+    "_PendingApply",
     "_get_timestamp",
     "_build_default_scans_dir",
     "_side_to_module_name",
@@ -380,4 +468,6 @@ __all__ = [
     "_build_candidate_rows",
     "_build_cell_rows",
     "_z_stall_requested",
+    "_has_taught_marker",
+    "_configured_taught_status",
 ]

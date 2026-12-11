@@ -49,6 +49,8 @@ from hardware.exceptions import MotorError as HardwareMotorError
 from openshelf_os_server.core.robot import get_robot_worker
 from openshelf_os_server.core.logging_config import correlation_id_var
 from openshelf_os_server.core.laser_auto_calibration import (
+	LaserAutoCalibrationDecision,
+	LaserAutoCalibrationDecisionRefused,
 	LaserAutoCalibrationGripperResult,
 	LaserAutoCalibrationScope,
 	LaserAutoCalibrationSnapshot,
@@ -1053,7 +1055,46 @@ async def save_laser_z_stall_setting(request: LaserZStallSetting) -> LaserZStall
 	return LaserZStallSetting(enabled=request.enabled)
 
 
-TERMINAL_LASER_AUTO_CALIBRATION_STATES = {"completed", "failed", "cancelled"}
+TERMINAL_LASER_AUTO_CALIBRATION_STATES = {"completed", "failed", "cancelled", "awaiting_decision"}
+
+
+class LaserAutoCalibrationDecisionRequest(BaseModel):
+	session_id: str
+	decision: LaserAutoCalibrationDecision
+
+
+@router.post(
+    "/laser/decision",
+    dependencies=[ROBOT_CONTROL],
+    response_model=LaserAutoCalibrationSnapshot,
+    summary="Decide on a held automatic calibration result",
+    responses=response_docs(errors=(401, 403, 409, 500, 503)),
+)
+async def decide_laser_auto_calibration(request: LaserAutoCalibrationDecisionRequest) -> LaserAutoCalibrationSnapshot:
+	"""Decide on a held automatic calibration result.
+
+	A side or module run whose result would change the grid sharply ends in
+	`awaiting_decision` with nothing written and its `change_report` on the snapshot.
+	`apply` saves the grid and constants as planned; `reteach` (offered only when a side
+	followed its taught constants) keeps the grid and re-teaches those sides' constants from
+	it; `discard` writes nothing and ends the session `cancelled`. Returns the snapshot. Does
+	not move. Returns `409` when no result is held, `session_id` is not the held run's, the
+	decision is not offered, or the storage grid file changed since the run planned it.
+	"""
+	worker = await get_robot_worker_or_503()
+	_ensure_ready(worker)
+
+	if getattr(worker, "_current_command", None) is not None:
+		raise api_error(status.HTTP_409_CONFLICT, "robot_busy", "")
+
+	manager = get_laser_auto_calibration_manager()
+
+	try:
+		return await manager.decide(worker, request.session_id, request.decision)
+	except LaserAutoCalibrationDecisionRefused as exc:
+		raise api_error(status.HTTP_409_CONFLICT, exc.code) from exc
+	except Exception as exc:
+		raise api_error(status.HTTP_500_INTERNAL_SERVER_ERROR, "laser_calibration_failed", "") from exc
 
 
 @router.get(
@@ -1093,11 +1134,14 @@ async def stream_laser_auto_calibration(
 	both sides. `include_gripper_calibration=true`
 	(side and module runs only) first sets the gripper open position from each side's reference
 	cell, before the grip-edge sweep that depends on it. `hold_y_enabled=false` parks
-	Y on its brake between moves instead of holding it energised for the session. Every run
-	frames its offsets from the hand-calibrated bottom-left cell of the sides it covers and
-	returns `400` before moving when one of those cells is missing or not marked manual, or
+	Y on its brake between moves instead of holding it energised for the session. A side whose
+	xy correction and depth constant are taught for the live tool geometry applies them as
+	they are. Any other side frames its offsets from its hand-calibrated bottom-left cell, and
+	the run returns `400` before moving when that cell is missing or not marked manual, or
 	when a side or module run has no z source (z stall probe, a reference cell whose z was
-	saved with its stage extension, or a z model pinned to the live Z_EXTENSION_PLACE).
+	saved with its stage extension, or a z model pinned to the live Z_EXTENSION_PLACE). A side
+	or module run whose result would change the grid sharply ends in `awaiting_decision`;
+	decide with `POST /api/calibration/laser/decision`.
 	"""
 	requested_scope = _build_laser_auto_calibration_scope(
 		side,

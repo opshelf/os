@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 from contextlib import suppress
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from .models import *
 from .models import LaserAutoCalibrationErrorRef
@@ -168,7 +168,7 @@ class SnapshotRunnerMixin:
 
     async def _set_terminal_state(
         self,
-        state: Literal["completed", "failed", "cancelled"],
+        state: Literal["completed", "failed", "cancelled", "awaiting_decision"],
         error: str | None,
         *,
         error_detail: LaserAutoCalibrationErrorRef | None = None,

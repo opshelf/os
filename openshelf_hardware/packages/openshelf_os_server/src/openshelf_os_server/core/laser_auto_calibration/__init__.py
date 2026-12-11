@@ -53,6 +53,10 @@ class LaserAutoCalibrationManager(_LaserAutoCalibrationManagerImpl):
         _sync_patch_targets()
         return await super().ensure_session_started(*args, **kwargs)
 
+    async def decide(self, *args, **kwargs):
+        _sync_patch_targets()
+        return await super().decide(*args, **kwargs)
+
     async def _run_session(self, *args, **kwargs):
         _sync_patch_targets()
         return await super()._run_session(*args, **kwargs)

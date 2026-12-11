@@ -138,6 +138,22 @@ def _scope_derives_from_the_datum(requested_scope: LaserAutoCalibrationScope) ->
     )
 
 
+def _follows_taught_constants(config: Any, side: StorageModuleSide) -> bool:
+    """Whether the side's run applies its taught constants and so needs no hand-set datum.
+
+    Both constants must be taught and valid for the configured geometry. The grip-edge sweep
+    still anchors its depth on the datum, so it keeps the datum's checks.
+    """
+    scan_config = config.robot.grid.scan
+
+    if _z_stall_requested(scan_config) is True:
+        return False
+
+    taught = _configured_taught_status(scan_config, side, config.robot.tool.parameters)
+
+    return taught.xy_taught is True and taught.z_taught is True
+
+
 def _validate_laser_auto_calibration_config(
     *,
     scan_config: Any,
@@ -276,6 +292,25 @@ class ScopeRunnerMixin:
                 config.robot.tool.parameters, _side_to_stage_extension_param_name(side), None
             )
 
+            if _follows_taught_constants(config, side) is True:
+                # The taught model is the z source; only its fit to the live z place is checked.
+                model = laser_module.get_wall_depth_to_gripper_z_model(scan_config=scan_config, side=side)
+
+                try:
+                    laser_module.require_plausible_z_model(model=model, side=side)
+
+                    if z_place_value is not None:
+                        laser_module.require_z_offset_model_matches_z_place(
+                            model=model,
+                            side=side,
+                            z_place_mm=float(z_place_value),
+                            tolerance_mm=float(Z_OFFSET_MODEL_PARAM_TOLERANCE_MM),
+                        )
+                except ValueError as exc:
+                    problems.append(str(exc).rstrip("."))
+
+                continue
+
             try:
                 has_stamped_datum = grid is not None and laser_module.check_stamped_reference_carry(
                     grid=grid,
@@ -337,11 +372,13 @@ class ScopeRunnerMixin:
         requested_scope: LaserAutoCalibrationScope,
         worker: RobotWorker | None,
     ) -> None:
-        """Fail before any motion unless every side in scope carries the hand-calibrated datum.
+        """Fail before any motion unless every untaught side in scope carries the hand-calibrated datum.
 
-        The bottom-left cell of each side is the frame every derived offset is measured from, so
-        a run that cannot use it has nothing to calibrate against and must not start.
+        The bottom-left cell of an untaught side is the frame every derived offset is measured
+        from, so a run that cannot use it has nothing to calibrate against and must not start. A
+        side whose constants are taught applies them and needs no datum.
         """
+        config = get_root_config()
         grid = _get_worker_grid(worker)
 
         if grid is None:
@@ -358,7 +395,10 @@ class ScopeRunnerMixin:
         missing: list[str] = []
 
         for side in sides:
-            if laser_module.select_reference_datum_cell(grid=grid, side=side) is not None:
+            if (
+                _follows_taught_constants(config, side) is True
+                or laser_module.select_reference_datum_cell(grid=grid, side=side) is not None
+            ):
                 continue
 
             side_name = "front" if side == StorageModuleSide.FRONT else "back"
