@@ -47,6 +47,7 @@ from .core import (
     z_offset_model_intercept_at_stage,
 )
 from .defaults import (
+    CHANGE_REPORT_DEPTH_OUTLIER_MM,
     CHANGE_REPORT_MOVER_MM,
     DECISION_COMMON_XY_SHIFT_MM,
     DECISION_MIN_MATCHED_FRACTION,
@@ -58,6 +59,7 @@ from .defaults import (
     TAUGHT_GEOMETRY_TOLERANCE_MM,
     TAUGHT_ROTATION_TOLERANCE_DEG,
     Z_OFFSET_MODEL_PARAM_TOLERANCE_MM,
+    Z_REACH_ACCEPTED_MM,
     Z_REACH_CLAMP_MAX_MM,
 )
 from .reference_offsets import (
@@ -195,6 +197,8 @@ class ClampedCell(BaseModel):
     shortfall_mm: float
     is_new: bool
     over_threshold: bool
+    # Already stored at the reachable depth: an earlier apply accepted it there.
+    accepted: bool = False
 
 
 class ManualCellChange(BaseModel):
@@ -219,6 +223,15 @@ class NewCell(BaseModel):
 class CellRef(BaseModel):
     shelf_idx: int
     cell_idx: int
+
+
+class DepthOutlier(BaseModel):
+    """A matched cell whose depth change stands apart from its shelf's median."""
+
+    shelf_idx: int
+    cell_idx: int
+    change_mm: float
+    shelf_median_mm: float
 
 
 class MovedCell(BaseModel):
@@ -256,6 +269,7 @@ class SideChangeReport(BaseModel):
     common_shift_y_mm: float | None = None
     common_shift_over_threshold: bool = False
     shelf_depth_changes: list[ShelfDepthChange] = Field(default_factory=list)
+    depth_outliers: list[DepthOutlier] = Field(default_factory=list)
     clamped_cells: list[ClampedCell] = Field(default_factory=list)
     manual_cells: list[ManualCellChange] = Field(default_factory=list)
     new_cells: list[NewCell] = Field(default_factory=list)
@@ -1014,7 +1028,7 @@ def plan_side_apply(
         frame.mode == "teach" and frame.xy_method == "manual"
     )
     manual_cells: list[ManualCellChange] = []
-    depth_changes: dict[int, list[float]] = {}
+    depth_changes: dict[int, dict[CellKey, float]] = {}
     movers: list[MovedCell] = []
     cells_by_shelf: dict[int, list[Cell]] = {}
 
@@ -1070,7 +1084,7 @@ def plan_side_apply(
                 )
             )
         else:
-            depth_changes.setdefault(grid_key[0], []).append(dz_mm)
+            depth_changes.setdefault(grid_key[0], {})[grid_key] = dz_mm
 
         # The cell stays the same cell: index, tray dimensions and an out-of-service mark survive.
         cell = existing.model_copy(deep=True, update={"status": status, "item": None})
@@ -1173,11 +1187,23 @@ def plan_side_apply(
     shelf_depth_changes = [
         ShelfDepthChange(
             shelf_idx=shelf_idx,
-            median_mm=float(median(changes)),
+            median_mm=float(median(changes.values())),
             cell_count=len(changes),
-            over_threshold=abs(median(changes)) > DECISION_SHELF_DEPTH_CHANGE_MM,
+            over_threshold=abs(median(changes.values()))
+            > DECISION_SHELF_DEPTH_CHANGE_MM,
         )
         for shelf_idx, changes in sorted(depth_changes.items())
+    ]
+    depth_outliers = [
+        DepthOutlier(
+            shelf_idx=grid_key[0],
+            cell_idx=grid_key[1],
+            change_mm=change_mm,
+            shelf_median_mm=shelf.median_mm,
+        )
+        for shelf in shelf_depth_changes
+        for grid_key, change_mm in sorted(depth_changes[shelf.shelf_idx].items())
+        if abs(change_mm - shelf.median_mm) > CHANGE_REPORT_DEPTH_OUTLIER_MM
     ]
     clamped_cells = [
         ClampedCell(
@@ -1186,6 +1212,9 @@ def plan_side_apply(
             shortfall_mm=shortfall_mm,
             is_new=grid_key in match.new_cells,
             over_threshold=shortfall_mm > Z_REACH_CLAMP_MAX_MM,
+            accepted=grid_key in existing_cells
+            and _carried_z_mm(existing_cells[grid_key].calibration_point, stage_mm)
+            >= z_max_mm - Z_REACH_ACCEPTED_MM,
         )
         for grid_key, shortfall_mm in sorted(shortfalls.items())
     ]
@@ -1211,7 +1240,10 @@ def plan_side_apply(
             ),
             (
                 REASON_Z_REACH_SHORTFALL,
-                any(cell.over_threshold and not cell.is_new for cell in clamped_cells),
+                any(
+                    cell.over_threshold and not cell.is_new and not cell.accepted
+                    for cell in clamped_cells
+                ),
             ),
             (REASON_MANUAL_CELL_REPLACED, any(cell.replaced for cell in manual_cells)),
             (
@@ -1243,6 +1275,7 @@ def plan_side_apply(
         common_shift_y_mm=None if common_shift is None else common_shift[1],
         common_shift_over_threshold=shift_over,
         shelf_depth_changes=shelf_depth_changes,
+        depth_outliers=depth_outliers,
         clamped_cells=clamped_cells,
         manual_cells=manual_cells,
         new_cells=new_cells,

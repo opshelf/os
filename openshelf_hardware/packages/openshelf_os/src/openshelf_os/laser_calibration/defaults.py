@@ -71,6 +71,9 @@ MANUAL_CELL_KEEP_Z_MM = 1.0
 # shortfall above this no longer grips: an existing cell asks for the operator's decision, a new
 # cell comes in disabled.
 Z_REACH_CLAMP_MAX_MM = 1.5
+# An existing cell already stored this close to the reachable depth was accepted there by an
+# earlier apply: its shortfall is still reported but no longer asks for a decision.
+Z_REACH_ACCEPTED_MM = 0.05
 
 # A full-side apply stops for the operator's decision when the grid would move this sharply:
 # the side-wide xy shift on either axis, one shelf's median depth change, or fewer than this
@@ -80,6 +83,9 @@ DECISION_SHELF_DEPTH_CHANGE_MM = 1.5
 DECISION_MIN_MATCHED_FRACTION = 0.5
 # A matched cell this far from the side-wide shift is listed as a mover in the change report.
 CHANGE_REPORT_MOVER_MM = 3.0
+# A matched cell whose depth change differs this much from its shelf's median is listed in the
+# change report. It asks for no decision: one cell's reading is not a shelf moving.
+CHANGE_REPORT_DEPTH_OUTLIER_MM = 2.0
 
 # Z stall anchor probe: drive z down until the gripper pin stalls against the tray.
 Z_STALL_PROBE_START_MM = 5.0

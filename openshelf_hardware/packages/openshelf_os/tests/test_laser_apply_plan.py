@@ -206,6 +206,22 @@ def test_a_shelf_the_scan_missed_is_kept_and_the_shelves_above_keep_their_index(
     assert grid == rack_grid()
 
 
+def test_one_cell_reading_apart_from_its_shelf_is_listed_without_a_decision() -> None:
+    # One tray face 2.5mm deeper than the rest of its shelf: the shelf median holds, so only
+    # the report can show that this cell's z jumps.
+    rows = rack()
+    x_mm, y_mm, face_mm = rows[1][2]
+    rows[1][2] = (x_mm, y_mm, face_mm + 2.5)
+
+    result = plan(rack_grid(), rows, taught_config())
+
+    assert [
+        (cell.shelf_idx, cell.cell_idx, cell.change_mm)
+        for cell in result.report.depth_outliers
+    ] == [(1, 2, pytest.approx(2.5))]
+    assert result.decision_required is False
+
+
 def new_hole_scan() -> tuple[StorageGrid, list[list[Opening]]]:
     """Shelf 0 gains an opening between cells 1 and 2, so the scan numbers cells 2 and 3 one higher."""
     grid = rack_grid()

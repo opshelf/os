@@ -325,6 +325,22 @@ def test_following_the_dec10_scans_stops_for_a_decision_and_lands_on_the_recover
             < 1.0
         )
 
+    # Once applied, the cells left at the reach limit were accepted there: the same scans do
+    # not ask again on every later run.
+    applied_grid, _ = _commit(grid, taught_config, plans)
+    again = {
+        side_name: _plan(
+            tmp_path, "lb4a-9", applied_grid, taught_config, f"{side_name}_dec10"
+        )
+        for side_name in SIDE_NAMES
+    }
+    assert [(plan.mode, plan.reasons) for plan in again.values()] == [
+        ("follow", ()),
+        ("follow", ()),
+    ]
+    assert set(_shortfalls(again["front"])) == at_limit
+    assert all(cell.accepted for cell in again["front"].report.clamped_cells)
+
 
 def test_reteaching_on_the_dec10_scans_keeps_the_grid_and_moves_the_constants(
     tmp_path: Path,
