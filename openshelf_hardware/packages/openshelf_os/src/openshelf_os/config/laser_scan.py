@@ -85,8 +85,9 @@ class LaserScanZOffsetModelConfig(BaseModel):
 
     wall_depth_gain is 1 for a model fitted on true-millimetre readings. Models fitted while the
     laser read 10x small carry 0.1 (schema 12 migration), which keeps every cell's z as it was;
-    re-deriving the intercept (datum or grip edge) keeps the gain. Moving a machine to 1:1 is an
-    operator step: set it to 1, recalibrate with a stamped datum, and check z on several shelves.
+    re-deriving the intercept (datum or grip edge) keeps the gain. Teaching the depth constant
+    (laser_calibration.apply_plan) moves a side to 1:1: gain 1, no slope, no shelf intercepts,
+    and `taught` set.
     """
 
     intercept_mm: float
