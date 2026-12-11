@@ -28,6 +28,7 @@ from openshelf_os.exceptions import (
     GRIP_IO_BOX_FAILED_CODE,
     GRIP_PICK_FAILED_CODE,
     GRIP_RELEASE_FAILED_CODE,
+    TRAY_LEFT_ON_TOOL_CODE,
 )
 from openshelf_os.robot.commands import DeliverTrayCommand, ReturnTrayCommand
 
@@ -85,14 +86,15 @@ TRAY_DIVIDER_THICKNESS_MM = 2.0
 
 # Robot failure codes that stop operation and open the crash dialog: a hardware fault raised
 # mid-motion, an emergency stop interrupting the command, a tray lost between shelf and IO box,
-# a tray left in the IO box by a failed grip check, or a tray the gripper would not let go of.
-# Plain command errors do not.
+# a tray left in the IO box by a failed grip check, a tray the gripper would not let go of, or a
+# tray the tool camera saw dragged back onto the tool after its place. Plain command errors do not.
 CRASH_FAILURE_CODES = {
     "execution_error",
     "command_interrupted",
     GRIP_DROPPED_CODE,
     GRIP_IO_BOX_FAILED_CODE,
     GRIP_RELEASE_FAILED_CODE,
+    TRAY_LEFT_ON_TOOL_CODE,
 }
 
 # What startup records for a tray motion the restart cut short: like an emergency stop, the tray

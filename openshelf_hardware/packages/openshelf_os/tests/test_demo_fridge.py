@@ -591,6 +591,25 @@ async def test_fridge_access_closes_after_failure_only_when_tool_is_retracted() 
 
 
 @pytest.mark.asyncio
+async def test_fridge_access_leaves_door_open_over_a_tray_left_on_the_tool() -> None:
+    from openshelf_os.exceptions import GripVerificationError, TRAY_LEFT_ON_TOOL_CODE
+
+    robot, tool, fridge, location = robot_with_fridge_access(retracted=True)
+
+    async def place_left_tray_on_tool(_coord, **kwargs) -> None:
+        await kwargs["before_approach"]()
+        raise GripVerificationError("tray on tool", failure_code=TRAY_LEFT_ON_TOOL_CODE)
+
+    tool.place.side_effect = place_left_tray_on_tool
+
+    with pytest.raises(GripVerificationError):
+        await robot._access_storage_cell("place", AxisCoordinate(10, 20, 1), location, loaded=False)
+
+    # The tool is retracted, but the tray still sticks out of the cell under the door.
+    fridge.close_door.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_fridge_access_leaves_door_open_when_retraction_is_unknown() -> None:
     robot, tool, fridge, location = robot_with_fridge_access(retracted=False)
 

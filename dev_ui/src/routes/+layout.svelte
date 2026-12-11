@@ -38,6 +38,7 @@
 		{ href: '/config', label: 'config' },
 		{ href: '/storage', label: 'storage' },
 		{ href: '/camera', label: 'cameras' },
+		{ href: '/tray-check', label: 'tray check' },
 		{ href: '/motors', label: 'motors' }
 	];
 

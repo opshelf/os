@@ -56,6 +56,7 @@ from openshelf_os_server.core.laser_auto_calibration import (
 )
 from openshelf_os_server.core.laser_auto_calibration.gripper_runner import calibrate_gripper_open_position
 from openshelf_os_server.core.manual_motion import manual_motion_guard
+from openshelf_os_server.core import tray_clear as tray_clear_check
 from openshelf_os_server.core.bin_storage import is_reserved_bin_location, reserved_bin_locations
 from openshelf_os_server.database.session import AsyncSessionLocal
 from openshelf_os_server.errors import CODE_MESSAGES, api_error, classify_hardware_error, error_detail, hardware_api_error, internal_error_detail, standardize_http_detail
@@ -3207,3 +3208,76 @@ async def abort_calibration():
 		return {"success": True}
 	except (MotorError, HardwareMotorError) as e:
 		await _raise_motor_error(worker, "calibration_abort_failed", e)
+
+
+class TrayClearCheckResult(BaseModel):
+	verdict: str
+	details: dict[str, Any]
+
+
+class TrayClearCalibration(BaseModel):
+	frames: int
+	edge_rows: list[float]
+	edge_contrast: list[float]
+	coverage: list[float]
+	verdicts: list[str]
+
+
+@router.post(
+    "/tray-clear/check",
+    dependencies=[ROBOT_CONTROL],
+    response_model=TrayClearCheckResult,
+    summary="Judge the tool camera for a tray left on the tool",
+    responses=response_docs(errors=(401, 403)),
+)
+async def run_tray_clear_check() -> TrayClearCheckResult:
+	"""Judge the next tool camera frame as the post-place check would, whatever its mode.
+
+	Returns the verdict (`clear`, `blocked` or `unknown`) with its scores and saves the frame
+	under `data/tray_clear_check` per `save_frames`. Read the annotated frame from
+	`GET /tray-clear/frame`. Does not move and never stops the robot.
+	"""
+	outcome = await tray_clear_check.check_now(source="manual")
+	return TrayClearCheckResult(verdict=outcome.verdict, details=outcome.details)
+
+
+@router.post(
+    "/tray-clear/calibrate",
+    dependencies=[ROBOT_CONTROL],
+    response_model=TrayClearCalibration,
+    summary="Calibrate the tray clear check on the empty tool",
+    responses=response_docs(errors=(401, 403, 422, 503)),
+)
+async def calibrate_tray_clear_check() -> TrayClearCalibration:
+	"""Measure the platform edge from nine tool camera frames and save it.
+
+	Run with the tool empty and retracted. Saves `robot.tool.tray_clear_check.edge_rows` and
+	`edge_contrast`, then scores the same frames with them. Returns `503` `camera_unavailable`
+	without frames and `422` `tray_clear_no_edge` when the frames show no edge. Does not move.
+	"""
+	result = await tray_clear_check.calibrate()
+	if result.get("calibrated") is not True:
+		if result.get("reason") == "no_frames":
+			raise api_error(status.HTTP_503_SERVICE_UNAVAILABLE, "camera_unavailable")
+		raise api_error(status.HTTP_422_UNPROCESSABLE_ENTITY, "tray_clear_no_edge")
+	return TrayClearCalibration(**{key: result[key] for key in TrayClearCalibration.model_fields})
+
+
+@router.get(
+    "/tray-clear/frame",
+    dependencies=[ROBOT_CONTROL],
+    response_class=Response,
+    summary="Annotated frame of the last tray clear check",
+    responses=response_docs(
+        errors=(401, 403, 404),
+        existing=stream_docs("image/jpeg", "The annotated frame as JPEG.", None),
+    ),
+)
+async def get_tray_clear_frame() -> Response:
+	"""The last checked frame as JPEG with the calibrated edge band and each bin's result drawn on
+	it (green passes, red fails, gray unused). Returns `404` before the first check."""
+	last = tray_clear_check.last_check()
+	if last is None:
+		raise api_error(status.HTTP_404_NOT_FOUND, "not_found")
+	image = await asyncio.to_thread(tray_clear_check.annotated_jpeg, last)
+	return Response(content=image, media_type="image/jpeg", headers={"Cache-Control": "no-store"})

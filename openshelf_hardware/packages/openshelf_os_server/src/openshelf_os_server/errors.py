@@ -151,6 +151,7 @@ CODE_MESSAGES: dict[str, str] = {
     "calibration_test_running": "A calibration test queue is already running.",
     "camera_not_found": "That camera is not set up on this machine.",
     "camera_unavailable": "That camera is not delivering frames.",
+    "tray_clear_no_edge": "The tool camera does not show the platform edge. Empty and retract the tool, then calibrate again.",
     "cas_number_invalid": "That CAS number is not valid.",
     "cell_assigned": "This cell is already assigned to a bin.",
     "cell_not_calibrated": "That cell has no calibration point. Calibrate it first.",
@@ -687,6 +688,7 @@ _FAULT_STATUS: dict[str, int] = {
     "grip_io_box_failed": status.HTTP_409_CONFLICT,
     "grip_pick_failed": status.HTTP_409_CONFLICT,
     "grip_release_failed": status.HTTP_409_CONFLICT,
+    "tray_left_on_tool": status.HTTP_409_CONFLICT,
 }
 
 

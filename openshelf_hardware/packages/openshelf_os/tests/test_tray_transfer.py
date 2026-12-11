@@ -290,3 +290,48 @@ async def test_io_cycles_stage_z_only_while_a_tray_may_carry_an_item(cycle, flag
     await getattr(robot, cycle)(AxisCoordinate(10, 20))
     for step, loaded in flags.items():
         assert getattr(robot._tool, step).await_args.kwargs["loaded"] is loaded, step
+
+
+def tool_placing_with_tray_clear(check):
+    tool = Tool.__new__(Tool)
+    tool.is_grip_detection_enabled = True
+    tool._phase_provider = lambda: "return_tray.place_at_home"
+    tool._logger = Mock()
+    tool._gs = SimpleNamespace(close=AsyncMock(return_value=EMPTY), read_state=AsyncMock(return_value=TOUCHING))
+    for name in ('move', 'rotate_to_position', 'extend', 'retract_empty', '_handle_fault'):
+        setattr(tool, name, AsyncMock())
+    tool.set_tray_clear_check(check)
+    return tool
+
+
+@pytest.mark.asyncio
+async def test_place_stops_retracted_when_the_camera_sees_the_tray_on_the_tool():
+    from openshelf_os.exceptions import TRAY_LEFT_ON_TOOL_CODE
+
+    check = AsyncMock(return_value=SimpleNamespace(verdict="blocked", enforce=True))
+    tool = tool_placing_with_tray_clear(check)
+    after_retract = AsyncMock()
+
+    with pytest.raises(GripVerificationError) as raised:
+        await tool.place(AxisCoordinate(10, 20), after_retract=after_retract)
+
+    assert raised.value.failure_code == TRAY_LEFT_ON_TOOL_CODE
+    tool.retract_empty.assert_awaited_once()
+    # after_retract closes a fridge door, which would land on the tray.
+    after_retract.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('check', [
+    AsyncMock(side_effect=RuntimeError("camera gone")),
+    AsyncMock(return_value=SimpleNamespace(verdict="unknown", enforce=True)),
+    AsyncMock(return_value=SimpleNamespace(verdict="blocked", enforce=False)),
+])
+async def test_place_finishes_when_the_tray_clear_check_cannot_stop_it(check):
+    """A dead camera must not crash every place, and shadow mode only logs."""
+    tool = tool_placing_with_tray_clear(check)
+    after_retract = AsyncMock()
+
+    await tool.place(AxisCoordinate(10, 20), after_retract=after_retract)
+
+    after_retract.assert_awaited_once()

@@ -31,6 +31,7 @@ from openshelf_os_server.core.storage import StorageService
 from openshelf_os_server.core.bin_storage import BinStorageService, reserved_bin_locations
 from openshelf_os_server.core.command_lifecycle import handle_worker_lifecycle, interrupted_mid_motion
 from openshelf_os_server.core.manual_motion import get_manual_motion_operation
+from openshelf_os_server.core import tray_clear
 from openshelf_os_server.database.session import AsyncSessionLocal
 from openshelf_os_server.settings import check_config_requirements, get_root_config
 
@@ -276,6 +277,7 @@ async def init_robot_worker() -> None:
             robot.set_reserved_cell_locations(await reserved_bin_locations(session))
             logger.info("Synced %d occupied cells from database", len(occupied_tuples))
 
+        robot.set_tray_clear_check(tray_clear.check_after_place)
         worker = r_worker.RobotWorker(
             robot,
             crash_artifact_provider=capture_motion_crash_artifacts,

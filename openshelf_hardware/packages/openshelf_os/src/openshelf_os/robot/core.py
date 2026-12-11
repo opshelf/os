@@ -30,7 +30,8 @@ from openshelf_os.faults import (
 )
 from openshelf_os.exceptions import (
     ConfigError as CabinetConfigError, FridgeSafetyError, GRIP_DROPPED_CODE, GRIP_IO_BOX_FAILED_CODE,
-    IOBoxNotClearError, IOBoxUnreadableError, MotionInvariantError, MotorError, MovementError, ToolError, TrayOnToolError,
+    GripVerificationError, IOBoxNotClearError, IOBoxUnreadableError, MotionInvariantError, MotorError, MovementError,
+    ToolError, TrayOnToolError, TRAY_LEFT_ON_TOOL_CODE,
 )
 from openshelf_os.motion_invariants import (
     IO_BOX_OCCUPIED_THRESHOLD_GRAMS,
@@ -1368,9 +1369,15 @@ class Robot:
                 before_approach=open_door,
                 after_retract=close_door,
             )
-        except Exception:
+        except Exception as access_error:
             retraction_verified = False
-            if door_may_be_open is True:
+            # A tray left on the retracted tool still sticks out of the cell; closing the door
+            # would land on it.
+            tray_on_platform = (
+                isinstance(access_error, GripVerificationError)
+                and access_error.failure_code == TRAY_LEFT_ON_TOOL_CODE
+            )
+            if door_may_be_open is True and tray_on_platform is False:
                 retraction_verified = await self._tool.is_fully_retracted()
             if door_may_be_open is True and retraction_verified is True:
                 try:
@@ -1401,6 +1408,9 @@ class Robot:
         async with self._io.door_held_for_tool(self._held_door_watch(), handoff=handoff):
             with self._tool.carrying_in_io_box():
                 yield
+
+    def set_tray_clear_check(self, check: Callable[[float, Optional[str]], Awaitable[Any]]) -> None:
+        self._tool.set_tray_clear_check(check)
 
     def _invariant_mode(self, name: str) -> str:
         invariants = getattr(self._tool, "motion_invariants", None)

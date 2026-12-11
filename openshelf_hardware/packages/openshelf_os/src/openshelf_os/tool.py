@@ -24,12 +24,14 @@ from openshelf_os.exceptions import (
     GripperError, GripVerificationError, MotionInvariantError, MovementError, MotorWaitTimeoutError,
     RotationClearanceError, YAxisClearanceError,
     FridgeSafetyError,
-    GRIP_DROPPED_CODE, GRIP_PICK_FAILED_CODE, GRIP_RELEASE_FAILED_CODE
+    GRIP_DROPPED_CODE, GRIP_PICK_FAILED_CODE, GRIP_RELEASE_FAILED_CODE, TRAY_LEFT_ON_TOOL_CODE
 )
 
 
 GANTRY_WAIT_TIMEOUT = MOTOR_WAIT_TIMEOUT * 2
 GANTRY_OUTER_TIMEOUT = 120.0
+# Upper bound on the post-place camera check (settle, frame waits and a confirming second look).
+TRAY_CLEAR_CHECK_TIMEOUT_S = 15.0
 ROTATION_SAFE_X_MARGIN_MM = 200.0
 # The clearance move lands on the window edge; encoder reads settle a few hundredths either side.
 ROTATION_SAFE_X_TOLERANCE_MM = 1.0
@@ -358,6 +360,8 @@ class Tool:
     _trip_latch: Optional[TripLatch] = None
     _in_io_box = False
     motion_invariants: Any = None
+    # Post-place camera check, set by the API (see set_tray_clear_check).
+    _tray_clear_check: Optional[Callable[[float, Optional[str]], Awaitable[Any]]] = None
 
     # Set from gripper.object_detection_enabled in __init__.
     is_grip_detection_enabled: bool = True
@@ -500,6 +504,28 @@ class Tool:
             details={"axis": axis, "phase": self._phase_provider(), **details},
             logger=self._logger,
         )
+
+    def set_tray_clear_check(self, check: Callable[[float, Optional[str]], Awaitable[Any]]) -> None:
+        """`check(retracted_at, phase)` judges the tool camera after a shelf place; it returns None
+        when off, else an outcome with `verdict` and `enforce`."""
+        self._tray_clear_check = check
+
+    async def _verify_tray_clear(self, retracted_at: float) -> None:
+        """Stop with the tool retracted when the camera still sees the tray on the platform: the next
+        gantry move would drag it out of its cell. A check that fails or times out never stops."""
+        check = self._tray_clear_check
+        if check is None:
+            return
+        phase = self._phase_provider()
+        try:
+            outcome = await asyncio.wait_for(check(retracted_at, phase), timeout=TRAY_CLEAR_CHECK_TIMEOUT_S)
+        except Exception as e:
+            self._logger.warning("tray_clear_check unavailable: %s", e, exc_info=e)
+            return
+        if outcome is not None and outcome.verdict == "blocked" and outcome.enforce is True:
+            raise GripVerificationError(
+                f"Tray still on the tool after placing at {phase}", failure_code=TRAY_LEFT_ON_TOOL_CODE
+            )
 
     def set_phase_provider(self, provider: Callable[[], Optional[str]]) -> None:
         """The robot's current operation phase, for the invariant logs."""
@@ -950,6 +976,7 @@ class Tool:
             await self.extend(coordinate, loaded=loaded, stage_extension_mm=stage_extension_mm)
             await self.release("place release")
             await self.retract_empty()
+            await self._verify_tray_clear(time.monotonic())
             if after_retract is not None:
                 await after_retract()
 

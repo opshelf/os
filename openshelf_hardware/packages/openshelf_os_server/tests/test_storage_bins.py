@@ -9,6 +9,7 @@ from sqlalchemy import select
 from openshelf_os.exceptions import (
     GRIP_DROPPED_CODE,
     GRIP_IO_BOX_FAILED_CODE,
+    TRAY_LEFT_ON_TOOL_CODE,
     GRIP_PICK_FAILED_CODE,
 )
 from openshelf_os.operating_mode import OperatingMode
@@ -497,6 +498,7 @@ def _motion_failure(workflow, command, code):
         ("execution_failed", False),
         (GRIP_DROPPED_CODE, True),
         (GRIP_IO_BOX_FAILED_CODE, True),
+        (TRAY_LEFT_ON_TOOL_CODE, True),
     ],
 )
 async def test_crash_reset_returns_only_crash_interrupted_trays_home(code, is_recovered):

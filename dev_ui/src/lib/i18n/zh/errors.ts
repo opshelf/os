@@ -177,6 +177,8 @@ export const ZH_ERRORS: Record<string, string> = {
 	'tray_config_conflict': '料箱设置与已存物品冲突。检查料箱条码和设置。',
 	'tray_fetch_failed': '无法取回料箱。检查机器人状态后再次取回。',
 	'tray_on_tool': '夹爪仍夹持托盘或料箱。释放并从工具上取下。',
+	'tray_left_on_tool': '料箱放回后又被工具带回。将其完全推回货架，然后回收工具。',
+	'tray_clear_no_edge': '工具摄像头看不到平台边缘。清空并收回工具后重新校准。',
 	'tray_return_failed': '无法归还料箱。检查机器人状态后再次归还。',
 	'unauthorized': '登录已过期。重新登录。',
 	'unknown_item': '未找到该物品。',

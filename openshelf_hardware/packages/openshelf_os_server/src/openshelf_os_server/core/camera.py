@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
 import multiprocessing
 import os
 import queue
@@ -50,6 +51,60 @@ NALE_CATCHUP_SECONDS = 2.0
 # source: "view" | "record"; kind: "au" (Annex-B access unit), "config"
 # (h264 avcC extradata) or "meta" ((width, height, fps, codec name)).
 NaluQueueItem = tuple[str, str, float, float, Any]
+
+# One decode at a time: a check that times out cannot cancel its thread, and a single worker
+# keeps abandoned decodes from piling up on the Pi.
+_DECODE_EXECUTOR = concurrent.futures.ThreadPoolExecutor(max_workers=1, thread_name_prefix="nalu-decode")
+# A longer run back to the last key frame means a broken GOP or a misconfigured camera.
+_MAX_DECODE_AUS = 150
+
+
+@dataclass(frozen=True)
+class DecodedFrame:
+	gray: np.ndarray
+	arrival: float
+	decode_ms: float
+	access_units: int
+
+
+def _decode_last_gray(codec_name: str, extradata: Optional[bytes], access_units: list[bytes]) -> Optional[np.ndarray]:
+	"""Decode key frame + deltas, keep only the last picture's luma plane."""
+	context = av.CodecContext.create(codec_name, "r")
+	# Frame threading delays output by a frame per thread and gained nothing on the Pi bench.
+	context.thread_count = 1
+	if extradata:
+		context.extradata = extradata
+	last = None
+	for unit in access_units:
+		try:
+			for frame in context.decode(av.Packet(unit)):
+				last = frame
+		except av.error.InvalidDataError:
+			continue
+	try:
+		for frame in context.decode(None):
+			last = frame
+	except av.error.EOFError:
+		pass
+	if last is None:
+		return None
+	return last.to_ndarray(format="gray")
+
+
+def _annexb_au_is_key(unit: bytes, is_hevc: bool) -> bool:
+	"""Key-frame test for an Annex-B access unit using bytes.find; the byte-wise
+	_split_annexb_nalus is too slow to scan a GOP on the event loop."""
+	position = unit.find(b"\x00\x00\x01")
+	while position != -1 and position + 3 < len(unit):
+		header = unit[position + 3]
+		if is_hevc:
+			if (header >> 1) & 0x3F in range(16, 22):
+				return True
+		elif header & 0x1F == 5:
+			return True
+		position = unit.find(b"\x00\x00\x01", position + 3)
+	return False
+
 
 class RawCamera(Protocol):
 	def capture_raw(self) -> np.ndarray: ...
@@ -974,6 +1029,48 @@ class ToolCameraStreamManager:
 				subscriber.put_nowait(None)
 			except asyncio.QueueFull:
 				pass
+
+	async def decode_gray_after(self, after: float, timeout: float) -> Optional[DecodedFrame]:
+		"""The first view-stream picture received at or after monotonic time `after`, as luma.
+
+		Decodes on demand from the newest key frame before it through that access unit: the
+		24/7 pipe never decodes, and one GOP (15 frames of D1 H.264 on lb4a-3) costs 15-30 ms
+		on the Pi. None when the stream delivers nothing in time or the ring holds no key frame.
+		"""
+		deadline = time.monotonic() + timeout
+		while len(self.nalu_view_ring) == 0 or self.nalu_view_ring[-1][2] < after:
+			if time.monotonic() >= deadline or self.is_running is False:
+				return None
+			await asyncio.sleep(0.02)
+
+		codec_name = self.nalu_view_codec or "h264"
+		is_hevc = codec_name == "hevc"
+		au_is_avcc = is_hevc is False and self._nalu_au_is_annexb() is False
+		entries = list(self.nalu_view_ring)
+		target_entry = next(i for i, entry in enumerate(entries) if entry[2] >= after)
+		key: Optional[int] = None
+		for index in range(target_entry, max(-1, target_entry - _MAX_DECODE_AUS), -1):
+			data = entries[index][1]
+			if (_au_contains_idr(data, True) if au_is_avcc else _annexb_au_is_key(data, is_hevc)):
+				key = index
+				break
+		if key is None:
+			logger.warning("nalu_decode_no_key_frame", codec=codec_name, access_units=target_entry + 1)
+			return None
+
+		units = [entry[1] for entry in entries[key : target_entry + 1]]
+		started = time.perf_counter()
+		gray = await asyncio.get_running_loop().run_in_executor(
+			_DECODE_EXECUTOR, _decode_last_gray, codec_name, self.nalu_extradata, units
+		)
+		if gray is None:
+			return None
+		return DecodedFrame(
+			gray=gray,
+			arrival=entries[target_entry][2],
+			decode_ms=(time.perf_counter() - started) * 1000.0,
+			access_units=len(units),
+		)
 
 	def get_nalu_window(self, seconds: float, source: str = "record") -> list[tuple[float, bytes]]:
 		if source == "record" and self.recording_url != "":

@@ -720,12 +720,48 @@ class MotionInvariants(BaseModel):
     io_box_outcome: InvariantMode = Field(default="shadow")
 
 
+class TrayClearCheck(BaseModel):
+    """Tool camera check after every shelf place that the tray stayed on its shelf: the front edge
+    of the empty tool platform must run unbroken across the bottom of the frame. Read live by the
+    API at each check, so changes apply without a restart. Geometry is in fractions of the frame;
+    `edge_rows`/`edge_contrast` come from POST /api/calibration/tray-clear/calibrate."""
+    # shadow logs and saves frames; enforce stops the robot with `tray_left_on_tool`. A frame
+    # that cannot be read or scored never stops it.
+    mode: InvariantMode = Field(default="off")
+    edge_rows: list[float] = Field(default_factory=list)
+    edge_contrast: list[float] = Field(default_factory=list)
+    roi_x0: float = Field(default=0.27, ge=0, lt=1)
+    roi_x1: float = Field(default=0.76, gt=0, le=1)
+    bins: int = Field(default=24, ge=4, le=128)
+    edge_row_tolerance: float = Field(default=0.008, gt=0, le=0.05)
+    min_contrast: float = Field(default=10.0, gt=0)
+    relative_contrast: float = Field(default=0.45, ge=0, le=1)
+    calibrated_contrast_fraction: float = Field(default=0.3, ge=0, le=1)
+    min_coverage: float = Field(default=0.85, ge=0, le=1)
+    max_gap: float = Field(default=0.125, ge=0, le=1)
+    # Frames arrive after the camera's encode and network latency; the first frame judged is the
+    # first one received this long after the retract finished.
+    settle_s: float = Field(default=0.6, ge=0.25, le=5.0)
+    frame_timeout_s: float = Field(default=2.0, gt=0, le=10.0)
+    # A blocked frame is judged again this much later; only two blocked frames stop the robot.
+    confirm_delay_s: float = Field(default=0.4, ge=0.0, le=5.0)
+    save_frames: Literal["off", "trips", "all"] = Field(default="all")
+    max_saved_frames: int = Field(default=300, ge=0)
+
+    @model_validator(mode="after")
+    def _validate_roi(self) -> "TrayClearCheck":
+        if self.roi_x1 <= self.roi_x0:
+            raise ValueError("roi_x1 must be greater than roi_x0")
+        return self
+
+
 class Tool(BaseModel):
     parameters: Parameters
     motors: Motors
     poe_camera: PoeCamera = Field(default_factory=PoeCamera)
     gripper: Gripper = Field(default_factory=Gripper)
     motion_invariants: MotionInvariants = Field(default_factory=MotionInvariants)
+    tray_clear_check: TrayClearCheck = Field(default_factory=TrayClearCheck)
     laser: LaserConfig = Field(default_factory=LaserConfig)  # type: ignore[arg-type]
 
     @model_validator(mode="after")
