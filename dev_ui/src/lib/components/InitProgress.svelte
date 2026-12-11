@@ -31,7 +31,8 @@
 		overhead_camera: 'overhead camera',
 		overview_one_camera: 'overview camera one',
 		overview_two_camera: 'overview camera two',
-		iobox_sizer_camera: 'sizer camera'
+		iobox_sizer_camera: 'sizer camera',
+		tray_check: 'tray check'
 	};
 
 	function label(component: string): string {
@@ -94,7 +95,7 @@
 						<td class="step-name">{t(label(component.component))}</td>
 						<td class="step-status">
 							{t(statusText(component))}
-							{#if state === 'failed' && component.reason}
+							{#if (state === 'failed' || state === 'current') && component.reason}
 								<span class="step-reason">{errorText(component.code ?? undefined, component.reason, component.params ?? undefined)}</span>
 							{/if}
 						</td>

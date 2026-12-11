@@ -37,6 +37,16 @@
 		}, 'The tray check did not run.');
 	}
 
+	let learning: number | null = $state(null);
+
+	function relearn(): Promise<void> {
+		return run(async () => {
+			const response = await apiFetch<{ learn_frames: number }>('/calibration/tray-clear/calibration', { method: 'DELETE' });
+			learning = response.learn_frames;
+			calibration = null;
+		}, 'The tray check calibration was not cleared.');
+	}
+
 	function calibrate(): Promise<void> {
 		return run(async () => {
 			calibration = await apiFetch<Calibration>('/calibration/tray-clear/calibrate', { method: 'POST' });
@@ -54,7 +64,12 @@
 <div class="actions">
 	<button disabled={busy} onclick={checkNow}>{t('check now')}</button>
 	<button disabled={busy} onclick={calibrate}>{t('calibrate on the empty tool')}</button>
+	<button disabled={busy} onclick={relearn}>{t('learn from the next places')}</button>
 </div>
+
+{#if learning !== null}
+	<p>{t('The check learns the edge from the next {count} shelf places and stops nothing until then.', { count: learning })}</p>
+{/if}
 
 {#if calibration !== null}
 	<p>{t('calibrated from {count} frames, coverage {coverage}', { count: calibration.frames, coverage: calibration.coverage.join(' ') })}</p>

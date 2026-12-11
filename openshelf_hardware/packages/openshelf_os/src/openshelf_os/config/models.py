@@ -723,8 +723,10 @@ class MotionInvariants(BaseModel):
 class TrayClearCheck(BaseModel):
     """Tool camera check after every shelf place that the tray stayed on its shelf: the front edge
     of the empty tool platform must run unbroken across the bottom of the frame. Read live by the
-    API at each check, so changes apply without a restart. Geometry is in fractions of the frame;
-    `edge_rows`/`edge_contrast` come from POST /api/calibration/tray-clear/calibrate."""
+    API at each check, so changes apply without a restart. Geometry is in fractions of the frame.
+    `edge_rows`/`edge_contrast` are learned from the first post-place frames when empty (or for
+    another `bins`), or come from POST /api/calibration/tray-clear/calibrate; until then the
+    check judges nothing."""
     # shadow logs and saves frames; enforce stops the robot with `tray_left_on_tool`. A frame
     # that cannot be read or scored never stops it.
     mode: InvariantMode = Field(default="off")

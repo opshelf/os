@@ -278,6 +278,7 @@ async def init_robot_worker() -> None:
             logger.info("Synced %d occupied cells from database", len(occupied_tuples))
 
         robot.set_tray_clear_check(tray_clear.check_after_place)
+        tray_clear.register_health()
         worker = r_worker.RobotWorker(
             robot,
             crash_artifact_provider=capture_motion_crash_artifacts,

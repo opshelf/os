@@ -3267,6 +3267,29 @@ async def calibrate_tray_clear_check() -> TrayClearCalibration:
 	return TrayClearCalibration(**{key: result[key] for key in TrayClearCalibration.model_fields})
 
 
+class TrayClearLearning(BaseModel):
+	learn_frames: int = Field(description="Shelf places whose post-retract frames the check learns the edge from")
+
+
+@router.delete(
+    "/tray-clear/calibration",
+    dependencies=[ROBOT_CONTROL],
+    response_model=TrayClearLearning,
+    summary="Relearn the tray clear check from the next places",
+    responses=response_docs(errors=(401, 403)),
+)
+async def forget_tray_clear_calibration() -> TrayClearLearning:
+	"""Clear `robot.tool.tray_clear_check.edge_rows` and `edge_contrast`.
+
+	The check then learns the edge from the post-retract frames of the next `learn_frames` shelf
+	places, which show the tool as the check sees it after a place, and saves it once they all
+	score clear against it. Until then the check judges nothing and never stops the robot. Does
+	not move.
+	"""
+	tray_clear_check.forget_calibration()
+	return TrayClearLearning(learn_frames=tray_clear_check.LEARN_FRAMES)
+
+
 @router.get(
     "/tray-clear/frame",
     dependencies=[ROBOT_CONTROL],

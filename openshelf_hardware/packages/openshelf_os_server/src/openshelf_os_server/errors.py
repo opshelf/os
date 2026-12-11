@@ -153,6 +153,8 @@ CODE_MESSAGES: dict[str, str] = {
     "camera_unavailable": "That camera is not delivering frames.",
     "tray_clear_no_edge": "The tool camera does not show the platform edge. Empty and retract the tool, then calibrate again.",
     "tray_clear_unstable": "The tool camera frames did not agree. Keep the tool empty, retracted and still, then calibrate again.",
+    "tray_clear_learning": "The tray check is learning the tool platform edge from shelf places ({count} of {total} so far). It stops nothing until then.",
+    "tray_clear_inactive": "The tray check cannot judge the tool camera ({reason}) and is not protecting shelf places. Check the tool camera and its calibration.",
     "cas_number_invalid": "That CAS number is not valid.",
     "cell_assigned": "This cell is already assigned to a bin.",
     "cell_not_calibrated": "That cell has no calibration point. Calibrate it first.",

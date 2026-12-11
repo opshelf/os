@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import json
 import time
+from collections import deque
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -22,6 +23,7 @@ from openshelf_os_server.core.camera import (
     camera_registry,
     start_camera_stream_by_id,
 )
+from openshelf_os_server.core.init_progress import FAILED, READY, get_init_tracker
 from openshelf_os_server.core.logging_config import get_logger
 from openshelf_os_server.settings import get_root_config, update_root_config
 
@@ -31,6 +33,12 @@ TOOL_CAMERA_ID = "tool"
 # In shadow, a second look this long after the retract shows whether settle_s outlasts the
 # camera's latency: a verdict that changes between the two frames means the first was too early.
 _SHADOW_LATE_LOOK_S = 1.5
+# The edge is learned from this many post-place frames: the view the check judges, with each
+# cell's background above the edge, not the idle tool's.
+LEARN_FRAMES = 9
+# Place checks in a row that cannot judge a frame before the check reports itself inactive.
+INACTIVE_AFTER = 3
+HEALTH_COMPONENT = "tray_check"
 
 
 @dataclass
@@ -50,10 +58,79 @@ class _LastCheck:
 _last_check: Optional[_LastCheck] = None
 _lease_task: Optional[asyncio.Task] = None
 _background: set[asyncio.Task] = set()
+_learning: deque[np.ndarray] = deque(maxlen=LEARN_FRAMES)
+_unknown_streak = 0
+_inactive = False
+# Reporting an unregistered component would register it as one that degrades the robot.
+_registered = False
 
 
 def check_config() -> Any:
     return get_root_config().robot.tool.tray_clear_check
+
+
+def is_calibrated(cfg: Any) -> bool:
+    """A calibration for another bin count (config edited since) counts as none."""
+    return len(cfg.edge_rows) == cfg.bins and len(cfg.edge_contrast) == cfg.bins
+
+
+def _report_health(cfg: Any) -> None:
+    tracker = get_init_tracker()
+    if _registered is False or _inactive is True:
+        return
+    if is_calibrated(cfg) is True:
+        tracker.report(HEALTH_COMPONENT, READY)
+    else:
+        tracker.report(
+            HEALTH_COMPONENT,
+            "configuring",
+            code="tray_clear_learning",
+            params={"count": len(_learning), "total": LEARN_FRAMES},
+        )
+
+
+def register_health() -> None:
+    """Show the check among the robot's components while it is on. It never degrades the robot:
+    the check fails open, so the component is where an inactive check becomes visible."""
+    global _registered
+    cfg = check_config()
+    if cfg.mode == "off":
+        return
+    get_init_tracker().register_components([HEALTH_COMPONENT], degrade=False)
+    _registered = True
+    _report_health(cfg)
+
+
+def _track_place_outcome(outcome: "TrayClearOutcome", cfg: Any) -> None:
+    """Count place checks in a row that could not judge a frame; a run of them means the camera,
+    stream or calibration is broken and the check is silently not protecting anything."""
+    global _unknown_streak, _inactive
+    # A learning place read its frame: the camera works, there is just nothing to judge it by.
+    if outcome.verdict != "unknown" or outcome.details.get("reason") == "learning":
+        _unknown_streak = 0
+        if _inactive is True:
+            _inactive = False
+            logger.info("tray_clear_check_active_again")
+            _report_health(cfg)
+        return
+    _unknown_streak += 1
+    if _unknown_streak < INACTIVE_AFTER or _inactive is True:
+        return
+    _inactive = True
+    reason = str(outcome.details.get("reason") or "unknown")
+    if _registered is False:
+        logger.error("tray_clear_check_inactive", reason=reason, places=_unknown_streak, mode=cfg.mode)
+        return
+    # ERROR files a Sentry issue once per episode; the component shows it on the machine.
+    logger.error(
+        "tray_clear_check_inactive",
+        reason=reason,
+        places=_unknown_streak,
+        mode=cfg.mode,
+    )
+    get_init_tracker().report(
+        HEALTH_COMPONENT, FAILED, code="tray_clear_inactive", params={"reason": reason}
+    )
 
 
 def evidence_dir() -> Path:
@@ -250,9 +327,14 @@ async def check_after_place(
     cfg = check_config()
     if cfg.mode == "off":
         return None
+    if is_calibrated(cfg) is False:
+        outcome = await _learn_after_place(retracted_at + cfg.settle_s, phase, cfg)
+        _track_place_outcome(outcome, cfg)
+        return outcome
     outcome = await check_now(
         after=retracted_at + cfg.settle_s, source="place", phase=phase
     )
+    _track_place_outcome(outcome, cfg)
     if cfg.mode == "shadow":
         if outcome.verdict == "blocked":
             logger.warning("tray_left_on_tool_would_trip", **outcome.details)
@@ -260,33 +342,23 @@ async def check_after_place(
     return outcome
 
 
-async def calibrate(frame_count: int = 9, spacing_s: float = 0.25) -> dict[str, Any]:
-    """Measure the empty tool's edge from frames taken now and store it in the config. The
-    operator confirms the tool is empty and retracted; no axis moves."""
-    cfg = check_config()
-    frames: list[np.ndarray] = []
-    after = time.monotonic()
-    for _ in range(frame_count):
-        frame = await grab(after, cfg)
-        if frame is None:
-            break
-        frames.append(frame.gray)
-        after = frame.arrival + spacing_s
-    if len(frames) < max(3, frame_count // 2):
-        return {"calibrated": False, "reason": "no_frames", "frames": len(frames)}
+async def _fit_and_save(frames: list[np.ndarray], cfg: Any, source: str) -> dict[str, Any]:
+    """Fit the edge to `frames` and store it, only when every frame then scores clear: frames
+    that disagree (a tray or hand in some, the tool moving) give per-bin medians that fit none."""
     result = await asyncio.to_thread(tray_clear.calibrate, frames, cfg)
     if result is None:
         return {"calibrated": False, "reason": "no_edge", "frames": len(frames)}
     rows, contrast = result
-    # The calibration must pass its own frames before it replaces the stored one: frames that
-    # disagree (a tray or hand in some, the tool moving) give per-bin medians that fit none.
     candidate = cfg.model_copy(update={"edge_rows": rows, "edge_contrast": contrast})
     scores = [tray_clear.score(gray, candidate) for gray in frames]
     coverage = [round(s.coverage, 3) for s in scores]
     verdicts = [s.verdict for s in scores]
     if any(verdict != "clear" for verdict in verdicts):
         logger.warning(
-            "tray_clear_calibration_rejected", coverage=coverage, verdicts=verdicts
+            "tray_clear_calibration_rejected",
+            source=source,
+            coverage=coverage,
+            verdicts=verdicts,
         )
         return {
             "calibrated": False,
@@ -304,13 +376,13 @@ async def calibrate(frame_count: int = 9, spacing_s: float = 0.25) -> dict[str, 
     cfg = check_config()
     logger.info(
         "tray_clear_calibrated",
+        source=source,
         edge_rows=rows,
         edge_contrast=contrast,
         coverage=coverage,
     )
-    _record(
-        frames[-1], scores[-1], {**scores[-1].summary(), "source": "calibrate"}, cfg
-    )
+    _record(frames[-1], scores[-1], {**scores[-1].summary(), "source": source}, cfg)
+    _report_health(cfg)
     return {
         "calibrated": True,
         "frames": len(frames),
@@ -319,6 +391,79 @@ async def calibrate(frame_count: int = 9, spacing_s: float = 0.25) -> dict[str, 
         "coverage": coverage,
         "verdicts": verdicts,
     }
+
+
+async def _learn_after_place(
+    after: float, phase: Optional[str], cfg: Any
+) -> "TrayClearOutcome":
+    """Before a calibration exists, keep each post-place frame and fit the edge once the last
+    LEARN_FRAMES of them agree. A frame with a tray on the tool fails the fit's own check, and the
+    window slides past it. Never stops the robot: nothing can be judged yet."""
+    started = time.monotonic()
+    details: dict[str, Any] = {"source": "place", "phase": phase, "mode": cfg.mode}
+    try:
+        frame = await grab(after, cfg)
+    except Exception as exc:
+        logger.warning("tray_clear_learn_failed", exc_info=exc)
+        frame = None
+    if frame is None:
+        details.update(verdict="unknown", reason="no_frame", wait_ms=round((time.monotonic() - started) * 1000))
+        logger.warning("tray_clear_check", **details)
+        return TrayClearOutcome("unknown", cfg.mode == "enforce", details)
+    _learning.append(frame.gray)
+    details.update(
+        verdict="unknown",
+        reason="learning",
+        learned=len(_learning),
+        wait_ms=round((time.monotonic() - started) * 1000),
+    )
+    logger.info("tray_clear_check", **details)
+    if cfg.save_frames == "all" and cfg.max_saved_frames > 0:
+        _spawn(_save_evidence_async(frame.gray, details, cfg.max_saved_frames))
+    if len(_learning) == LEARN_FRAMES:
+        try:
+            result = await _fit_and_save(list(_learning), cfg, "learn")
+        except Exception as exc:
+            logger.warning("tray_clear_learn_failed", exc_info=exc)
+            result = {"calibrated": False, "reason": "error"}
+        details["calibration"] = result.get("reason", "saved") if result["calibrated"] is False else "saved"
+        if result["calibrated"] is True:
+            _learning.clear()
+    _report_health(check_config())
+    return TrayClearOutcome("unknown", cfg.mode == "enforce", details)
+
+
+def forget_calibration() -> None:
+    """Drop the stored edge so the next LEARN_FRAMES places learn it again."""
+
+    def apply(draft: Any) -> None:
+        draft.robot.tool.tray_clear_check.edge_rows = []
+        draft.robot.tool.tray_clear_check.edge_contrast = []
+
+    update_root_config(apply)
+    _learning.clear()
+    logger.info("tray_clear_calibration_forgotten")
+    _report_health(check_config())
+
+
+async def calibrate(frame_count: int = 9, spacing_s: float = 0.25) -> dict[str, Any]:
+    """Measure the empty tool's edge from frames taken now and store it in the config. The
+    operator confirms the tool is empty and retracted; no axis moves."""
+    cfg = check_config()
+    frames: list[np.ndarray] = []
+    after = time.monotonic()
+    for _ in range(frame_count):
+        frame = await grab(after, cfg)
+        if frame is None:
+            break
+        frames.append(frame.gray)
+        after = frame.arrival + spacing_s
+    if len(frames) < max(3, frame_count // 2):
+        return {"calibrated": False, "reason": "no_frames", "frames": len(frames)}
+    result = await _fit_and_save(frames, cfg, "calibrate")
+    if result["calibrated"] is True:
+        _learning.clear()
+    return result
 
 
 def annotated_jpeg(check: _LastCheck) -> bytes:

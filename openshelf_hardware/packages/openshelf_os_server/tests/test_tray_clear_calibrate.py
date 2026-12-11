@@ -1,6 +1,9 @@
 """Calibration must not replace a working edge with one its own frames contradict: a hand or tray
-in some of the nine frames gives medians that fit none of them."""
+in some of the nine frames gives medians that fit none of them. A machine without a calibration
+learns one from its first shelf places, and a check that cannot judge frames must say so instead
+of silently letting every place through."""
 
+from collections import deque
 from types import SimpleNamespace
 
 import numpy as np
@@ -8,6 +11,7 @@ import pytest
 
 from openshelf_os.config.models import TrayClearCheck
 from openshelf_os_server.core import tray_clear
+from openshelf_os_server.core.init_progress import RobotInitTracker
 
 HEIGHT, WIDTH = 576, 704
 
@@ -28,12 +32,20 @@ def tray_over_edge() -> np.ndarray:
 @pytest.fixture
 def camera(monkeypatch):
     saved = []
-    state = SimpleNamespace(frames=[], cfg=TrayClearCheck(), saved=saved)
+    tracker = RobotInitTracker()
+    state = SimpleNamespace(frames=[], cfg=TrayClearCheck(), saved=saved, tracker=tracker)
 
     async def grab(after, cfg):
         if not state.frames:
             return None
         return SimpleNamespace(gray=state.frames.pop(0), arrival=after, decode_ms=1.0, access_units=1)
+
+    monkeypatch.setattr(tray_clear, "get_init_tracker", lambda: tracker)
+    monkeypatch.setattr(tray_clear, "_learning", deque(maxlen=tray_clear.LEARN_FRAMES))
+    monkeypatch.setattr(tray_clear, "_unknown_streak", 0)
+    monkeypatch.setattr(tray_clear, "_inactive", False)
+    monkeypatch.setattr(tray_clear, "_registered", False)
+    monkeypatch.setattr(tray_clear, "_spawn", lambda coro: coro.close())
 
     def update(apply):
         draft = SimpleNamespace(robot=SimpleNamespace(tool=SimpleNamespace(tray_clear_check=SimpleNamespace())))
@@ -68,3 +80,101 @@ async def test_agreeing_empty_tool_frames_are_saved(camera):
     assert result["calibrated"] is True
     assert set(result["verdicts"]) == {"clear"}
     assert len(camera.saved) == 1
+
+
+def health(camera) -> tuple[str, str | None]:
+    component = next(c for c in camera.tracker.snapshot()["components"] if c["component"] == "tray_check")
+    return component["phase"], component["code"]
+
+
+async def place(camera, frame):
+    camera.frames = [frame] if frame is not None else []
+    return await tray_clear.check_after_place(0.0, "place")
+
+
+@pytest.mark.asyncio
+async def test_an_uncalibrated_machine_learns_the_edge_from_its_first_places_then_judges(camera):
+    camera.cfg = TrayClearCheck(mode="enforce")
+    tray_clear.register_health()
+    assert health(camera) == ("configuring", "tray_clear_learning")
+
+    for index in range(tray_clear.LEARN_FRAMES):
+        outcome = await place(camera, empty_tool())
+        # Nothing to judge against yet: learning places never stop the robot.
+        assert outcome.verdict == "unknown"
+        assert outcome.details["reason"] == "learning"
+    assert len(camera.saved) == 1
+    assert health(camera) == ("ready", None)
+
+    assert (await place(camera, empty_tool())).verdict == "clear"
+    camera.frames = [tray_over_edge(), tray_over_edge()]
+    assert (await tray_clear.check_after_place(0.0, "place")).verdict == "blocked"
+
+
+@pytest.mark.asyncio
+async def test_a_tray_left_on_the_tool_while_learning_is_kept_out_of_the_edge(camera):
+    camera.cfg = TrayClearCheck(mode="shadow")
+    tray_clear.register_health()
+
+    await place(camera, tray_over_edge())
+    for _ in range(tray_clear.LEARN_FRAMES - 1):
+        await place(camera, empty_tool())
+    # The nine frames disagree, so nothing is saved; the window slides past the tray.
+    assert camera.saved == []
+
+    await place(camera, empty_tool())
+    assert len(camera.saved) == 1
+    assert (await place(camera, empty_tool())).verdict == "clear"
+
+
+@pytest.mark.asyncio
+async def test_a_check_that_cannot_judge_frames_reports_itself_inactive_and_recovers(camera):
+    camera.cfg = TrayClearCheck(mode="enforce")
+    tray_clear.register_health()
+    for _ in range(tray_clear.LEARN_FRAMES):
+        await place(camera, empty_tool())
+    assert health(camera) == ("ready", None)
+
+    for _ in range(tray_clear.INACTIVE_AFTER - 1):
+        assert (await place(camera, None)).verdict == "unknown"
+    assert health(camera) == ("ready", None)
+    await place(camera, None)
+    assert health(camera) == ("failed", "tray_clear_inactive")
+    # The robot itself is not degraded: the check fails open by design.
+    assert camera.tracker.failed_components(degrading_only=True) == []
+
+    assert (await place(camera, empty_tool())).verdict == "clear"
+    assert health(camera) == ("ready", None)
+
+
+@pytest.mark.asyncio
+async def test_a_camera_with_no_frames_while_learning_is_inactive_too(camera):
+    camera.cfg = TrayClearCheck(mode="enforce")
+    tray_clear.register_health()
+
+    for _ in range(tray_clear.INACTIVE_AFTER):
+        await place(camera, None)
+
+    assert health(camera) == ("failed", "tray_clear_inactive")
+
+
+@pytest.mark.asyncio
+async def test_forgetting_the_calibration_relearns_it_from_the_next_places(camera):
+    camera.cfg = TrayClearCheck(mode="enforce")
+    tray_clear.register_health()
+    for _ in range(tray_clear.LEARN_FRAMES):
+        await place(camera, empty_tool())
+
+    tray_clear.forget_calibration()
+
+    assert camera.cfg.edge_rows == []
+    assert health(camera) == ("configuring", "tray_clear_learning")
+    assert (await place(camera, empty_tool())).details["reason"] == "learning"
+
+
+@pytest.mark.asyncio
+async def test_a_check_that_is_off_neither_learns_nor_shows_a_component(camera):
+    tray_clear.register_health()
+
+    assert await place(camera, empty_tool()) is None
+    assert camera.tracker.snapshot()["components"] == []
