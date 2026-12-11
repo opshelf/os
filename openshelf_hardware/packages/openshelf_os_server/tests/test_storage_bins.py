@@ -304,7 +304,37 @@ async def test_return_requires_occupancy_then_enqueues_once(monkeypatch):
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("close_first", [False, True], ids=["store-wins", "close-wins"])
+@pytest.mark.parametrize("scale_enabled", [False, True], ids=["no-scale", "scale-unreadable"])
+async def test_return_without_a_reading_proceeds_only_on_a_machine_without_a_scale(monkeypatch, scale_enabled):
+    # Without a scale the operator confirms the bin is in the box in the UI. A scale that
+    # exists but cannot be read still refuses, as a box it cannot read counts as empty.
+    monkeypatch.setattr(storage_router, "get_operating_mode", lambda: OperatingMode.development)
+    worker = FakeWorker()
+    worker.scale_enabled = scale_enabled
+    worker.get_cached_scale_status = lambda: None
+    worker.get_scale_data = AsyncMock(side_effect=RuntimeError("Could not read the scale"))
+    monkeypatch.setattr(storage_router.robot_core, "robot_worker", worker)
+    monkeypatch.setattr(bin_storage, "enqueue_internal", AsyncMock())
+    async with AsyncSessionLocal() as db:
+        items, trays = await setup_trays(db)
+        service = BinStorageService(db)
+        w = await service.begin("retrieve", items[0], None)
+        await service.transition(w, "awaiting_operator")
+        await service.close(w, items[0].barcode)
+        returned = await service.begin_return(trays[0].barcode)
+        request = storage_router.BinWorkflowReturn(confirmed_item_ids=[])
+        if scale_enabled:
+            with pytest.raises(HTTPException, match="Place the bin"):
+                await storage_router.store_returned_tray(returned.id, request, db)
+            assert bin_storage.enqueue_internal.await_count == 0
+        else:
+            await storage_router.store_returned_tray(returned.id, request, db)
+            assert bin_storage.enqueue_internal.await_count == 1
+            assert returned.state == "returning_bin"
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("close_first",[False, True], ids=["store-wins", "close-wins"])
 async def test_return_close_and_store_use_persisted_state_across_sessions(monkeypatch, close_first):
     monkeypatch.setattr(storage_router, "get_operating_mode", lambda: OperatingMode.development)
     worker = FakeWorker()

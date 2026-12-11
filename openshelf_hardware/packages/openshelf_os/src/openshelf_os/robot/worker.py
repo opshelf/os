@@ -617,6 +617,11 @@ class RobotWorker:
     async def get_scale_data(self) -> ScaleReading:
         return await self._robot.get_scale_data()
 
+    @property
+    def scale_enabled(self) -> bool:
+        """Whether the machine has a scale (`robot.io.scale.enabled`)."""
+        return self._robot.scale_manager.enabled is True
+
     def _scale_status(self) -> ScaleStatus:
         """The scale part of the published status; disabled when the machine has no scale."""
         return self._robot.scale_manager.status

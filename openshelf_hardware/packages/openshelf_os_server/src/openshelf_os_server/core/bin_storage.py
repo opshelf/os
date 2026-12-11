@@ -134,9 +134,16 @@ async def ensure_worker_queue_empty_for_bin_start(worker: RobotWorker) -> None:
         raise BinWorkflowConflict("robot_queue_busy")
 
 
-async def is_io_box_occupied(worker: RobotWorker) -> bool:
-    """Read IO-box occupancy using the cached scale status when available."""
+async def is_io_box_occupied(worker: RobotWorker) -> bool | None:
+    """Read IO-box occupancy using the cached scale status when available.
+
+    None when the machine has no scale: nothing can read the box, so the operator confirms
+    the bin is in it in the UI. A scale that exists but fails to read counts as empty.
+    """
     cached = worker.get_cached_scale_status()
+    if cached is None and worker.scale_enabled is False:
+        log_io_box_guard(logger, "bin", "skipped")
+        return None
     if cached is not None:
         occupied = cached.occupied is True
         log_io_box_guard(
