@@ -15,6 +15,7 @@ _MODULE_NAMES = (
     "z_stall",
     "grip_edge",
     "flying",
+    "apply_plan",
 )
 
 _PATCH_TARGET_NAMES = (
