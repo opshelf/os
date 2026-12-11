@@ -1000,6 +1000,11 @@ def disable_unreachable_cells(
 			if grab_x_mm <= float(x_axis_limit_mm):
 				continue
 
+			# Maintenance is the operator's own out-of-service mark and already keeps the cell from
+			# being used; overwriting it would lose it for good, since nothing re-enables a cell.
+			if cell.status == CellStatus.MAINTENANCE:
+				continue
+
 			cell.status = CellStatus.DISABLED
 			disabled_count += 1
 			print_status(
@@ -1008,6 +1013,22 @@ def disable_unreachable_cells(
 			)
 
 	return disabled_count
+
+
+def wall_depth_z_offset_mm(
+	*,
+	wall_depth_mm: float,
+	wall_depth_gain: float,
+	intercept_mm: float,
+	slope_per_mm: float,
+	shelf_intercepts: list[tuple[float, float]] | None,
+	x_mm: float,
+	y_mm: float,
+) -> float:
+	"""A cell's z from its laser wall depth (see `LaserScanZOffsetModelConfig`); x, y are the grab point."""
+	cell_intercept_mm = z_intercept_for_y(intercept_mm=float(intercept_mm), shelf_intercepts=shelf_intercepts, y_mm=float(y_mm))
+
+	return float(wall_depth_gain) * float(wall_depth_mm) + (cell_intercept_mm + float(slope_per_mm) * float(x_mm))
 
 
 def apply_wall_depth_z_offsets(
@@ -1081,13 +1102,15 @@ def apply_wall_depth_z_offsets(
 				missing_cells.append(f"{output_key[0]}:{output_key[1]}")
 				continue
 
-			cell_intercept_mm = z_intercept_for_y(
-				intercept_mm=float(z_delta_mm),
+			cell.calibration_point.z_offset = wall_depth_z_offset_mm(
+				wall_depth_mm=float(candidate.wall_depth_mm),
+				wall_depth_gain=wall_depth_gain,
+				intercept_mm=z_delta_mm,
+				slope_per_mm=z_delta_slope_per_mm,
 				shelf_intercepts=shelf_intercepts,
+				x_mm=float(cell.calibration_point.x),
 				y_mm=float(cell.calibration_point.y),
 			)
-			cell_delta_mm = cell_intercept_mm + float(z_delta_slope_per_mm) * float(cell.calibration_point.x)
-			cell.calibration_point.z_offset = float(wall_depth_gain) * float(candidate.wall_depth_mm) + cell_delta_mm
 
 			if cell_z_offsets is not None and analysis_key in cell_z_offsets:
 				cell.calibration_point.z_offset = float(cell_z_offsets[analysis_key])
