@@ -69,7 +69,11 @@ class Scale:
         """
         async with self._request_lock:
             if self._last_request_started is not None:
-                wait_s = self._last_request_started + self._min_request_interval_s - time.monotonic()
+                wait_s = (
+                    self._last_request_started
+                    + self._min_request_interval_s
+                    - time.monotonic()
+                )
                 if wait_s > 0:
                     await asyncio.sleep(wait_s)
             self._last_request_started = time.monotonic()
@@ -84,11 +88,17 @@ class Scale:
         """
         try:
             async with self._request():
-                regs = await self.modbus_controller.read_holding_register_block(self.scale_id, start, count)
+                regs = await self.modbus_controller.read_holding_register_block(
+                    self.scale_id, start, count
+                )
         except Exception as exc:
             LOG.warning(
                 "Scale register read failed",
-                extra={"unit_id": self.scale_id, "start_address": start, "count": count},
+                extra={
+                    "unit_id": self.scale_id,
+                    "start_address": start,
+                    "count": count,
+                },
                 exc_info=exc,
             )
             return None
@@ -258,7 +268,9 @@ class Scale:
         """Write one holding register (function 06); False when the write fails."""
         try:
             async with self._request():
-                await self.modbus_controller.write_single_register(self.scale_id, addr, value)
+                await self.modbus_controller.write_single_register(
+                    self.scale_id, addr, value
+                )
 
             return True
         except Exception as exc:
@@ -315,7 +327,14 @@ class Scale:
 
             raise RuntimeError("Failed to read calibration parameters")
 
-        full_scale_hi, full_scale_lo, cal_weight_hi, cal_weight_lo, precision, division = regs
+        (
+            full_scale_hi,
+            full_scale_lo,
+            cal_weight_hi,
+            cal_weight_lo,
+            precision,
+            division,
+        ) = regs
 
         return ScaleCalibrationParams(
             full_scale=self._to_int32_signed(full_scale_hi, full_scale_lo),
@@ -463,7 +482,9 @@ class Scale:
                     extra={"unit_id": self.scale_id, "calibration_status": status.raw},
                 )
                 code, error = rejected
-                return ScaleCalibrationResult(success=False, code=code, error=error, status=status)
+                return ScaleCalibrationResult(
+                    success=False, code=code, error=error, status=status
+                )
 
         LOG.warning(
             "%s calibration timed out",

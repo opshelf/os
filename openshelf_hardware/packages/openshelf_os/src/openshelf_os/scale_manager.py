@@ -119,13 +119,21 @@ class ScaleManager:
             raise RuntimeError("Scale bus is not available")
 
         start = time.monotonic()
-        weight = await self._scale.wait_for_stable_weight(timeout=timeout, poll_interval=poll_interval)
+        weight = await self._scale.wait_for_stable_weight(
+            timeout=timeout, poll_interval=poll_interval
+        )
         elapsed_s = round(time.monotonic() - start, 3)
 
         if weight is None:
-            LOG.info("Scale returned no measurement", extra={"elapsed_s": elapsed_s, "timeout_s": timeout})
+            LOG.info(
+                "Scale returned no measurement",
+                extra={"elapsed_s": elapsed_s, "timeout_s": timeout},
+            )
         else:
-            LOG.info("Scale stabilized", extra={"elapsed_s": elapsed_s, "weight_grams": weight})
+            LOG.info(
+                "Scale stabilized",
+                extra={"elapsed_s": elapsed_s, "weight_grams": weight},
+            )
 
         return weight
 
@@ -179,10 +187,11 @@ class ScaleManager:
     async def zero_if_empty(self, timeout_s: float) -> str:
         """Zero the scale when it settles reading empty, before the next item goes in.
 
-        Zeroes when the stable signed weight is at most the occupancy threshold. A negative
-        reading always qualifies: it means less on the pan than at the last zero, so that zero
-        was taken with something on the pan. Anything heavier is left alone, since zeroing it
-        would hide a real load from the IO box guards. Never raises; returns what happened:
+        Zeroes only when the stable absolute weight is at most the occupancy threshold, the
+        same reading the IO box guards use. Anything beyond it is left alone, either sign: a
+        positive load is a real item, and a negative reading only says there is less on the pan
+        than at the last zero, not that the pan is empty, so zeroing it could hide an item the
+        guards currently block on. A person clears that case. Never raises; returns what happened:
         `zeroed`, `occupied`, `unsettled`, `busy` (a zero or calibration is already running)
         or `failed`. Callers decide how loudly to report an outcome.
         """
@@ -193,26 +202,42 @@ class ScaleManager:
         try:
             data, _ = await self._read_stable(timeout_s)
         except TimeoutError:
-            LOG.info("Scale zero skipped: the scale did not settle", extra={"timeout_s": timeout_s})
+            LOG.info(
+                "Scale zero skipped: the scale did not settle",
+                extra={"timeout_s": timeout_s},
+            )
             return "unsettled"
         except Exception as exc:
             LOG.warning("Scale zero skipped: the scale could not be read", exc_info=exc)
             return "failed"
 
-        if data.weight > SCALE_OCCUPIED_THRESHOLD_GRAMS:
-            LOG.info("Scale zero skipped: the IO box reads a load", extra={"weight_grams": data.weight})
+        if data.absolute_weight > SCALE_OCCUPIED_THRESHOLD_GRAMS:
+            LOG.info(
+                "Scale zero skipped: the IO box reads a load",
+                extra={"weight_grams": data.weight},
+            )
             return "occupied"
 
         try:
             sent = await self.zero()
         except Exception as exc:
-            LOG.warning("Scale zero command failed", extra={"weight_grams": data.weight}, exc_info=exc)
+            LOG.warning(
+                "Scale zero command failed",
+                extra={"weight_grams": data.weight},
+                exc_info=exc,
+            )
             return "failed"
         if sent is not True:
-            LOG.warning("Scale zero command was not accepted", extra={"weight_grams": data.weight})
+            LOG.warning(
+                "Scale zero command was not accepted",
+                extra={"weight_grams": data.weight},
+            )
             return "failed"
 
-        LOG.info("Scale zeroed on an empty IO box", extra={"weight_before_grams": data.weight})
+        LOG.info(
+            "Scale zeroed on an empty IO box",
+            extra={"weight_before_grams": data.weight},
+        )
         return "zeroed"
 
     async def read(self) -> ScaleReading:
@@ -285,7 +310,9 @@ class ScaleManager:
         """The latest polled status, stable reading or read failure; None before the first poll."""
         return self._status
 
-    def cached_status(self, max_age_s: float = SCALE_STATUS_FRESH_SECONDS) -> ScaleStatus | None:
+    def cached_status(
+        self, max_age_s: float = SCALE_STATUS_FRESH_SECONDS
+    ) -> ScaleStatus | None:
         """The latest stable status if it is usable for an occupancy check, else None.
 
         None when nothing was polled yet, the sample is older than `max_age_s`, a zero or
@@ -301,7 +328,11 @@ class ScaleManager:
         if self._status_generation != self._generation:
             return None
 
-        if self._status.available is False or self._status.stable is False or self._status.weight_grams is None:
+        if (
+            self._status.available is False
+            or self._status.stable is False
+            or self._status.weight_grams is None
+        ):
             return None
 
         return self._status
@@ -312,7 +343,9 @@ class ScaleManager:
             return None
         return time.monotonic() - self._status_monotonic
 
-    async def start(self, on_change: Callable[[], Awaitable[None]] | None = None) -> None:
+    async def start(
+        self, on_change: Callable[[], Awaitable[None]] | None = None
+    ) -> None:
         """Start the background poll; `on_change` is awaited when the published status changes."""
         await self.stop()
         self._on_change = on_change
@@ -411,7 +444,9 @@ class ScaleManager:
         weight_grams = status.weight_grams
         payload.pop("weight_grams", None)
         payload["weight_bucket"] = (
-            None if weight_grams is None else round(weight_grams / SCALE_WEIGHT_PUBLISH_DELTA_GRAMS)
+            None
+            if weight_grams is None
+            else round(weight_grams / SCALE_WEIGHT_PUBLISH_DELTA_GRAMS)
         )
 
         return json.dumps(payload, sort_keys=True)
@@ -430,9 +465,13 @@ class DisabledScaleManager:
     @property
     def status(self) -> ScaleStatus:
         """The disabled status, so clients show the scale as absent."""
-        return ScaleStatus(enabled=False, threshold_grams=SCALE_OCCUPIED_THRESHOLD_GRAMS)
+        return ScaleStatus(
+            enabled=False, threshold_grams=SCALE_OCCUPIED_THRESHOLD_GRAMS
+        )
 
-    def cached_status(self, max_age_s: float = SCALE_STATUS_FRESH_SECONDS) -> ScaleStatus | None:
+    def cached_status(
+        self, max_age_s: float = SCALE_STATUS_FRESH_SECONDS
+    ) -> ScaleStatus | None:
         """Always None: there is no scale reading for an occupancy check."""
         return None
 
@@ -440,7 +479,9 @@ class DisabledScaleManager:
         """Always None: nothing is cached."""
         return None
 
-    async def start(self, on_change: Callable[[], Awaitable[None]] | None = None) -> None:
+    async def start(
+        self, on_change: Callable[[], Awaitable[None]] | None = None
+    ) -> None:
         """No poll to start."""
 
     async def stop(self) -> None:

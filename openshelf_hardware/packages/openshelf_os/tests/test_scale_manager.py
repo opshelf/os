@@ -204,12 +204,12 @@ async def test_the_poll_calls_on_change_only_for_changes_and_restarting_replaces
     [
         # Zeroing a load would hide it from the IO box guards.
         (120.0, "occupied", False),
-        # A negative empty box means the last zero had a load on it; it reads occupied
-        # through the absolute weight until it is zeroed.
-        (-40.0, "zeroed", True),
+        # A negative reading only means less than at the last zero: an item may still be in
+        # the box (500 g zeroed, 200 g now in it reads -300), and zeroing would hide it.
+        (-300.0, "occupied", False),
     ],
 )
-async def test_zero_if_empty_never_zeroes_a_load_but_clears_a_bad_zero(weight, outcome, zeroed):
+async def test_zero_if_empty_never_zeroes_a_load_of_either_sign(weight, outcome, zeroed):
     manager, fake = _manager([_reading(weight)])
     zero_calls = 0
 
