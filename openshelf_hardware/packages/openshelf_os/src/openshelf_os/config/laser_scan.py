@@ -34,11 +34,33 @@ REJECTED_SCAN_KEYS = (
 )
 
 
+class LaserScanTaughtGeometryConfig(BaseModel):
+    """Marks a constant as taught on this machine and pins the tool geometry it was taught at.
+
+    The constant it blessed is recorded beside the pins, so a build that rewrites the value
+    without knowing this block leaves a marker that no longer matches and reads as untaught.
+    There is deliberately no cross-field validator: a mismatch must read as untaught, not fail boot.
+    """
+
+    taught_at: str
+    constant_x_mm: Optional[float] = None
+    constant_y_mm: Optional[float] = None
+    constant_intercept_mm: Optional[float] = None
+    reference_rotation_deg: float
+    reference_laser_offset_x_mm: float
+    reference_laser_offset_y_mm: float
+    reference_scan_pose_stage_mm: float
+    reference_scan_pose_z_delta_from_place_mm: float
+    reference_stage_mm: float
+    reference_z_place_mm: float
+
+
 class LaserScanXYOffsetConfig(BaseModel):
     """Per-side translation added after the shared laser XY conversion."""
 
     x_mm: float
     y_mm: float
+    taught: Optional[LaserScanTaughtGeometryConfig] = None
 
 
 class LaserScanShelfInterceptConfig(BaseModel):
@@ -77,6 +99,8 @@ class LaserScanZOffsetModelConfig(BaseModel):
     # The z stall probe measures each shelf; a cell takes its nearest shelf's entry, else
     # intercept_mm. Pinned to the same stage and z place as the model.
     shelf_intercepts: List[LaserScanShelfInterceptConfig] = Field(default_factory=list)
+    # Set when the intercept was taught on this machine at 1:1 (see laser_calibration.apply_plan).
+    taught: Optional[LaserScanTaughtGeometryConfig] = None
 
 
     @model_validator(mode="before")
