@@ -11,9 +11,13 @@
 	let calibration: Calibration | null = $state(null);
 	let frameVersion = $state(0);
 
-	const frameUrl = $derived(
-		frameVersion === 0 ? null : `${buildAuthenticatedUrl('/calibration/tray-clear/frame')}&v=${frameVersion}`
-	);
+	const frameUrl = $derived.by(() => {
+		if (frameVersion === 0) {
+			return null;
+		}
+		const url = buildAuthenticatedUrl('/calibration/tray-clear/frame');
+		return `${url}${url.includes('?') ? '&' : '?'}v=${frameVersion}`;
+	});
 
 	async function run(action: () => Promise<void>, fallback: string): Promise<void> {
 		busy = true;

@@ -167,10 +167,22 @@ async def check_now(
         shown, final = frame, tray_clear.score(frame.gray, cfg)
         looks = [final.verdict]
         # Two looks must agree to stop: fingers or motion blur in one frame are not a tray. A
-        # second look that cannot be taken leaves the first standing.
+        # second look that cannot be taken makes the result unknown.
         if final.verdict == "blocked" and cfg.confirm_delay_s > 0:
             second = await grab(frame.arrival + cfg.confirm_delay_s, cfg)
-            if second is not None:
+            if second is None:
+                looks.append("unknown")
+                final = tray_clear.TrayClearScore(
+                    "unknown",
+                    "no_confirming_frame",
+                    final.coverage,
+                    final.longest_gap,
+                    final.bins_ok,
+                    final.bins_used,
+                    final.bin_rows,
+                    final.bin_contrast,
+                )
+            else:
                 second_score = tray_clear.score(second.gray, cfg)
                 looks.append(second_score.verdict)
                 if second_score.verdict != "blocked":

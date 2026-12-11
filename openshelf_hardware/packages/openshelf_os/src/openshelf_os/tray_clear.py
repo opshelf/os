@@ -147,7 +147,7 @@ def score(gray: np.ndarray, cfg: Any) -> TrayClearScore:
         bins_ok=bins_ok.tolist(),
         bins_used=used.tolist(),
         bin_rows=bin_rows.tolist(),
-        bin_contrast=peak.round(1).tolist(),
+        bin_contrast=[round(float(v), 1) for v in peak],
     )
 
 
