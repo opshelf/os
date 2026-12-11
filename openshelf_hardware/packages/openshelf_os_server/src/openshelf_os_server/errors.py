@@ -152,6 +152,7 @@ CODE_MESSAGES: dict[str, str] = {
     "camera_not_found": "That camera is not set up on this machine.",
     "camera_unavailable": "That camera is not delivering frames.",
     "tray_clear_no_edge": "The tool camera does not show the platform edge. Empty and retract the tool, then calibrate again.",
+    "tray_clear_unstable": "The tool camera frames did not agree. Keep the tool empty, retracted and still, then calibrate again.",
     "cas_number_invalid": "That CAS number is not valid.",
     "cell_assigned": "This cell is already assigned to a bin.",
     "cell_not_calibrated": "That cell has no calibration point. Calibrate it first.",

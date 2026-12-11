@@ -344,6 +344,7 @@
 	"tool_rotate_failed": "The tool could not rotate.",
 	"tray_active": "A bin is already out. Return it first.",
 	"tray_clear_no_edge": "The tool camera does not show the platform edge. Empty and retract the tool, then calibrate again.",
+	"tray_clear_unstable": "The tool camera frames did not agree. Keep the tool empty, retracted and still, then calibrate again.",
 	"tray_config_conflict": "The bin's settings conflict with the stored items. Check the bin's barcode and settings.",
 	"tray_fetch_failed": "The bin could not be fetched. Check the robot status before fetching it again.",
 	"tray_full": "This bin is full. Return it to continue.",

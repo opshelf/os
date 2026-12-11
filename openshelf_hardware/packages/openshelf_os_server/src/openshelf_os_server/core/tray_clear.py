@@ -278,6 +278,23 @@ async def calibrate(frame_count: int = 9, spacing_s: float = 0.25) -> dict[str, 
     if result is None:
         return {"calibrated": False, "reason": "no_edge", "frames": len(frames)}
     rows, contrast = result
+    # The calibration must pass its own frames before it replaces the stored one: frames that
+    # disagree (a tray or hand in some, the tool moving) give per-bin medians that fit none.
+    candidate = cfg.model_copy(update={"edge_rows": rows, "edge_contrast": contrast})
+    scores = [tray_clear.score(gray, candidate) for gray in frames]
+    coverage = [round(s.coverage, 3) for s in scores]
+    verdicts = [s.verdict for s in scores]
+    if any(verdict != "clear" for verdict in verdicts):
+        logger.warning(
+            "tray_clear_calibration_rejected", coverage=coverage, verdicts=verdicts
+        )
+        return {
+            "calibrated": False,
+            "reason": "frames_disagree",
+            "frames": len(frames),
+            "coverage": coverage,
+            "verdicts": verdicts,
+        }
 
     def apply(draft: Any) -> None:
         draft.robot.tool.tray_clear_check.edge_rows = rows
@@ -285,8 +302,6 @@ async def calibrate(frame_count: int = 9, spacing_s: float = 0.25) -> dict[str, 
 
     update_root_config(apply)
     cfg = check_config()
-    scores = [tray_clear.score(gray, cfg) for gray in frames]
-    coverage = [round(s.coverage, 3) for s in scores]
     logger.info(
         "tray_clear_calibrated",
         edge_rows=rows,
@@ -302,7 +317,7 @@ async def calibrate(frame_count: int = 9, spacing_s: float = 0.25) -> dict[str, 
         "edge_rows": rows,
         "edge_contrast": contrast,
         "coverage": coverage,
-        "verdicts": [s.verdict for s in scores],
+        "verdicts": verdicts,
     }
 
 

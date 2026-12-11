@@ -63,3 +63,33 @@ async def test_frame_is_the_first_received_after_the_retract_decoded_from_its_ke
 
     # Nothing received after the retract yet: no frame, never an older one.
     assert await manager.decode_gray_after(200.0, timeout=0.05) is None
+
+
+def ring_manager(units: list[bytes], extradata: bytes) -> ToolCameraStreamManager:
+    manager = ToolCameraStreamManager(rtsp_url="rtsp://camera")
+    manager.is_running = True
+    manager.nalu_view_codec = "h264"
+    manager.nalu_extradata = extradata or None
+    manager.nalu_view_ring.extend(
+        (index / 10, unit, 100.0 + index / 10) for index, unit in enumerate(units)
+    )
+    return manager
+
+
+@pytest.mark.asyncio
+async def test_a_damaged_frame_is_no_frame_not_the_one_before_it():
+    units, extradata = encoded_ramp(frames=30, gop=10)
+    units[15] = units[15][: len(units[15]) // 2]
+
+    assert await ring_manager(units, extradata).decode_gray_after(101.45, timeout=0.1) is None
+
+
+@pytest.mark.asyncio
+async def test_frames_lost_before_the_target_are_no_frame_not_a_picture_on_the_wrong_reference():
+    units, extradata = encoded_ramp(frames=30, gop=10)
+    manager = ring_manager(units, extradata)
+    # The queue dropped two units between the key frame at 10 and the target at 15.
+    del manager.nalu_view_ring[13]
+    del manager.nalu_view_ring[12]
+
+    assert await manager.decode_gray_after(101.45, timeout=0.1) is None

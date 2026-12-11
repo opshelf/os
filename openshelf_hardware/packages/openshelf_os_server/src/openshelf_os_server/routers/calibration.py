@@ -3252,13 +3252,17 @@ async def calibrate_tray_clear_check() -> TrayClearCalibration:
 	"""Measure the platform edge from nine tool camera frames and save it.
 
 	Run with the tool empty and retracted. Saves `robot.tool.tray_clear_check.edge_rows` and
-	`edge_contrast`, then scores the same frames with them. Returns `503` `camera_unavailable`
-	without frames and `422` `tray_clear_no_edge` when the frames show no edge. Does not move.
+	`edge_contrast` only when every frame then scores clear. Returns `503` `camera_unavailable`
+	without frames, `422` `tray_clear_no_edge` when the frames show no edge and `422`
+	`tray_clear_unstable` when they disagree; neither 422 changes the stored calibration. Does
+	not move.
 	"""
 	result = await tray_clear_check.calibrate()
 	if result.get("calibrated") is not True:
 		if result.get("reason") == "no_frames":
 			raise api_error(status.HTTP_503_SERVICE_UNAVAILABLE, "camera_unavailable")
+		if result.get("reason") == "frames_disagree":
+			raise api_error(status.HTTP_422_UNPROCESSABLE_ENTITY, "tray_clear_unstable")
 		raise api_error(status.HTTP_422_UNPROCESSABLE_ENTITY, "tray_clear_no_edge")
 	return TrayClearCalibration(**{key: result[key] for key in TrayClearCalibration.model_fields})
 

@@ -179,6 +179,7 @@ export const ZH_ERRORS: Record<string, string> = {
 	'tray_on_tool': '夹爪仍夹持托盘或料箱。释放并从工具上取下。',
 	'tray_left_on_tool': '料箱放回后又被工具带回。将其完全推回货架，然后回收工具。',
 	'tray_clear_no_edge': '工具摄像头看不到平台边缘。清空并收回工具后重新校准。',
+	'tray_clear_unstable': '工具摄像头的画面不一致。保持工具空置、收回且静止，然后重新校准。',
 	'tray_return_failed': '无法归还料箱。检查机器人状态后再次归还。',
 	'unauthorized': '登录已过期。重新登录。',
 	'unknown_item': '未找到该物品。',

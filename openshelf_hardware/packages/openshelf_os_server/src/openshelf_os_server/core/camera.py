@@ -57,6 +57,8 @@ NaluQueueItem = tuple[str, str, float, float, Any]
 _DECODE_EXECUTOR = concurrent.futures.ThreadPoolExecutor(max_workers=1, thread_name_prefix="nalu-decode")
 # A longer run back to the last key frame means a broken GOP or a misconfigured camera.
 _MAX_DECODE_AUS = 150
+# One lost unit doubles a pts step; encoder clocks step evenly (1/24 s, every step, on lb4a-3).
+_MAX_PTS_STEP_RATIO = 1.5
 
 
 @dataclass(frozen=True)
@@ -75,20 +77,45 @@ def _decode_last_gray(codec_name: str, extradata: Optional[bytes], access_units:
 	if extradata:
 		context.extradata = extradata
 	last = None
+	decoded = 0
 	for unit in access_units:
 		try:
 			for frame in context.decode(av.Packet(unit)):
 				last = frame
+				decoded += 1
 		except av.error.InvalidDataError:
-			continue
+			# A damaged unit leaves an earlier picture as the last one, or one built on a broken
+			# reference: neither may stand for the requested time.
+			return None
 	try:
 		for frame in context.decode(None):
 			last = frame
+			decoded += 1
 	except av.error.EOFError:
 		pass
-	if last is None:
+	# One picture per unit, or the decoder dropped one and `last` is not the requested picture.
+	if last is None or decoded != len(access_units):
 		return None
 	return last.to_ndarray(format="gray")
+
+
+def _pts_gap(entries: list, first: int, last: int) -> Optional[float]:
+	"""Largest pts step from `first` to `last` over the ring's usual step, when it shows lost
+	units. The decoder rebuilds a picture over a gap without an error, on the wrong reference, and
+	the ring loses units when the queue drops its oldest under a stall. None when unbroken."""
+	steps = [entries[i + 1][0] - entries[i][0] for i in range(first, last)]
+	if not steps:
+		return None
+	usual = sorted(
+		step for step in (entries[i + 1][0] - entries[i][0] for i in range(len(entries) - 1)) if step > 0
+	)
+	if not usual:
+		return None
+	nominal = usual[len(usual) // 2]
+	worst = max(steps) / nominal
+	if min(steps) <= 0 or worst > _MAX_PTS_STEP_RATIO:
+		return round(worst, 2)
+	return None
 
 
 def _annexb_au_is_key(unit: bytes, is_hevc: bool) -> bool:
@@ -1058,12 +1085,17 @@ class ToolCameraStreamManager:
 			logger.warning("nalu_decode_no_key_frame", codec=codec_name, access_units=target_entry + 1)
 			return None
 
+		gap = _pts_gap(entries, key, target_entry)
+		if gap is not None:
+			logger.warning("nalu_decode_gap", codec=codec_name, access_units=target_entry + 1 - key, step_ratio=gap)
+			return None
 		units = [entry[1] for entry in entries[key : target_entry + 1]]
 		started = time.perf_counter()
 		gray = await asyncio.get_running_loop().run_in_executor(
 			_DECODE_EXECUTOR, _decode_last_gray, codec_name, self.nalu_extradata, units
 		)
 		if gray is None:
+			logger.warning("nalu_decode_incomplete", codec=codec_name, access_units=len(units))
 			return None
 		return DecodedFrame(
 			gray=gray,
