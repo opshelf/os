@@ -226,8 +226,12 @@ def new_hole_scan() -> tuple[StorageGrid, list[list[Opening]]]:
 
 def test_a_new_hole_between_two_cells_renumbers_no_cell_and_comes_in_disabled() -> None:
     grid, rows = new_hole_scan()
+    # The x axis stops short of the two right-hand columns.
+    short_x = laser_module.SideToolGeometry(
+        **{**GEOMETRY.__dict__, "x_axis_limit_mm": 300.0}
+    )
 
-    result = plan(grid, rows, taught_config())
+    result = plan(grid, rows, taught_config(), geometry=short_x)
     after = cells(result)
 
     assert result.mode == "follow"
@@ -243,6 +247,11 @@ def test_a_new_hole_between_two_cells_renumbers_no_cell_and_comes_in_disabled() 
     # Occupancy is the database's to mark; an operator's out-of-service mark stays.
     assert (after[(0, 1)].status, after[(0, 1)].item) == (CellStatus.AVAILABLE, None)
     assert after[(0, 2)].status == CellStatus.MAINTENANCE
+    # A cell the tool cannot reach goes out of service; the maintenance mark is not overwritten.
+    assert after[(0, 3)].status == CellStatus.DISABLED
+    assert [
+        (cell.shelf_idx, cell.cell_idx) for cell in result.report.unreachable_cells
+    ] == [(0, 3), (1, 2), (1, 3), (2, 2), (2, 3)]
     assert after[(0, 4)].calibration_point.x == pytest.approx(257.0 + OFFSET[0])
     assert after[(0, 4)].calibration_point.z_offset == pytest.approx(
         106.0 + CONSTANT_MM
