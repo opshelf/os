@@ -59,6 +59,8 @@ _last_check: Optional[_LastCheck] = None
 _lease_task: Optional[asyncio.Task] = None
 _background: set[asyncio.Task] = set()
 _learning: deque[np.ndarray] = deque(maxlen=LEARN_FRAMES)
+# Fits of a full window in a row that were rejected; see _learn_after_place.
+_failed_fits = 0
 _unknown_streak = 0
 _inactive = False
 # Reporting an unregistered component would register it as one that degrades the robot.
@@ -94,7 +96,7 @@ def register_health() -> None:
     the check fails open, so the component is where an inactive check becomes visible."""
     global _registered
     cfg = check_config()
-    if cfg.mode == "off":
+    if cfg.mode == "off" or _registered is True:
         return
     get_init_tracker().register_components([HEALTH_COMPONENT], degrade=False)
     _registered = True
@@ -327,6 +329,8 @@ async def check_after_place(
     cfg = check_config()
     if cfg.mode == "off":
         return None
+    # Switched on by a config write that did not restart the API.
+    register_health()
     if is_calibrated(cfg) is False:
         outcome = await _learn_after_place(retracted_at + cfg.settle_s, phase, cfg)
         _track_place_outcome(outcome, cfg)
@@ -410,10 +414,14 @@ async def _learn_after_place(
         details.update(verdict="unknown", reason="no_frame", wait_ms=round((time.monotonic() - started) * 1000))
         logger.warning("tray_clear_check", **details)
         return TrayClearOutcome("unknown", cfg.mode == "enforce", details)
+    global _failed_fits
     _learning.append(frame.gray)
     details.update(
         verdict="unknown",
-        reason="learning",
+        # A full window of rejected fits means the edge cannot be learned from these frames (a
+        # covered or misaimed camera): from then on learning places count toward the inactive
+        # report, instead of reading as a camera that just has nothing to judge by yet.
+        reason="learning" if _failed_fits < LEARN_FRAMES else "learning_stuck",
         learned=len(_learning),
         wait_ms=round((time.monotonic() - started) * 1000),
     )
@@ -429,6 +437,10 @@ async def _learn_after_place(
         details["calibration"] = result.get("reason", "saved") if result["calibrated"] is False else "saved"
         if result["calibrated"] is True:
             _learning.clear()
+            _failed_fits = 0
+            details["reason"] = "learning"
+        else:
+            _failed_fits += 1
     _report_health(check_config())
     return TrayClearOutcome("unknown", cfg.mode == "enforce", details)
 
@@ -440,8 +452,10 @@ def forget_calibration() -> None:
         draft.robot.tool.tray_clear_check.edge_rows = []
         draft.robot.tool.tray_clear_check.edge_contrast = []
 
+    global _failed_fits
     update_root_config(apply)
     _learning.clear()
+    _failed_fits = 0
     logger.info("tray_clear_calibration_forgotten")
     _report_health(check_config())
 
@@ -460,9 +474,11 @@ async def calibrate(frame_count: int = 9, spacing_s: float = 0.25) -> dict[str, 
         after = frame.arrival + spacing_s
     if len(frames) < max(3, frame_count // 2):
         return {"calibrated": False, "reason": "no_frames", "frames": len(frames)}
+    global _failed_fits
     result = await _fit_and_save(frames, cfg, "calibrate")
     if result["calibrated"] is True:
         _learning.clear()
+        _failed_fits = 0
     return result
 
 

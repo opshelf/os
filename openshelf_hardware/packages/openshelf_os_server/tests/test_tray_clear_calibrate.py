@@ -45,6 +45,10 @@ def camera(monkeypatch):
     monkeypatch.setattr(tray_clear, "_unknown_streak", 0)
     monkeypatch.setattr(tray_clear, "_inactive", False)
     monkeypatch.setattr(tray_clear, "_registered", False)
+    monkeypatch.setattr(tray_clear, "_failed_fits", 0)
+    errors = []
+    monkeypatch.setattr(tray_clear.logger, "error", lambda event, **kw: errors.append(event))
+    state.errors = errors
     monkeypatch.setattr(tray_clear, "_spawn", lambda coro: coro.close())
 
     def update(apply):
@@ -103,6 +107,9 @@ async def test_an_uncalibrated_machine_learns_the_edge_from_its_first_places_the
         # Nothing to judge against yet: learning places never stop the robot.
         assert outcome.verdict == "unknown"
         assert outcome.details["reason"] == "learning"
+        if index < tray_clear.LEARN_FRAMES - 1:
+            component = next(c for c in camera.tracker.snapshot()["components"] if c["component"] == "tray_check")
+            assert component["params"] == {"count": index + 1, "total": tray_clear.LEARN_FRAMES}
     assert len(camera.saved) == 1
     assert health(camera) == ("ready", None)
 
@@ -140,6 +147,10 @@ async def test_a_check_that_cannot_judge_frames_reports_itself_inactive_and_reco
     assert health(camera) == ("ready", None)
     await place(camera, None)
     assert health(camera) == ("failed", "tray_clear_inactive")
+    # One Sentry issue per episode, however long the outage lasts.
+    for _ in range(5):
+        await place(camera, None)
+    assert camera.errors == ["tray_clear_check_inactive"]
     # The robot itself is not degraded: the check fails open by design.
     assert camera.tracker.failed_components(degrading_only=True) == []
 
@@ -168,6 +179,7 @@ async def test_forgetting_the_calibration_relearns_it_from_the_next_places(camer
     tray_clear.forget_calibration()
 
     assert camera.cfg.edge_rows == []
+    assert camera.cfg.edge_contrast == []
     assert health(camera) == ("configuring", "tray_clear_learning")
     assert (await place(camera, empty_tool())).details["reason"] == "learning"
 
@@ -178,3 +190,42 @@ async def test_a_check_that_is_off_neither_learns_nor_shows_a_component(camera):
 
     assert await place(camera, empty_tool()) is None
     assert camera.tracker.snapshot()["components"] == []
+
+
+@pytest.mark.asyncio
+async def test_a_camera_that_never_shows_the_edge_while_learning_reports_itself_inactive(camera):
+    camera.cfg = TrayClearCheck(mode="enforce")
+    tray_clear.register_health()
+    covered = np.full((HEIGHT, WIDTH), 40, np.uint8)
+
+    places = 0
+    while health(camera)[0] != "failed" and places < 40:
+        await place(camera, covered)
+        places += 1
+
+    assert health(camera) == ("failed", "tray_clear_inactive")
+    # Not before a whole window of fits failed: a tray on the tool for one place must not alarm.
+    assert places > 2 * tray_clear.LEARN_FRAMES
+    assert camera.errors == ["tray_clear_check_inactive"]
+
+
+@pytest.mark.asyncio
+async def test_a_calibration_for_another_bin_count_is_relearned(camera):
+    camera.cfg = TrayClearCheck(mode="enforce")
+    tray_clear.register_health()
+    for _ in range(tray_clear.LEARN_FRAMES):
+        await place(camera, empty_tool())
+
+    camera.cfg = camera.cfg.model_copy(update={"bins": 12})
+
+    assert (await place(camera, empty_tool())).details["reason"] == "learning"
+
+
+@pytest.mark.asyncio
+async def test_a_check_switched_on_without_a_restart_shows_its_component(camera):
+    tray_clear.register_health()
+    camera.cfg = TrayClearCheck(mode="shadow")
+
+    await place(camera, empty_tool())
+
+    assert health(camera) == ("configuring", "tray_clear_learning")
