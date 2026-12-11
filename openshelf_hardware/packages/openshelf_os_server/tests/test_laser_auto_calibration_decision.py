@@ -63,6 +63,8 @@ class _Machine:
             )
         )
         self.saved_versions: list[str | None] = []
+        # Raised by the next versioned save, the one a commit makes; rollbacks save unversioned.
+        self.save_error: Exception | None = None
 
         async def get_param(name: str) -> float:
             return parameters[name]
@@ -89,6 +91,8 @@ class _Machine:
         self.manager = LaserAutoCalibrationManager()
 
     def save_root_config(self, next_config, version_id=None) -> None:
+        if self.save_error is not None and version_id is not None:
+            raise self.save_error
         self.config = next_config
         self.saved_versions.append(version_id)
 
@@ -303,6 +307,56 @@ async def test_a_grid_edited_since_the_run_refuses_the_held_result(
     assert machine.grid_path.read_bytes() == edited_bytes
     assert len(machine.saved_versions) == 1
     assert (await machine.decide("discard")).state == "cancelled"
+
+
+async def test_a_decision_whose_save_fails_restores_the_grid_and_owes_no_home(
+    machine: _Machine,
+) -> None:
+    _, config = await _held(machine)
+    before = machine.grid().model_dump()
+    machine.save_error = OSError("config file is read-only")
+
+    with pytest.raises(OSError):
+        await machine.decide("apply")
+
+    assert machine.manager._snapshot.state == "failed"
+    assert machine.grid().model_dump() == before
+    assert machine.config is config
+    # The robot keeps the grid it had; nothing moved, so no home is owed.
+    assert machine.robot._grid.model_dump() == before
+    machine.worker.set_needs_home.assert_not_called()
+
+
+async def test_a_cell_rescan_on_a_taught_side_applies_its_constants_without_rewriting_them(
+    machine: _Machine,
+) -> None:
+    await _taught(machine)
+    config = machine.config
+    front = laser_replay.SIDES["front"]
+    machine.manager._snapshot.requested_scope = LaserAutoCalibrationScope(
+        mode="cell", side=front, shelf_idx=0, cell_idx=0
+    )
+    analysis = laser_replay.build_analysis(MACHINE, "front_dec10", machine.tmp_path)
+
+    with (
+        patch(
+            f"{PACKAGE}.laser_module.find_detected_cell_for_candidate",
+            return_value=analysis.shelves[0].cells[0],
+        ),
+        patch(f"{PACKAGE}.laser_module.apply_single_cell_rescan") as rescan,
+    ):
+        await machine.manager._persist_single_cell_result(
+            machine.worker,
+            front,
+            analysis,
+            SimpleNamespace(shelf_idx=0, cell_idx=0),
+            MagicMock(),
+        )
+
+    # The datum's own rescan used to re-derive the correction from it and save it.
+    rescan.assert_called_once()
+    assert rescan.call_args.kwargs["scan_config"] is config.robot.grid.scan
+    assert machine.config is config and len(machine.saved_versions) == 1
 
 
 async def test_reteach_keeps_the_grid_and_moves_the_constants(
