@@ -245,3 +245,51 @@ async def test_a_check_switched_on_without_a_restart_shows_its_component(camera)
     await place(camera, empty_tool())
 
     assert health(camera) == ("configuring", "tray_clear_learning")
+
+
+def calibrated(camera) -> None:
+    from openshelf_os import tray_clear as scorer
+
+    rows, contrast = scorer.calibrate([empty_tool()], TrayClearCheck())
+    camera.cfg = TrayClearCheck(mode="enforce", edge_rows=rows, edge_contrast=contrast)
+
+
+@pytest.mark.asyncio
+async def test_a_blocked_look_overturned_by_a_clear_second_look_is_clear(camera):
+    calibrated(camera)
+    camera.frames = [tray_over_edge(), empty_tool()]
+
+    outcome = await tray_clear.check_after_place(0.0, "place")
+
+    assert outcome.verdict == "clear"
+    assert outcome.details["looks"] == ["blocked", "clear"]
+
+
+@pytest.mark.asyncio
+async def test_a_blocked_look_with_no_second_look_is_unknown_never_blocked(camera):
+    calibrated(camera)
+    camera.frames = [tray_over_edge()]
+
+    outcome = await tray_clear.check_after_place(0.0, "place")
+
+    assert outcome.verdict == "unknown"
+    assert outcome.details["looks"] == ["blocked", "unknown"]
+
+
+@pytest.mark.asyncio
+async def test_learn_evidence_gets_a_snapshot_not_the_callers_dict(camera, monkeypatch):
+    spawned = []
+    monkeypatch.setattr(tray_clear, "_spawn", lambda coro: spawned.append(coro))
+    camera.cfg = camera.cfg.model_copy(update={"save_frames": "all", "max_saved_frames": 5})
+    camera.frames = [empty_tool()]
+
+    outcome = await tray_clear._learn_after_place(0.0, "place", camera.cfg)
+    assert len(spawned) == 1
+    captured = spawned[0].cr_frame.f_locals["details"]
+    before = dict(captured)
+    outcome.details["calibration"] = "saved"
+    outcome.details["reason"] = "changed"
+    spawned.pop().close()
+
+    assert captured is not outcome.details
+    assert captured == before

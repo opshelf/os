@@ -207,7 +207,7 @@ def _record(
         return
     if cfg.save_frames == "trips" and details["verdict"] == "clear":
         return
-    _spawn(_save_evidence_async(gray, details, cfg.max_saved_frames))
+    _spawn(_save_evidence_async(gray, dict(details), cfg.max_saved_frames))
 
 
 async def _save_evidence_async(
@@ -246,7 +246,7 @@ async def check_now(
         looks = [final.verdict]
         # Two looks must agree to stop: fingers or motion blur in one frame are not a tray. A
         # second look that cannot be taken makes the result unknown.
-        if final.verdict == "blocked" and cfg.confirm_delay_s > 0:
+        if final.verdict == "blocked":
             second = await grab(frame.arrival + cfg.confirm_delay_s, cfg)
             if second is None:
                 looks.append("unknown")
@@ -426,7 +426,7 @@ async def _learn_after_place(
     )
     logger.info("tray_clear_check", **details)
     if cfg.save_frames == "all" and cfg.max_saved_frames > 0:
-        _spawn(_save_evidence_async(frame.gray, details, cfg.max_saved_frames))
+        _spawn(_save_evidence_async(frame.gray, dict(details), cfg.max_saved_frames))
     if len(_learning) == LEARN_FRAMES:
         try:
             result = await _fit_and_save(list(_learning), cfg, "learn")

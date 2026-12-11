@@ -74,6 +74,7 @@ export const zhCommon: Record<string, string> = {
 	'barcode scanner': '扫码枪',
 	printer: '打印机',
 	'tool camera': '工具摄像头',
+	'tray check': '托盘检查',
 	'overhead camera': '顶部摄像头',
 	'overview camera one': '全景摄像头一',
 	'overview camera two': '全景摄像头二',

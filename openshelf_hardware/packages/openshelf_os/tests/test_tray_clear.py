@@ -65,3 +65,8 @@ def test_blind_or_uncalibrated_camera_is_unknown_not_clear(calibrated):
     frame, cfg = calibrated
     assert tray_clear.score(np.zeros_like(frame), cfg).verdict == "unknown"
     assert tray_clear.score(frame, TrayClearCheck()).verdict == "unknown"
+
+
+def test_confirm_delay_must_be_positive():
+    with pytest.raises(ValueError):
+        TrayClearCheck(confirm_delay_s=0)

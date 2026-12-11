@@ -746,7 +746,7 @@ class TrayClearCheck(BaseModel):
     settle_s: float = Field(default=0.6, ge=0.25, le=5.0)
     frame_timeout_s: float = Field(default=2.0, gt=0, le=10.0)
     # A blocked frame is judged again this much later; only two blocked frames stop the robot.
-    confirm_delay_s: float = Field(default=0.4, ge=0.0, le=5.0)
+    confirm_delay_s: float = Field(default=0.4, gt=0, le=5.0)
     save_frames: Literal["off", "trips", "all"] = Field(default="all")
     max_saved_frames: int = Field(default=300, ge=0)
 
