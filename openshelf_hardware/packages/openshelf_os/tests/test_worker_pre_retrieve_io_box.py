@@ -7,6 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from hardware.scale.scale_configs import ScaleRawRegisters, ScaleReading, ScaleStatusFlags
 from openshelf_os.config.models import MotionInvariants
 from openshelf_os.robot.commands import RetrieveItemCommand
 from openshelf_os.robot.status import RobotCommandSuccessful
@@ -16,7 +17,10 @@ LOCATION = {"side": "front_module", "shelf_idx": 0, "cell_idx": 0}
 
 
 class ScaleRobot:
-	def __init__(self, weight: float | None, *, fails: bool = False) -> None:
+	# The worker only asks whether the machine has a scale; the weight comes from get_scale_data.
+	scale_manager = SimpleNamespace(enabled=True)
+
+	def __init__(self, weight: float, *, fails: bool = False) -> None:
 		self.weight = weight
 		self.fails = fails
 		self.handled_commands: list[object] = []
@@ -30,10 +34,15 @@ class ScaleRobot:
 	async def get_status(self) -> None:
 		return None
 
-	async def get_scale_data(self) -> dict:
+	async def get_scale_data(self) -> ScaleReading:
 		if self.fails is True:
 			raise RuntimeError("scale offline")
-		return {"weight": self.weight, "status": {"stable": True, "valid": True}}
+		return ScaleReading(
+			weight=self.weight,
+			decimal_position=0,
+			status=ScaleStatusFlags(stable=True, zero=False, overload=False, valid=True, raw=0x11),
+			raw_registers=ScaleRawRegisters(weight_hi=0, weight_lo=0, decimals=0, status=0x11),
+		)
 
 	async def handle_command(self, command: object) -> RobotCommandSuccessful:
 		self.handled_commands.append(command)

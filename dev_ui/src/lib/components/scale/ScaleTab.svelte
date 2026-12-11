@@ -55,7 +55,8 @@
 	let fullScale = $state(6000);
 	let calibrationWeight = $state(500);
 	let precision = $state(1);
-	let division = $state(1);
+	// Division step code the module stores in register 30: 0 is a step of 1, 1 of 2, 2 of 5.
+	let division = $state(0);
 
 
 	async function fetchCalibrationStatus(): Promise<void> {
@@ -75,7 +76,7 @@
 				fullScale = calibrationParams.full_scale;
 				calibrationWeight = calibrationParams.calibration_weight;
 				precision = calibrationParams.precision;
-				division = calibrationParams.division < 1 ? 1 : calibrationParams.division;
+				division = calibrationParams.division;
 			}
 		} catch (err) {
 			calibrationError = err instanceof Error ? err.message : t('Failed to read calibration params.');
@@ -282,7 +283,7 @@
 				<tr><td>{t('full scale (g)')}</td><td><input type="number" bind:value={fullScale} min="1" max="100000" /></td></tr>
 				<tr><td>{t('calibration weight (g)')}</td><td><input type="number" bind:value={calibrationWeight} min="1" max="100000" /></td></tr>
 				<tr><td>{t('precision (0-3)')}</td><td><input type="number" bind:value={precision} min="0" max="3" /></td></tr>
-				<tr><td>{t('division')}</td><td><input type="number" bind:value={division} min="1" max="100" /></td></tr>
+				<tr><td>{t('division')}</td><td><select bind:value={division}><option value={0}>1</option><option value={1}>2</option><option value={2}>5</option></select></td></tr>
 			</tbody>
 		</table>
 	</div>

@@ -27,6 +27,7 @@ from openshelf_os.robot.status import RobotCommandError
 from openshelf_os.robot.worker import RobotWorker
 from openshelf_os.storage import StorageModuleCellLocation, StorageModuleSide
 from openshelf_os.tool import Tool
+from openshelf_os.scale_manager import DisabledScaleManager
 
 
 def _robot(*, invariants: MotionInvariants, weight_grams: float = 0.0) -> tuple[Robot, list[str]]:
@@ -61,6 +62,7 @@ def _robot(*, invariants: MotionInvariants, weight_grams: float = 0.0) -> tuple[
         door_open_target_mm=lambda: 65.0,
         read_settled_weight=AsyncMock(return_value=(weight_grams, 0.4)),
         get_weight=AsyncMock(return_value=None),
+        zero_scale_if_empty=AsyncMock(return_value="zeroed"),
     )
     robot = Robot.__new__(Robot)
     robot._logger = logging.getLogger("test_io_box_invariants")
@@ -141,6 +143,17 @@ async def test_a_store_that_leaves_the_item_in_the_io_box_stops_before_the_door_
     assert "close_door" not in steps
 
 
+async def test_a_failed_scale_zero_after_the_pick_never_fails_the_store() -> None:
+    # The item is already on the tray: failing here would leave it stored but not recorded.
+    robot, steps = _robot(invariants=MotionInvariants())
+    robot._io.zero_scale_if_empty = AsyncMock(side_effect=RuntimeError("scale bus down"))
+
+    await robot.io_pick(AxisCoordinate(x=10, y=20, s=0))
+
+    robot._io.zero_scale_if_empty.assert_awaited_once()
+    assert steps[-2:] == ["place", "clear_alarms"]
+
+
 @pytest.mark.parametrize("readings", [[65.0, 64.0, 40.0], [None] * 5])
 async def test_a_door_that_leaves_its_open_position_while_the_tool_is_in_the_box_trips(readings) -> None:
     robot, _ = _robot(invariants=MotionInvariants(io_door_position="enforce"))
@@ -216,6 +229,7 @@ async def test_dequeue_refuses_a_retrieve_it_cannot_weigh_where_the_io_box_check
     robot = SimpleNamespace(
         _tool=SimpleNamespace(motion_invariants=MotionInvariants(io_box_clear_before_extend="enforce")),
         get_scale_data=AsyncMock(side_effect=TimeoutError("scale silent")),
+        scale_manager=SimpleNamespace(enabled=True),
     )
     RobotWorker._instance = None
     worker = RobotWorker(robot)  # type: ignore[arg-type]
@@ -234,9 +248,7 @@ async def test_dequeue_refuses_a_retrieve_it_cannot_weigh_where_the_io_box_check
         assert await worker._io_box_refusal_before_retrieve(operation) is None
 
         robot._tool.motion_invariants = MotionInvariants(io_box_clear_before_extend="enforce")
-        robot._io = SimpleNamespace(_scale_enabled=True, _scale=object())
-        assert (await worker._io_box_refusal_before_retrieve(operation))[0] == "scale_unreadable"
-        robot._io = SimpleNamespace(_scale_enabled=False, _scale=None)
+        robot.scale_manager = DisabledScaleManager()
         assert await worker._io_box_refusal_before_retrieve(operation) is None
     finally:
         RobotWorker._instance = None

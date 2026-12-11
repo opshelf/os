@@ -26,8 +26,6 @@ AXIS_MOVED_UNEXPECTEDLY_CODE = "axis_moved_unexpectedly"
 IO_BOX_NOT_CLEAR_CODE = "io_box_not_clear"
 IO_BOX_UNEXPECTED_CHANGE_CODE = "io_box_unexpected_change"
 
-# The IO box guards' occupancy threshold: anything lighter reads as empty.
-IO_BOX_OCCUPIED_THRESHOLD_GRAMS = 5.0
 # About a second of the 0.1-0.2 s door poll failing while the tool is in the IO box.
 IO_DOOR_READ_FAILURE_STREAK = 5
 

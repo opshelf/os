@@ -33,9 +33,9 @@ from openshelf_os.exceptions import (
 from openshelf_os.robot.commands import DeliverTrayCommand, ReturnTrayCommand
 
 
+from openshelf_os.scale_manager import SCALE_OCCUPIED_THRESHOLD_GRAMS
 from openshelf_os.robot.worker import (
     EMERGENCY_STOP_CODE,
-    SCALE_OCCUPIED_THRESHOLD_GRAMS,
     TRAY_ON_TOOL_CODE,
     RobotWorker,
     log_io_box_guard,
@@ -136,9 +136,16 @@ async def ensure_worker_queue_empty_for_bin_start(worker: RobotWorker) -> None:
         raise BinWorkflowConflict("robot_queue_busy")
 
 
-async def is_io_box_occupied(worker: RobotWorker) -> bool:
-    """Read IO-box occupancy using the cached scale status when available."""
+async def is_io_box_occupied(worker: RobotWorker) -> bool | None:
+    """Read IO-box occupancy using the cached scale status when available.
+
+    None when the machine has no scale: nothing can read the box, so the operator confirms
+    the bin is in it in the UI. A scale that exists but fails to read counts as empty.
+    """
     cached = worker.get_cached_scale_status()
+    if cached is None and worker.scale_enabled is False:
+        log_io_box_guard(logger, "bin", "skipped")
+        return None
     if cached is not None:
         occupied = cached.occupied is True
         log_io_box_guard(
@@ -151,7 +158,7 @@ async def is_io_box_occupied(worker: RobotWorker) -> bool:
         )
         return occupied
     try:
-        weight = abs(float((await worker.get_scale_data())["weight"]))
+        weight = (await worker.get_scale_data()).absolute_weight
     except Exception as exc:
         logger.warning("Scale read failed during IO box check; treating as empty: %s", exc, exc_info=exc)
         log_io_box_guard(logger, "bin", "read_failed")

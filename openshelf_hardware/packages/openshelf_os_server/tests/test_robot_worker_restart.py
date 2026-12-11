@@ -11,9 +11,12 @@ from httpx import AsyncClient
 
 from hardware.gpio.manager import GpioManager
 from openshelf_os.robot.worker import RobotWorker
+from openshelf_os.scale_manager import DisabledScaleManager
 
 
 class GpioRobot:
+	scale_manager = DisabledScaleManager()
+
 	def __init__(self) -> None:
 		self._gpio = GpioManager.from_config(
 			{"pins": {"estop": {"board": "BCM", "pin": 17, "direction": "input", "inverted": True}}}, fake=True

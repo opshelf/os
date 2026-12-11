@@ -18,6 +18,7 @@ from openshelf_os.robot.core import Robot
 from openshelf_os.robot.status import RobotCommandSuccessful
 from openshelf_os.robot.worker import RESET_REQUIRED_CODE, TRAY_ON_TOOL_CODE, RobotWorker, axis_named_in
 from openshelf_os.tool import TOOL_AXES, Tool
+from openshelf_os.scale_manager import DisabledScaleManager
 
 LOCATION = {"side": "front_module", "shelf_idx": 0, "cell_idx": 0}
 
@@ -68,6 +69,8 @@ async def test_extend_empty_stops_the_stage_when_z_fails_to_move() -> None:
 
 
 class _FaultThenSucceed:
+    scale_manager = DisabledScaleManager()
+
     def __init__(self) -> None:
         self.handled: list[str] = []
 

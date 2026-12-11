@@ -11,9 +11,12 @@ from openshelf_os.robot import worker as worker_module
 from openshelf_os.robot.commands import StopCommand, StoreItemCommand
 from openshelf_os.robot.status import RobotCommandError, RobotCommandSuccessful, ScaleStatus
 from openshelf_os.robot.worker import RobotWorker
+from openshelf_os.scale_manager import DisabledScaleManager
 
 
 class RecordingRobot:
+    scale_manager = DisabledScaleManager()
+
     def __init__(self, *, home_fails: bool = False) -> None:
         self.commands: list[str] = []
         self.home_fails = home_fails
@@ -36,6 +39,18 @@ class RecordingRobot:
         if command.command == "home" and self.home_fails:
             return RobotCommandError(command="home", error="The robot could not home.")
         return RobotCommandSuccessful(command=command.command)
+
+
+class OccupiedScale:
+    """A scale that reads an occupied IO box; the worker only starts, stops and reads it."""
+
+    status = ScaleStatus(occupied=True)
+
+    async def start(self, on_change=None) -> None:
+        pass
+
+    async def stop(self) -> None:
+        pass
 
 
 def store() -> StoreItemCommand:
@@ -85,8 +100,8 @@ async def test_due_home_runs_ahead_of_the_next_queued_cycle_but_not_a_stop(monke
 async def test_a_cycle_arriving_while_a_due_home_waits_does_not_jump_it(monkeypatch, run_worker):
     monkeypatch.setattr(worker_module, "HOME_EVERY_CYCLES", 1)
     robot = RecordingRobot()
+    robot.scale_manager = OccupiedScale()
     worker = await run_worker(robot)
-    worker._latest_scale_status = ScaleStatus(occupied=True)
     await worker.enqueue_command(store())
     await wait_for(lambda: robot.commands == ["store_item"] and worker._current_task is None)
     await asyncio.sleep(0.5)

@@ -8,6 +8,7 @@ import unittest
 import types
 import uuid
 from unittest.mock import patch
+from openshelf_os.scale_manager import DisabledScaleManager
 
 
 def assert_correlated_failure(case, event, expected, *, code="command_interrupted"):
@@ -105,6 +106,8 @@ except Exception:
 
 
 class MockRobot:
+    scale_manager = DisabledScaleManager()
+
     def __init__(self):
         self.safety_paused = False
         self.handled_commands = []

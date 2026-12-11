@@ -923,6 +923,8 @@ export interface ScaleStatus {
 }
 
 export interface ScaleCalibrationStatus {
+	calibrating: boolean;
+	failed: boolean;
 	zero_ok: boolean;
 	weight_ok: boolean;
 	raw: number;
