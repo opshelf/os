@@ -4,7 +4,6 @@ export const zhNav: Record<string, string> = {
 	config: '配置',
 	storage: '存储',
 	cameras: '摄像头',
-	'tray check': '托盘检查',
 	motors: '电机',
 	scale: '电子秤',
 	sizer: '尺寸测量',

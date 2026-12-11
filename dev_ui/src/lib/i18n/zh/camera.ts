@@ -1,17 +1,6 @@
 // Chinese strings for the camera area. Keys are the exact English source text used with t().
 export const zhCamera: Record<string, string> = {
 	'Cameras • Openshelf': '摄像头 • Openshelf',
-	'Tray check • Openshelf': '托盘检查 • Openshelf',
-	'Checks the tool camera for a tray left on the tool. Nothing moves.': '用工具摄像头检查工具上是否留有托盘。不会移动。',
-	'check now': '立即检查',
-	'calibrate on the empty tool': '在空工具上校准',
-	'learn from the next places': '从接下来的放置中学习',
-	'The check learns the edge from the next {count} shelf places and stops nothing until then.': '检查将从接下来的 {count} 次货架放置中学习边缘，在此之前不会停止任何操作。',
-	'The tray check calibration was not cleared.': '托盘检查校准未被清除。',
-	'calibrated from {count} frames, coverage {coverage}': '已用 {count} 帧校准，覆盖率 {coverage}',
-	'The tray check did not run.': '托盘检查未运行。',
-	'The tray check calibration did not run.': '托盘检查校准未运行。',
-	'last tray check frame': '最近一次托盘检查画面',
 	'loading cameras...': '正在加载摄像头...',
 	'Unable to load cameras.': '无法加载摄像头。',
 	'camera selection': '摄像头选择',
