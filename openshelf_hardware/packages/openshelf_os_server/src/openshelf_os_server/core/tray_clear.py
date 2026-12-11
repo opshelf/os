@@ -76,11 +76,12 @@ def is_calibrated(cfg: Any) -> bool:
     return len(cfg.edge_rows) == cfg.bins and len(cfg.edge_contrast) == cfg.bins
 
 
-def _report_health(cfg: Any) -> None:
+def _report_health() -> None:
     tracker = get_init_tracker()
     if _registered is False or _inactive is True:
         return
-    if is_calibrated(cfg) is True:
+    # Read live: a caller's cfg can predate a calibration saved while the check was inactive.
+    if is_calibrated(check_config()) is True:
         tracker.report(HEALTH_COMPONENT, READY)
     else:
         tracker.report(
@@ -100,7 +101,7 @@ def register_health() -> None:
         return
     get_init_tracker().register_components([HEALTH_COMPONENT], degrade=False)
     _registered = True
-    _report_health(cfg)
+    _report_health()
 
 
 def _track_place_outcome(outcome: "TrayClearOutcome", cfg: Any) -> None:
@@ -113,7 +114,7 @@ def _track_place_outcome(outcome: "TrayClearOutcome", cfg: Any) -> None:
         if _inactive is True:
             _inactive = False
             logger.info("tray_clear_check_active_again")
-            _report_health(cfg)
+            _report_health()
         return
     _unknown_streak += 1
     if _unknown_streak < INACTIVE_AFTER or _inactive is True:
@@ -130,9 +131,7 @@ def _track_place_outcome(outcome: "TrayClearOutcome", cfg: Any) -> None:
         places=_unknown_streak,
         mode=cfg.mode,
     )
-    get_init_tracker().report(
-        HEALTH_COMPONENT, FAILED, code="tray_clear_inactive", params={"reason": reason}
-    )
+    get_init_tracker().report(HEALTH_COMPONENT, FAILED, code="tray_clear_inactive")
 
 
 def evidence_dir() -> Path:
@@ -386,7 +385,7 @@ async def _fit_and_save(frames: list[np.ndarray], cfg: Any, source: str) -> dict
         coverage=coverage,
     )
     _record(frames[-1], scores[-1], {**scores[-1].summary(), "source": source}, cfg)
-    _report_health(cfg)
+    _report_health()
     return {
         "calibrated": True,
         "frames": len(frames),
@@ -441,7 +440,7 @@ async def _learn_after_place(
             details["reason"] = "learning"
         else:
             _failed_fits += 1
-    _report_health(check_config())
+    _report_health()
     return TrayClearOutcome("unknown", cfg.mode == "enforce", details)
 
 
@@ -457,7 +456,7 @@ def forget_calibration() -> None:
     _learning.clear()
     _failed_fits = 0
     logger.info("tray_clear_calibration_forgotten")
-    _report_health(check_config())
+    _report_health()
 
 
 async def calibrate(frame_count: int = 9, spacing_s: float = 0.25) -> dict[str, Any]:

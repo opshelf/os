@@ -76,11 +76,13 @@ def _decode_last_gray(codec_name: str, extradata: Optional[bytes], access_units:
 		context.extradata = extradata
 	last = None
 	decoded = 0
+	corrupt = False
 	for unit in access_units:
 		try:
 			for frame in context.decode(av.Packet(unit)):
 				last = frame
 				decoded += 1
+				corrupt = corrupt or frame.is_corrupt
 		except av.error.InvalidDataError:
 			# A damaged unit leaves an earlier picture as the last one, or one built on a broken
 			# reference: neither may stand for the requested time.
@@ -89,8 +91,13 @@ def _decode_last_gray(codec_name: str, extradata: Optional[bytes], access_units:
 		for frame in context.decode(None):
 			last = frame
 			decoded += 1
+			corrupt = corrupt or frame.is_corrupt
 	except av.error.EOFError:
 		pass
+	# FFmpeg conceals slice damage and still returns a picture, flagged is_corrupt. Every later
+	# picture references it, so one flagged picture taints the whole run.
+	if corrupt:
+		return None
 	# One picture per unit, or the decoder dropped one and `last` is not the requested picture.
 	if last is None or decoded != len(access_units):
 		return None
@@ -1059,9 +1066,10 @@ class ToolCameraStreamManager:
 
 		Decodes on demand from the newest key frame before it through that access unit: the
 		24/7 pipe never decodes, and one GOP (15 frames of D1 H.264 on lb4a-3) costs 15-30 ms
-		on the Pi. None when the stream delivers nothing in time or the ring holds no key frame.
+		on the Pi. None when the stream delivers nothing within `timeout` seconds of `after` (of now,
+		when `after` has passed) or the ring holds no key frame.
 		"""
-		deadline = time.monotonic() + timeout
+		deadline = max(time.monotonic(), after) + timeout
 		while len(self.nalu_view_ring) == 0 or self.nalu_view_ring[-1][2] < after:
 			if time.monotonic() >= deadline or self.is_running is False:
 				return None

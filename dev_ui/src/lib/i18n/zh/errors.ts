@@ -181,7 +181,7 @@ export const ZH_ERRORS: Record<string, string> = {
 	'tray_clear_no_edge': '工具摄像头看不到平台边缘。清空并收回工具后重新校准。',
 	'tray_clear_unstable': '工具摄像头的画面不一致。保持工具空置、收回且静止，然后重新校准。',
 	'tray_clear_learning': '托盘检查正在从货架放置中学习工具平台边缘（已完成 {count}/{total}）。在此之前不会停止机器人。',
-	'tray_clear_inactive': '托盘检查无法判断工具摄像头画面（{reason}），货架放置不受保护。请检查工具摄像头及其校准。',
+	'tray_clear_inactive': '托盘检查无法判断工具摄像头画面，货架放置不受保护。请检查工具摄像头及其校准。',
 	'tray_return_failed': '无法归还料箱。检查机器人状态后再次归还。',
 	'unauthorized': '登录已过期。重新登录。',
 	'unknown_item': '未找到该物品。',

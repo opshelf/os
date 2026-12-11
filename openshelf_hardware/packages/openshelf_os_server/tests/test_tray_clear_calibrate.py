@@ -159,6 +159,22 @@ async def test_a_check_that_cannot_judge_frames_reports_itself_inactive_and_reco
 
 
 @pytest.mark.asyncio
+async def test_a_fit_saved_by_the_place_that_ends_an_inactive_episode_shows_ready(camera):
+    camera.cfg = TrayClearCheck(mode="enforce")
+    tray_clear.register_health()
+    for _ in range(tray_clear.LEARN_FRAMES - 1):
+        await place(camera, empty_tool())
+    for _ in range(tray_clear.INACTIVE_AFTER):
+        await place(camera, None)
+    assert health(camera) == ("failed", "tray_clear_inactive")
+
+    await place(camera, empty_tool())
+
+    assert len(camera.saved) == 1
+    assert health(camera) == ("ready", None)
+
+
+@pytest.mark.asyncio
 async def test_a_camera_with_no_frames_while_learning_is_inactive_too(camera):
     camera.cfg = TrayClearCheck(mode="enforce")
     tray_clear.register_health()

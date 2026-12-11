@@ -343,7 +343,7 @@
 	"tool_retract_rotation_blocked": "The tool could not retract far enough to rotate.",
 	"tool_rotate_failed": "The tool could not rotate.",
 	"tray_active": "A bin is already out. Return it first.",
-	"tray_clear_inactive": "The tray check cannot judge the tool camera ({reason}) and is not protecting shelf places. Check the tool camera and its calibration.",
+	"tray_clear_inactive": "The tray check cannot judge the tool camera and is not protecting shelf places. Check the tool camera and its calibration.",
 	"tray_clear_learning": "The tray check is learning the tool platform edge from shelf places ({count} of {total} so far). It stops nothing until then.",
 	"tray_clear_no_edge": "The tool camera does not show the platform edge. Empty and retract the tool, then calibrate again.",
 	"tray_clear_unstable": "The tool camera frames did not agree. Keep the tool empty, retracted and still, then calibrate again.",
