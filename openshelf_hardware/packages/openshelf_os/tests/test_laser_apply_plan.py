@@ -606,3 +606,29 @@ def test_out_of_service_cells_the_scan_misses_neither_change_the_layout_nor_go()
     assert [key for key in after if key[0] == 2] == [(2, 0), (2, 1), (2, 2), (2, 3)]
     assert after[(2, 3)].status == CellStatus.MAINTENANCE
     assert all(cell.dimensions == TRAY for cell in after.values())
+
+
+def test_only_the_bottom_left_reference_cell_teaches_an_unset_offset() -> None:
+    # lb4a-3: F0:0 and F2:0 were both hand-set and disagreed by ~2.2mm; their average fit neither.
+    rough = (OFFSET[0] + 3.0, OFFSET[1] - 4.0)
+    model = LaserScanZOffsetModelConfig(
+        intercept_mm=4.0,
+        wall_depth_gain=0.1,
+        reference_stage_mm=STAGE_MM,
+        reference_z_place_mm=160.5,
+    )
+    x_mm, y_mm, face_mm = rack()[2][0]
+    other = stored(0, (x_mm + 2.0, y_mm - 1.0, face_mm + 1.5), is_manual=True)
+    grid = build_grid({0: [stored(0, rack()[0][0], is_manual=True)], 2: [other]})
+
+    result = plan(grid, rack(), build_config(rough, model))
+
+    assert (result.report.xy_method, result.report.z_source) == ("manual", "manual")
+    assert (result.xy_correction.x_mm, result.xy_correction.y_mm) == pytest.approx(
+        OFFSET
+    )
+    assert result.z_model.intercept_mm == pytest.approx(CONSTANT_MM)
+
+    # Without the bottom-left cell, another hand-set cell teaches nothing.
+    with pytest.raises(ValueError, match="no laser-to-gripper offset yet"):
+        plan(build_grid({2: [other]}), rack(), build_config(rough, model))

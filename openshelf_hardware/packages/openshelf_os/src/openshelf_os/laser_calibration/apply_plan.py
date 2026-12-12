@@ -702,40 +702,30 @@ def _reference_correction(
     detected_cells: list[ScanDetectedCell],
     correction: tuple[float, float],
 ) -> tuple[float, float] | None:
-    """median(hand-set point - detection) over the side's hand-set cells the scan found."""
-    samples: list[tuple[float, float]] = []
-    used: set[CellKey] = set()
+    """hand-set point - detection of the side's bottom-left reference cell, when the scan found it.
 
-    for shelf in grid.get_side(side):
-        for cell in shelf.cells:
-            if cell.is_manual is not True or _is_placeholder(cell):
-                continue
+    Only that cell counts: other hand-set cells may disagree with it (lb4a-3's F0:0 and F2:0
+    by ~2.2mm), and a median of two lands on neither.
+    """
+    reference = select_reference_cell(grid=grid, side=side)
 
-            point = cell.calibration_point
-            detection = _match_detected_cell(
-                predicted_x_mm=float(point.x) - correction[0],
-                predicted_y_mm=float(point.y) - correction[1],
-                detected_cells=detected_cells,
-                used_keys=used,
-            )
+    if reference is None:
+        return None
 
-            if detection is None:
-                continue
+    point = reference.calibration_point
+    detection = _match_detected_cell(
+        predicted_x_mm=float(point.x) - correction[0],
+        predicted_y_mm=float(point.y) - correction[1],
+        detected_cells=detected_cells,
+        used_keys=set(),
+    )
 
-            used.add((int(detection.shelf_idx), int(detection.cell_idx)))
-            samples.append(
-                (
-                    float(point.x) - float(detection.tool_x_mm),
-                    float(point.y) - float(detection.tool_y_mm),
-                )
-            )
-
-    if not samples:
+    if detection is None:
         return None
 
     return (
-        float(median(sample[0] for sample in samples)),
-        float(median(sample[1] for sample in samples)),
+        float(point.x) - float(detection.tool_x_mm),
+        float(point.y) - float(detection.tool_y_mm),
     )
 
 
@@ -753,7 +743,7 @@ def resolve_side_frame(
 
     A taught correction is applied as carried to the live geometry. An untaught one is learned
     from the grid consensus when the stored grid agrees with the scan, and otherwise from the
-    side's hand-set reference cells (the preflight refuses to start a side without them); with
+    side's hand-set bottom-left reference cell (the preflight refuses to start a side without it); with
     neither the side cannot be calibrated and ValueError is raised. Follow means the run learns
     nothing: both constants are taught (with `external_z`, the grip edge measures depth and only
     the xy correction counts).
@@ -854,7 +844,7 @@ def _side_z_model(
 
     A taught constant is used as carried, restamped at the live geometry when pins moved.
     An untaught side learns median(stored z - face) from the grid when enough cells are found
-    again, else from its hand-set reference cells; a learned constant must be plausible.
+    again, else from its hand-set bottom-left reference cell; a learned constant must be plausible.
     Otherwise the configured model applies as it is.
     """
     taught = frame.taught
@@ -1063,6 +1053,7 @@ def plan_side_apply(
                 - faces[grid_key]
                 for grid_key in match.matched
                 if grid_key not in faceless
+                and grid_key == (REFERENCE_SHELF_IDX, REFERENCE_CELL_IDX)
                 and existing_cells[grid_key].is_manual is True
             ],
             taught_at=taught_at,
