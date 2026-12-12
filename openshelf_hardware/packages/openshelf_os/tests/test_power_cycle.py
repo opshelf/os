@@ -140,3 +140,34 @@ async def test_n3_io_relay_cut_unhomes_both_doors_and_only_fitted_ones(monkeypat
     for motor in motors.values():
         assert motor._is_homed is False
         motor.configure.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("may_hold_tray", [False, True])
+async def test_gripper_rail_cycle_reactivates_only_an_empty_gripper(monkeypatch, may_hold_tray) -> None:
+    """A rail cycle re-teaches the finger travel like a startup does, but the route admits a tray
+    on the tool, and activating on it would teach a wrong travel: that case stays deferred."""
+    gripper = SimpleNamespace(_configured=True, read_state=AsyncMock())
+    robot = make_robot(make_gpio(), {"x_axis": make_motor()})
+    order: list[str] = []
+    robot._tool = SimpleNamespace(
+        _gs=gripper,
+        _params=SimpleNamespace(gripper=SimpleNamespace(enabled=True)),
+        may_hold_tray=AsyncMock(
+            side_effect=lambda: order.append(f"asked at power {not robot._gpio.output(GANTRY_POWER_PIN).read()}")
+            or may_hold_tray
+        ),
+        reactivate_gripper=AsyncMock(),
+        defer_gripper_activation=lambda _why: order.append("deferred"),
+    )
+    monkeypatch.setattr(asyncio, "sleep", no_sleep)
+
+    await robot.power_cycle_rail(GANTRY_POWER_PIN)
+
+    if may_hold_tray is True:
+        robot._tool.reactivate_gripper.assert_not_awaited()
+        assert order == ["asked at power True", "deferred"]
+        assert gripper._configured is False
+    else:
+        robot._tool.reactivate_gripper.assert_awaited_once_with("rail cycle")
+        assert order == ["asked at power True"]

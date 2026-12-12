@@ -288,8 +288,11 @@ async def test_robot_initialization_checks_recovered_bin_workflows_before_config
     await robot_module.init_robot_worker()
 
     assert events == ["active_workflow", "configure"]
+    # The durable signs of an interrupted motion also keep the gripper from activating on a tray.
     robot.configure.assert_awaited_once_with(
-        isolate=True, home_on_init=expected_home_on_init
+        isolate=True,
+        home_on_init=expected_home_on_init,
+        tray_may_be_on_tool=not expected_home_on_init,
     )
     if has_active_bin_workflow:
         worker.set_needs_home.assert_called_once_with(

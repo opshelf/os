@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock, Mock, call
 
 import pytest
 
+import hardware.servo
 from hardware import motor_helpers
 from hardware.curtain import MotionSafetyInterlock
 from hardware.motor import (
@@ -1640,11 +1641,11 @@ async def test_servo_open_position_changes_on_the_running_drive(mock_controller)
 
 
 @pytest.mark.asyncio
-async def test_servo_grip_force_configures_preset_1_and_refuses_out_of_range(mock_controller):
+async def test_servo_grip_force_configures_preset_1_and_refuses_out_of_range(mock_controller, monkeypatch):
     """Grip force writes only preset 1 (0x03EC) while keeping release (0x03EE) at 0x80;
     zero or >0xFF force is rejected before writing to the drive."""
-    mock_controller.read_holding_register_block = AsyncMock(return_value=(0, 0, 0))
-    mock_controller.read_holding_registers = AsyncMock(return_value=1 << 5)
+    monkeypatch.setattr(hardware.servo, "DEACTIVATE_HOLD_S", 0)
+    mock_controller.read_holding_register_block = AsyncMock(return_value=(0xF1, 0xFD << 8, 0))
     servo = Servo(mock_controller, {"grip_force": 0x40})
 
     await servo.configure()
@@ -1670,46 +1671,46 @@ async def test_servo_grip_force_configures_preset_1_and_refuses_out_of_range(moc
 
 
 @pytest.mark.asyncio
-async def test_servo_configure_skips_reactivation_when_already_activated_and_retracts_if_open(
-    mock_controller,
-):
-    # Activated, fault-free (comm-loss bit 2 ignored), fingers retracted at 0xFC.
-    mock_controller.read_holding_register_block = AsyncMock(return_value=(0xF1, (0xFC << 8) | 0x04, 0))
-    servo = Servo(mock_controller)
-    await servo.configure()
-
-    calls = mock_controller.write_single_register.await_args_list
-    assert call(0x9, 0x03E8, 0x0) not in calls
-    assert call(0x9, 0x03E8, 0x1) not in calls
-    assert call(0x9, 0x03E8, 0x090B) not in calls
-    assert call(0x9, 0x03EB, 0x8020) in calls
-
-    # Activated and fault-free, but fingers left open (0x40): skips reset yet retracts via close().
-    mock_controller.write_single_register.reset_mock()
+async def test_servo_configure_reactivates_an_activated_gripper_before_its_presets(mock_controller, monkeypatch, caplog):
+    """A gripper that kept its power since a bad activation keeps the wrong finger travel it
+    learned (lb4a-9, 2026-12-12), so configure always re-runs the 0 -> 1 activation."""
+    monkeypatch.setattr(hardware.servo, "DEACTIVATE_HOLD_S", 0)
     mock_controller.read_holding_register_block = AsyncMock(
         side_effect=[
-            (0xF1, 0x40 << 8, 0),  # initial read_state in configure()
-            (0x39, 0x40 << 8, 0),  # wait_for_servo: MOVING
-            (0xF1, 0xFD << 8, 0),  # wait_for_servo: NONE at retracted
+            (0xF1, (0xFC << 8) | 0x04, 0),  # activated, fault-free, retracted
+            (0xF1, 0x40 << 8, 0),  # after the stroke the fingers stand open
+            (0x39, 0x40 << 8, 0),  # close(): MOVING
+            (0xF1, 0xFD << 8, 0),  # close(): NONE at retracted
         ]
     )
-    servo_open = Servo(mock_controller)
-    await servo_open.configure()
+    servo = Servo(mock_controller)
 
-    open_calls = mock_controller.write_single_register.await_args_list
-    assert call(0x9, 0x03E8, 0x0) not in open_calls
-    assert call(0x9, 0x03E8, 0x090B) in open_calls
+    with caplog.at_level(logging.INFO, logger="hardware.servo"):
+        await servo.configure("recover")
 
-    # Faulted (fault=0x08): must run full 0x0 -> 0x1 reactivation to clear the fault.
-    mock_controller.write_single_register.reset_mock()
-    mock_controller.read_holding_register_block = AsyncMock(return_value=(0xF1, (0xFC << 8) | 0x08, 0))
-    mock_controller.read_holding_registers = AsyncMock(return_value=1 << 5)
-    servo_faulted = Servo(mock_controller)
-    await servo_faulted.configure()
+    calls = mock_controller.write_single_register.await_args_list
+    assert calls[:3] == [call(0x9, 0x03E8, 0x0), call(0x9, 0x03E8, 0x1), call(0x9, 0x03EB, 0x8020)]
+    assert calls[-1] == call(0x9, 0x03E8, 0x090B)
+    assert "gripper activated (recover)" in caplog.text
 
-    fault_calls = mock_controller.write_single_register.await_args_list
-    assert call(0x9, 0x03E8, 0x0) in fault_calls
-    assert call(0x9, 0x03E8, 0x1) in fault_calls
+
+@pytest.mark.asyncio
+async def test_servo_finger_command_on_an_activated_gripper_does_not_stroke(mock_controller):
+    """A release after a restart may find a tray in the fingers; activating would teach the wrong
+    travel, so the first finger command only rewrites the presets."""
+    mock_controller.read_holding_register_block = AsyncMock(
+        side_effect=[
+            (0x60, 0x40 << 8, 0),  # activated, gOBJ INNER: holding a tray
+            *[(0x39, 0x40 << 8, 0), (0xF1, 0xFD << 8, 0)] * 2,  # configure's retract, then the release
+        ]
+    )
+    servo = Servo(mock_controller)
+
+    await servo.close()
+
+    writes = [c.args for c in mock_controller.write_single_register.await_args_list if c.args[1] == 0x03E8]
+    assert writes and all(value not in (0x0, 0x1) for _unit, _reg, value in writes)
+    assert call(0x9, 0x03EB, 0x8020) in mock_controller.write_single_register.await_args_list
 
 
 @pytest.mark.asyncio

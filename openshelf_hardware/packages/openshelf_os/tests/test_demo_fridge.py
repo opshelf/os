@@ -487,7 +487,7 @@ async def test_fridge_does_not_close_when_tool_retraction_cannot_be_verified(mon
 async def test_queued_home_safety_rejection_does_not_mark_hardware_fault(monkeypatch) -> None:
     monkeypatch.setattr(RobotWorker, "_instance", None)
     robot = Robot.__new__(Robot)
-    robot._tool = SimpleNamespace(home=AsyncMock())
+    robot._tool = SimpleNamespace(home=AsyncMock(), reteach_gripper_if_owed=AsyncMock())
     robot._io = SimpleNamespace(home_door=AsyncMock())
     robot._fridge = SimpleNamespace(
         home_door=AsyncMock(
@@ -887,7 +887,9 @@ async def test_io_transfer_accesses_fridge_for_pick_and_carrier_return() -> None
 async def test_home_command_homes_fridge_after_tool_and_io_door() -> None:
     events: list[str] = []
     robot = Robot.__new__(Robot)
-    robot._tool = SimpleNamespace(home=AsyncMock(side_effect=lambda **_kwargs: events.append("tool")))
+    robot._tool = SimpleNamespace(
+        home=AsyncMock(side_effect=lambda **_kwargs: events.append("tool")), reteach_gripper_if_owed=AsyncMock()
+    )
     robot._io = SimpleNamespace(home_door=AsyncMock(side_effect=lambda: events.append("io_door")))
     robot._fridge = SimpleNamespace(
         home_door=AsyncMock(side_effect=lambda: events.append("fridge_door"))
@@ -905,6 +907,7 @@ async def test_home_command_propagates_fridge_retraction_guard_error(monkeypatch
     monkeypatch.setattr(fridge_module, "Motor", lambda *_args, **_kwargs: door)
     tool = SimpleNamespace(
         home=AsyncMock(),
+        reteach_gripper_if_owed=AsyncMock(),
         is_fully_retracted=AsyncMock(return_value=False),
     )
     robot = Robot.__new__(Robot)

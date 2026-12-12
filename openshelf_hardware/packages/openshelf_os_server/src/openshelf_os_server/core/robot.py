@@ -252,7 +252,13 @@ async def init_robot_worker() -> None:
     restarted_mid_motion = interrupted_mid_motion()
     home_on_init = _home_on_init_enabled() and not has_active_bin_workflow and not restarted_mid_motion
     try:
-        startup_home_skip_reason = await robot.configure(isolate=True, home_on_init=home_on_init)
+        # The same durable facts say the gripper may hold a tray: an unactivated one (after a power
+        # cut) cannot show otherwise, and activating it then would teach it a wrong finger travel.
+        startup_home_skip_reason = await robot.configure(
+            isolate=True,
+            home_on_init=home_on_init,
+            tray_may_be_on_tool=has_active_bin_workflow or restarted_mid_motion,
+        )
         if restarted_mid_motion is True and startup_home_skip_reason is None:
             startup_home_skip_reason = SERVICE_RESTARTED_MID_MOTION_REASON
         if startup_home_skip_reason is not None:

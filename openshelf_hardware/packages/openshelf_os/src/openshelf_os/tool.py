@@ -608,14 +608,36 @@ class Tool:
                 continue
             self._emit_init(component, "ready")
 
-    async def _configure_gripper_isolated(self, isolate: bool) -> None:
-        if isolate is True:
-            try:
-                await self._gs.configure()
-            except Exception as e:
-                self._logger.warning("init gripper configure failed: %s", e, exc_info=e)
-        else:
-            await self._gs.configure()
+    async def _configure_gripper_isolated(self, isolate: bool, reason: str, reactivate: bool) -> None:
+        try:
+            await self._gs.configure(reason, reactivate=reactivate)
+        except Exception as e:
+            if isolate is False:
+                raise
+            self._logger.warning("init gripper configure failed: %s", e, exc_info=e)
+        if reactivate is False:
+            self._gs.reteach_owed = True
+
+    async def reactivate_gripper(self, reason: str) -> None:
+        """Re-teach the finger travel; only with the tool known empty and out in free air."""
+        if self._params.gripper.enabled is True:
+            await self._gs.configure(reason)
+
+    async def reteach_gripper_if_owed(self, reason: str) -> None:
+        """After a home: re-teach a travel learned with the tool's contents unknown, unless the tool
+        may hold a tray."""
+        if self._params.gripper.enabled is True and self._gs.reteach_owed is True:
+            if await self.may_hold_tray() is True:
+                self._logger.warning("gripper re-teach still owed after %s: the tool may hold a tray", reason)
+                return
+            await self._gs.configure(reason)
+
+    def defer_gripper_activation(self, why: str) -> None:
+        """Leave the gripper unactivated and count the tool as holding a tray, so motion stays
+        blocked until the operator releases it."""
+        self._gs.holding = True
+        self._gs.reteach_owed = True
+        self._logger.warning("gripper activation deferred: %s and the tool may hold a tray", why)
 
     async def _configure_laser_isolated(self, isolate: bool) -> None:
         if self._laser is None:
@@ -632,14 +654,30 @@ class Tool:
                 raise
             self._logger.warning("init laser failed", exc_info=e)
 
-    async def configure(self, isolate: bool = False, home_on_init: bool = True) -> bool:
-        """Configure the tool drives and gripper; True when it also homed the tool axes."""
+    async def configure(
+        self,
+        isolate: bool = False,
+        home_on_init: bool = True,
+        *,
+        tray_may_be_on_tool: bool = False,
+        reason: str = "startup",
+    ) -> bool:
+        """Configure the tool drives and gripper; True when it also homed the tool axes.
+
+        tray_may_be_on_tool: durable state says a motion was cut short (a command running at the
+        restart, an unfinished bin move), so a gripper that cannot read the tool empty may hold a tray.
+        Only a startup with the tool at rest re-teaches the finger travel before the home; otherwise
+        the tool may stand in a cell with the fingers in a tray window, so it waits for the home.
+        """
         try:
             configure_gripper = False
             if self._params.gripper.enabled is True:
                 if await self._found_tray_on_tool() is True:
                     # Activating the gripper again may move its fingers and drop the tray
                     # somewhere in the machine, so it stays as found until the operator releases it.
+                    home_on_init = False
+                elif tray_may_be_on_tool is True and await self._reads_empty() is False:
+                    self.defer_gripper_activation("a motion was interrupted")
                     home_on_init = False
                 else:
                     configure_gripper = True
@@ -651,7 +689,8 @@ class Tool:
             motor_tasks = [self._configure_axis_isolated(motor, isolate) for motor in motors]
             extra_tasks = [self._configure_laser_isolated(isolate)]
             if configure_gripper is True:
-                extra_tasks.insert(0, self._configure_gripper_isolated(isolate))
+                at_rest = reason == "startup" and tray_may_be_on_tool is False
+                extra_tasks.insert(0, self._configure_gripper_isolated(isolate, reason, at_rest))
 
             results = await gather_settled(*motor_tasks, *extra_tasks)
             motor_results = results[: len(motors)]
@@ -668,6 +707,7 @@ class Tool:
                     failed_config_motors=failed_config_motors,
                     y_pre_home_clearance_mm=Y_STARTUP_HOME_CLEARANCE_MM,
                 )
+                await self.reteach_gripper_if_owed(reason)
                 return True
             self._mark_configured_motors_ready(failed_config_motors)
             return False
@@ -729,6 +769,17 @@ class Tool:
             return True
         # Until activated (e.g. after a power loss) gOBJ means nothing, so it proves no empty tool.
         return state.activated is False or state.holding
+
+    async def _reads_empty(self) -> bool:
+        """Unlike may_hold_tray, object detection off proves nothing: no grip command ran since startup."""
+        if self.is_grip_detection_enabled is False:
+            return False
+        try:
+            state = await self._gs.read_state()
+        except Exception as e:
+            self._logger.warning("Gripper read failed; the tool may hold a tray", exc_info=e)
+            return False
+        return state.activated is True and state.holding is False
 
     async def _found_tray_on_tool(self) -> bool:
         is_held = await self.read_tray_held()

@@ -61,7 +61,7 @@ from openshelf_os.storage import (
     StorageGrid, Dimensions, StorageModuleSide, CellItem, StorageModuleCellLocation, CellStatus,
     StorageValidationError,
 )
-from openshelf_os.tool import Tool, gather_settled, require_grip, rewrap_gripper_fault, run_together
+from openshelf_os.tool import TOOL_AXES, Tool, gather_settled, require_grip, rewrap_gripper_fault, run_together
 
 _GpioManager: Any
 try:
@@ -341,9 +341,12 @@ class Robot:
             return False
         return bool(getattr(curtain_cfg, "enabled", False))
 
-    async def configure(self, isolate: bool = False, home_on_init: bool = True) -> Optional[str]:
+    async def configure(
+        self, isolate: bool = False, home_on_init: bool = True, *, tray_may_be_on_tool: bool = False
+    ) -> Optional[str]:
         """Connect and configure the hardware, homing it if asked.
 
+        tray_may_be_on_tool: durable state says a motion was cut short; see Tool.configure.
         Returns why a requested startup home was skipped or stopped, or None.
         """
         startup_home_skip_reason: Optional[str] = None
@@ -384,7 +387,7 @@ class Robot:
         # the same inputs that guard motion once the worker runs. Configure subsystems
         # concurrently so drives overlap their per-unit 0x1122 EEPROM busy windows.
         configure_tasks = [
-            self._tool.configure(isolate=isolate, home_on_init=False),
+            self._tool.configure(isolate=isolate, home_on_init=False, tray_may_be_on_tool=tray_may_be_on_tool),
             self._io.configure(isolate=isolate, scale_bus_ready=scale_bus_ready, home_on_init=False),
             self._configure_cabinet(isolate),
         ]
@@ -679,6 +682,26 @@ class Robot:
         if failed_axes:
             raise MotorError(f"Power cycle reconfigure failed for axes: {', '.join(failed_axes)}")
 
+    async def _reactivate_gripper_after_power_cycle(self, tool: Tool) -> None:
+        deadline = asyncio.get_running_loop().time() + POWER_CYCLE_BOOT_TIMEOUT_S
+        while True:
+            try:
+                await tool._gs.read_state()
+                break
+            except Exception:
+                if asyncio.get_running_loop().time() >= deadline:
+                    self._logger.error(
+                        "gripper did not answer after power cycle; not re-activated",
+                        extra={"timeout_s": POWER_CYCLE_BOOT_TIMEOUT_S},
+                    )
+                    raise MotorError("Power cycle reconfigure failed for the gripper") from None
+                await asyncio.sleep(POWER_CYCLE_BOOT_POLL_S)
+        try:
+            await tool.reactivate_gripper("rail cycle")
+        except Exception as e:
+            self._logger.error("failed to re-activate the gripper after power cycle", exc_info=e)
+            raise MotorError("Power cycle reconfigure failed for the gripper") from e
+
     async def power_cycle_rail(
         self,
         rail: str,
@@ -723,11 +746,14 @@ class Robot:
             motor._hard_stopped = True
             motor._cur_pos = None
 
-        if spec.gripper is True:
-            gripper = getattr(getattr(self, "_tool", None), "_gs", None)
-            if gripper is not None:
-                # _ensure_configured() reconfigures it on next use.
-                gripper._configured = False
+        tool = getattr(self, "_tool", None)
+        gripper_params = getattr(getattr(tool, "_params", None), "gripper", None)
+        gripper = tool._gs if spec.gripper is True and getattr(gripper_params, "enabled", False) is True else None
+        # Asked before the cut: an unpowered gripper reads as possibly holding a tray.
+        gripper_may_hold_tray = gripper is not None and await tool.may_hold_tray() is True
+        if gripper is not None:
+            # Until re-activated below, _ensure_configured() reconfigures it on next use.
+            gripper._configured = False
 
         output = gpio.output(rail)
         self._logger.warning(
@@ -748,6 +774,14 @@ class Robot:
             except MotorError as exc:
                 # _reconfigure_after_power_cycle already logged per-axis failure reasons.
                 configure_error = exc
+            if gripper is not None:
+                if gripper_may_hold_tray is True:
+                    tool.defer_gripper_activation(f"rail {rail} was cycled")
+                else:
+                    try:
+                        await self._reactivate_gripper_after_power_cycle(tool)
+                    except MotorError as exc:
+                        configure_error = configure_error or exc
 
         if configure_error is not None:
             raise configure_error
@@ -2136,6 +2170,9 @@ class Robot:
 
     async def _home(self, command: HomeCommand) -> None:
         await self._tool.home(axes=command.axes)
+        if command.axes is None or set(TOOL_AXES) <= set(command.axes):
+            # The whole tool is home, so the fingers are out of any cell.
+            await self._tool.reteach_gripper_if_owed("home")
         if command.axes is None or "door" in command.axes:
             await self._io.home_door()
         fridge = getattr(self, "_fridge", None)
@@ -2151,7 +2188,7 @@ class Robot:
                 await self.stop_motion()
                 result: RobotResponse = RobotCommandSuccessful(command=command_name)
             elif isinstance(command, InitializeCommand):
-                if await self._tool.configure() is False:
+                if await self._tool.configure(reason="initialize") is False:
                     # A tray on the tool kept the home from running; nothing was reset.
                     raise TrayOnToolError("Initialize skipped the home: the tool may hold a tray")
                 result = RobotCommandSuccessful(command=command_name)
@@ -2328,13 +2365,15 @@ class Robot:
         `axes` lost their position for another reason and home once the tool is out.
 
         Refuses with TrayOnToolError, fingers untouched, while the tool may still hold a tray:
-        opening them would drop it wherever the tool stands.
+        opening them would drop it wherever the tool stands. Once the tool is out, empty, the
+        gripper re-activates, re-teaching a finger travel a power cut may have left wrong.
         """
         if await self._tool.may_hold_tray() is True:
             raise TrayOnToolError("Recover refused: the tool may hold a tray")
         self._tool.clear_motion_trip()
         await self.release_gripper()
         await self._tool.retract_empty()
+        await self._tool.reactivate_gripper("recover")
         if self._io.get_door_state() is True or (axes is not None and "door" in axes):
             await self._io.home_door()
         else:

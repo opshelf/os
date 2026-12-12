@@ -30,6 +30,8 @@ RETRACTED_MARGIN = 0x10
 # so retracted fingers never stick.
 DEFAULT_GRIP_FORCE = 0x30
 DEFAULT_RELEASE_FORCE = 0x80
+# Control reg held at 0 before the 1 write; the hand re-activation that fixed lb4a-9 (2026-12-12) used 1 s.
+DEACTIVATE_HOLD_S = 1.0
 
 
 class GripObject(IntEnum):
@@ -97,6 +99,9 @@ class Servo:
             raise ValueError(f"grip_force 0x{grip_force:02X} outside 0x01..0xFF")
         self._grip_force = grip_force
         self._configured = False
+        # An activation since the last full configure() ran with the tool's contents unknown, so the
+        # travel it learned is suspect until configure() re-teaches it with the tool known empty.
+        self.reteach_owed = False
         # Last grip command: True from an open() (fingers may hold a tray) until a completed
         # close(); None until either runs. Stands in for gOBJ when that cannot be read.
         self.holding: Optional[bool] = None
@@ -120,25 +125,18 @@ class Servo:
         except Exception:
             pass
 
-    async def configure(self) -> None:
+    async def configure(self, reason: str = "startup", *, reactivate: bool = True) -> None:
+        """Re-teach the finger travel: deactivate, activate (a ~3 s full stroke), then write the
+        presets and retract. Activation learns the travel from wherever the fingers can go, so a
+        tray in them teaches a wrong one (lb4a-9, 2026-12-12): call this only with an empty tool
+        out in free air. reactivate=False writes only the presets to an activated drive; an
+        unactivated one cannot move its fingers at all, so it still activates, owing a re-teach."""
         try:
             self._emit_init("configuring")
             state = await self.read_state()
-            already_activated = state.activated is True and not (state.fault & ~FAULT_COMM_LOSS)
-            if already_activated is False:
-                await self._controller.write_single_register(
-                    self._motor_id,
-                    self._control_reg,
-                    0x0,
-                )
-
-                await self._controller.write_single_register(
-                    self._motor_id,
-                    self._control_reg,
-                    0x1,
-                )
-
-                await self.wait_for_activate()
+            if reactivate is True or state.activated is False or state.fault & ~FAULT_COMM_LOSS:
+                state = await self._activate(reason, state)
+                self.reteach_owed = reactivate is False
 
             await self._controller.write_single_register(
                 self._motor_id,
@@ -163,15 +161,27 @@ class Servo:
             await self._controller.write_single_register(self._motor_id, 0x03F0, DEFAULT_RELEASE_FORCE)
             self._configured = True
 
-            # Skip the 3 s deactivation/reactivation stroke when the drive is already
-            # activated and fault-free, but retract the fingers if they were left open.
-            if already_activated is True and state.position < RELEASE_POSITION - RETRACTED_MARGIN:
+            if state.position < RELEASE_POSITION - RETRACTED_MARGIN:
                 await self.close()
 
             self._emit_init("ready")
         except Exception as e:
             self._emit_init("failed", detail="configure", code="servo_config_failed")
             raise MotorError(f"Failed to configure servo: {str(e)}") from e
+
+    async def _activate(self, reason: str, before: GripState) -> GripState:
+        # An activated drive keeps its activation bit until the 0 write lands; without the hold the
+        # 1 write can find it still set and wait_for_activate returns before any stroke.
+        await self._controller.write_single_register(self._motor_id, self._control_reg, 0x0)
+        await asyncio.sleep(DEACTIVATE_HOLD_S)
+        await self._controller.write_single_register(self._motor_id, self._control_reg, 0x1)
+        await self.wait_for_activate()
+        after = await self.read_state()
+        logger.info(
+            "gripper activated (%s): before %s act=%d, after %s act=%d",
+            reason, before, int(before.activated), after, int(after.activated),
+        )
+        return after
 
     @property
     def open_position(self) -> int:
@@ -260,8 +270,9 @@ class Servo:
             await asyncio.sleep(0.01)
 
     async def _ensure_configured(self) -> None:
+        # The fingers may hold a tray here.
         if self._configured is False:
-            await self.configure()
+            await self.configure("finger command", reactivate=False)
 
     async def open(self) -> GripState:
         """Preset 1: splay fingers (inner-support grip)."""
