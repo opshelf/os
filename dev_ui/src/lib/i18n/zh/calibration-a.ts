@@ -82,6 +82,43 @@ export const zhCalibrationA: Record<string, string> = {
 	saved: '已保存',
 	kept: '未保存',
 
+	// CellAutoCalibration: change report and decision
+	'scan result': '扫描结果',
+	'waiting for a decision': '等待决定',
+	'applied as scanned': '已按扫描结果应用',
+	'cells kept, tool constants re-taught': '仓位已保留，工具常数已重新示教',
+	'discarded, nothing changed': '已放弃，未作更改',
+	'following the scan': '跟随扫描',
+	'teaching the tool constants': '示教工具常数',
+	'cells in service found': '找到的在用仓位',
+	'common xy shift (mm)': '整体 XY 偏移 (mm)',
+	'depth change by shelf (mm)': '各货架深度变化 (mm)',
+	'cells at the z limit (shortfall mm)': '处于 Z 极限的仓位（差值 mm）',
+	'hand-set cells replaced (scan - hand-set, x, y, z mm)': '被替换的手动校准仓位（扫描 - 手动，x, y, z mm）',
+	'new cells (x, y mm)': '新仓位 (x, y mm)',
+	'cells the scan did not find': '扫描未找到的仓位',
+	'changed tool settings': '已更改的工具设置',
+	'laser offset x': '激光偏移 x',
+	'laser offset y': '激光偏移 y',
+	'scan pose stage': '扫描位伸缩台',
+	'scan pose z': '扫描位 Z',
+	'z place': 'Z 放置',
+	'The scan differs from the stored cells. Check the changes, then choose.':
+		'扫描结果与已存仓位不同。检查变更后再选择。',
+	'Apply as scanned': '按扫描结果应用',
+	'Keep cells, re-teach': '保留仓位，重新示教',
+	'Discard scan': '放弃扫描',
+	'Apply as scanned: the cells move to where the scan found them.': '按扫描结果应用：仓位移到扫描找到的位置。',
+	'Keep cells, re-teach: the cells stay where they are; the tool constants are refitted to them.':
+		'保留仓位，重新示教：仓位保持不变；工具常数按这些仓位重新拟合。',
+	'Discard scan: nothing changes. Run the calibration again to rescan.':
+		'放弃扫描：不作任何更改。重新运行校准即可重新扫描。',
+	'Scan discarded. Nothing changed.': '已放弃扫描，未作更改。',
+	'Scan applied. The cells moved to where the scan found them.': '已应用扫描结果，仓位已移到扫描找到的位置。',
+	'Cells kept. The tool constants were re-taught.': '仓位已保留，工具常数已重新示教。',
+	'Failed to reload the storage grid.': '存储布局重新加载失败。',
+	'Failed to save the calibration decision.': '校准决定保存失败。',
+
 	// CellCalibrationTest
 	'Quick test completed.': '快速测试完成。',
 	'Failed to run quick test.': '快速测试运行失败。',
