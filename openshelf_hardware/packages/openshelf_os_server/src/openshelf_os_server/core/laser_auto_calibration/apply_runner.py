@@ -903,7 +903,10 @@ class ApplyRunnerMixin:
             storage_grid.save(version_id=version_id)
             save_root_config(next_config, version_id=version_id)
             worker._robot.reload_parameters()
-        except Exception:
+            # Inside the rollback, cancellation included: a robot left on the old grid over
+            # committed files would store into cells the files no longer describe.
+            await _install_applied_grid(worker, pending.grid_path)
+        except BaseException:
             try:
                 source_grid.save()
             except Exception:
@@ -922,7 +925,6 @@ class ApplyRunnerMixin:
                 await self._publish_reference_offset_applied(plan.frame.reference, persisted=plan.config_changed)
 
         await self._update_snapshot(change_report=_change_report(pending, plans, outcome))
-        await _install_applied_grid(worker, pending.grid_path)
 
     async def _persist_completed_results(
         self,

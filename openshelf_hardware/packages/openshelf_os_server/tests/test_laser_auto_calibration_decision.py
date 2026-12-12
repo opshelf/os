@@ -309,14 +309,23 @@ async def test_a_grid_edited_since_the_run_refuses_the_held_result(
     assert (await machine.decide("discard")).state == "cancelled"
 
 
-async def test_a_decision_whose_save_fails_restores_the_grid_and_owes_no_home(
-    machine: _Machine,
+@pytest.mark.parametrize("failing_step", ["config_save", "grid_install"])
+async def test_a_decision_whose_commit_fails_restores_the_grid_and_owes_no_home(
+    machine: _Machine, failing_step: str
 ) -> None:
     _, config = await _held(machine)
     before = machine.grid().model_dump()
-    machine.save_error = OSError("config file is read-only")
+    failure = OSError("storage is read-only")
+    install = AsyncMock(side_effect=failure if failing_step == "grid_install" else None)
 
-    with pytest.raises(OSError):
+    if failing_step == "config_save":
+        machine.save_error = failure
+
+    # The install runs after both files are saved: failing there must still restore them.
+    with (
+        patch.object(apply_runner, "_install_applied_grid", install),
+        pytest.raises(OSError),
+    ):
         await machine.decide("apply")
 
     assert machine.manager._snapshot.state == "failed"
