@@ -5,6 +5,7 @@ from pathlib import Path
 from statistics import median
 
 from openshelf_os.laser_calibration.defaults import EXPECTED_HOLE_HEIGHT_MM, Z_OFFSET_MODEL_PARAM_TOLERANCE_MM
+from openshelf_os.storage import CellStatus
 from openshelf_os.tool import TOOL_AXES
 
 from .models import *
@@ -226,6 +227,7 @@ class ScopeRunnerMixin:
             else ([requested_scope.side] if requested_scope.side is not None else [])
         )
         missing: list[str] = []
+        covered: list[str] = []
 
         for side in sides:
             taught = _configured_taught_status(config.robot.grid.scan, side, config.robot.tool.parameters)
@@ -241,8 +243,18 @@ class ScopeRunnerMixin:
                     "side first"
                 )
 
-            if grid is None or laser_module.select_reference_cell(grid=grid, side=side) is None:
+            reference = None if grid is None else laser_module.select_reference_cell(grid=grid, side=side)
+
+            if reference is None:
                 missing.append(side_name)
+            elif reference.status == CellStatus.OCCUPIED:
+                covered.append(side_name)
+
+        if len(covered) > 0:
+            raise ValueError(
+                f"the {' and '.join(covered)} module's bottom-left cell (0:0) holds an item, which hides "
+                "its hole from the laser: empty that cell, then run the calibration again"
+            )
 
         if len(missing) > 0:
             raise ValueError(
@@ -284,9 +296,10 @@ class ScopeRunnerMixin:
         z stall probe searches around). A learned constant is carried to the live geometry, so
         only its plausibility is checked; an unlearned configured model must also be pinned to
         the live Z_EXTENSION_PLACE, since the run falls back to it when the grid cannot teach.
-        Shelf and cell rescans keep the existing z when a side has no model.
+        A shelf rescan applies an existing model the same way and keeps the existing z when the
+        side has no model; a cell rescan does not rewrite z, so it checks nothing.
         """
-        if requested_scope.mode not in ("all", "both", "side"):
+        if requested_scope.mode not in ("all", "both", "side", "shelf"):
             return
 
         config = get_root_config()
@@ -304,9 +317,11 @@ class ScopeRunnerMixin:
             model = laser_module.get_wall_depth_to_gripper_z_model(scan_config=scan_config, side=side)
 
             if model is None:
-                problems.append(
-                    f"the {side_name} module has no robot.grid.scan.{side_name}_wall_depth_to_gripper_z_model"
-                )
+                if requested_scope.mode != "shelf":
+                    problems.append(
+                        f"the {side_name} module has no robot.grid.scan.{side_name}_wall_depth_to_gripper_z_model"
+                    )
+
                 continue
 
             try:

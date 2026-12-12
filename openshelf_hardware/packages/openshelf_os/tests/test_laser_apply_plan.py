@@ -444,6 +444,35 @@ def test_a_moved_pin_never_unteaches_a_side() -> None:
     )
 
 
+def test_a_moved_z_place_restamps_the_depth_model_at_the_live_place() -> None:
+    scan_config = taught_config()
+    baseline = plan(rack_grid(), rack(), scan_config)
+    moved = laser_module.SideToolGeometry(
+        **{**GEOMETRY.__dict__, "z_place_mm": GEOMETRY.z_place_mm + 2.0}
+    )
+
+    result = plan(rack_grid(), rack(), scan_config, geometry=moved)
+
+    assert result.mode == "follow"
+    assert "z_place" in result.report.changed_pins
+    assert {pose(cell) for cell in cells(result).values()} == {
+        pose(cell) for cell in cells(baseline).values()
+    }
+    assert result.z_model.intercept_mm == pytest.approx(CONSTANT_MM)
+    assert result.z_model.reference_z_place_mm == moved.z_place_mm
+    assert result.z_model.taught.reference_z_place_mm == moved.z_place_mm
+
+    # The operator deletes the taught block to relearn: the model must still match the live place.
+    laser_module.install_side_plan_config(scan_config, result)
+    scan_config.front_wall_depth_to_gripper_z_model.taught = None
+    laser_module.require_z_offset_model_matches_z_place(
+        model=scan_config.front_wall_depth_to_gripper_z_model,
+        side=SIDE,
+        z_place_mm=moved.z_place_mm,
+        tolerance_mm=0.01,
+    )
+
+
 def test_a_laser_offset_or_scan_stage_change_is_carried_into_the_constants_exactly() -> (
     None
 ):
@@ -587,6 +616,27 @@ def test_a_side_with_no_offset_and_no_reference_found_cannot_be_calibrated() -> 
 
     with pytest.raises(ValueError, match="no laser-to-gripper offset yet"):
         plan(build_grid({0: [reference]}), rack(), build_config(rough, model))
+
+
+def test_a_reference_cell_an_item_covers_teaches_nothing() -> None:
+    # An item over the hole makes the plate read as the hole (lb4a-4: ~1.8mm off).
+    rough = (OFFSET[0] + 3.0, OFFSET[1] - 4.0)
+    model = LaserScanZOffsetModelConfig(
+        intercept_mm=4.0,
+        wall_depth_gain=0.1,
+        reference_stage_mm=STAGE_MM,
+        reference_z_place_mm=160.5,
+    )
+    grid = build_grid({0: [stored(0, rack()[0][0], is_manual=True)]})
+
+    assert plan(grid, rack(), build_config(rough, model)).report.xy_method == "manual"
+    with pytest.raises(ValueError, match="no laser-to-gripper offset yet"):
+        plan(
+            grid,
+            rack(),
+            build_config(rough, model),
+            occupied_cells=frozenset({(0, 0)}),
+        )
 
 
 def test_out_of_service_cells_the_scan_misses_neither_change_the_layout_nor_go() -> (

@@ -29,14 +29,14 @@ logger = logging.getLogger(__name__)
 # The search starts this far shallower than the laser's prediction, where the fingers cannot reach
 # the hole (lb4a-3's edges sat 1.2-3.9mm shallower than predicted), and stops just past it: the hook
 # reports a grip however deep it goes, so a multi-item bin "grips" 5mm deep (lb4a-3 F2:3) and a
-# deeper edge than the datum predicts is not one to trust.
+# deeper edge than the laser predicts is not one to trust.
 GRIP_EDGE_SEARCH_BELOW_MM = 5.0
 GRIP_EDGE_SEARCH_ABOVE_MM = 1.0
 GRIP_EDGE_COARSE_STEP_MM = 1.0
 GRIP_EDGE_FINE_STEP_MM = 0.25
 # Just past the edge is the flat of the hook that seats the tray; further in, the hook only pushes.
 # lb4a-3 F0:0 (edge 5.5): 6.5 picked but less cleanly than 7.0. This is the least a target sits past
-# the edge, and what the datum's hand-set z is checked against.
+# the edge.
 GRIP_EDGE_TARGET_MARGIN_MM = 1.5
 # lb4a-3 windows ran 4.5-5.5mm past the edge on every cell (2026-10-19); the deep end is sought at
 # most this far in, one probe past the last grip, so the hook pushes no tray further than that.
@@ -267,16 +267,12 @@ async def run_grip_edge_sweep(
 	intercept_mm: float,
 	slope_per_mm: float,
 	wall_depth_gain: float,
-	preferred_cells: set[tuple[int, int]],
 	excluded_cells: set[tuple[int, int]],
 	x_axis_limit_mm: float | None = None,
 	x_axis_lower_limit_mm: float | None = None,
 	should_abort: Callable[[], bool] | None = None,
-	check_preferred: Callable[[GripEdgeSample | None], None] | None = None,
 ) -> GripEdgeResult:
-	"""Every cell's grip edge, shelf by shelf: the datum's cell first where the shelf holds it, then
-	from the middle outwards. check_preferred gets each preferred cell's sample (None without a
-	steady grip) as soon as it is measured and may raise to stop the sweep before any further motion."""
+	"""Every cell's grip edge, shelf by shelf, from the middle outwards."""
 	from openshelf_os.common import AxisCoordinate  # noqa: PLC0415
 
 	offset_x_mm, offset_y_mm = (0.0, 0.0) if xy_offset is None else (float(xy_offset[0]), float(xy_offset[1]))
@@ -307,13 +303,7 @@ async def run_grip_edge_sweep(
 			and reachable(cell)
 		]
 		middle = len(cells) // 2
-		ordered = sorted(
-			cells,
-			key=lambda cell: (
-				(int(cell.shelf_idx), int(cell.cell_idx)) not in preferred_cells,
-				abs(cells.index(cell) - middle),
-			),
-		)
+		ordered = sorted(cells, key=lambda cell: abs(cells.index(cell) - middle))
 		# The shelf's own edge intercept once one cell has shown it: the laser's prediction misses it
 		# by up to ~4mm, a neighbouring tray by ~1mm.
 		shelf_intercept_mm: float | None = None
@@ -370,10 +360,6 @@ async def run_grip_edge_sweep(
 					target_z_mm=edge_mm + GRIP_EDGE_TARGET_MARGIN_MM,
 				)
 			)
-
-			# The datum is checked before the window probes push in any deeper than its edge search.
-			if check_preferred is not None and key in preferred_cells:
-				check_preferred(sample)
 
 			if sample is not None:
 				sample.window_end_z_mm = await find_last_grip(

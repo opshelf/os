@@ -78,10 +78,6 @@ from .staged_scan import (
 
 CellKey = tuple[int, int]
 
-# Pins whose change is carried into the constant exactly; any other changed pin is reported and
-# the constant is applied as it is.
-COMPENSATED_PINS = frozenset({"laser_offset_x", "laser_offset_y", "scan_pose_stage"})
-
 # A recorded constant is the live one when they are the same number through a JSON round trip.
 _TAUGHT_CONSTANT_TOLERANCE = 1e-6
 
@@ -175,8 +171,8 @@ class SideFrame:
     correction_x_mm: float
     correction_y_mm: float
     # "stored": the taught constant; "manual": learned from the hand-set reference cells;
-    # "consensus": learned from the grid in service; "configured": as configured, unlearned.
-    xy_method: Literal["stored", "manual", "consensus", "configured"]
+    # "consensus": learned from the grid in service.
+    xy_method: Literal["stored", "manual", "consensus"]
     # median(stored - detection) over the grid in service, or None with too few cells to judge
     consensus: ConsensusOffset | None
     # the constants as carried to the live geometry, before this run teaches anything
@@ -236,7 +232,7 @@ class SideChangeReport(BaseModel):
 
     side: StorageModuleSide
     mode: Literal["follow", "teach"]
-    xy_method: Literal["stored", "manual", "consensus", "configured"]
+    xy_method: Literal["stored", "manual", "consensus"]
     # "taught": the stored constant; "manual": learned from the hand-set reference cells;
     # "median": learned from the grid now; "configured": the unlearned model as it is;
     # "external": grip edge.
@@ -701,15 +697,17 @@ def _reference_correction(
     side: StorageModuleSide,
     detected_cells: list[ScanDetectedCell],
     correction: tuple[float, float],
+    occupied_cells: frozenset[CellKey] = frozenset(),
 ) -> tuple[float, float] | None:
     """hand-set point - detection of the side's bottom-left reference cell, when the scan found it.
 
     Only that cell counts: other hand-set cells may disagree with it (lb4a-3's F0:0 and F2:0
-    by ~2.2mm), and a median of two lands on neither.
+    by ~2.2mm), and a median of two lands on neither. A cell an item covers does not count: the
+    plate behind it reads as the hole (lb4a-4: ~1.8mm off).
     """
     reference = select_reference_cell(grid=grid, side=side)
 
-    if reference is None:
+    if reference is None or (REFERENCE_SHELF_IDX, REFERENCE_CELL_IDX) in occupied_cells:
         return None
 
     point = reference.calibration_point
@@ -769,6 +767,7 @@ def resolve_side_frame(
             side=side,
             detected_cells=collect_detected_cells(analysis),
             correction=(constants.correction_x_mm, constants.correction_y_mm),
+            occupied_cells=occupied_cells,
         )
     )
 
@@ -786,8 +785,8 @@ def resolve_side_frame(
     else:
         raise ValueError(
             f"the {side.value} has no laser-to-gripper offset yet and the scan found none of its "
-            "hand-set reference cells: re-check the bottom-left cell in cell calibration and run "
-            "the calibration again"
+            "hand-set reference cells: re-check the bottom-left cell in cell calibration (it must "
+            "be empty) and run the calibration again"
         )
 
     return SideFrame(
@@ -858,11 +857,15 @@ def _side_z_model(
             stored.model_copy(
                 deep=True,
                 update={
+                    # The constant is applied as is at the live z place, so the model is
+                    # pinned there too; a relearn (taught block deleted) must not be refused
+                    # as a model derived at another Z_EXTENSION_PLACE.
+                    "reference_z_place_mm": geometry.z_place_mm,
                     "taught": _taught_marker(
                         geometry,
                         taught_at,
                         constant_intercept_mm=float(stored.intercept_mm),
-                    )
+                    ),
                 },
             ),
             "taught",
@@ -1054,6 +1057,7 @@ def plan_side_apply(
                 for grid_key in match.matched
                 if grid_key not in faceless
                 and grid_key == (REFERENCE_SHELF_IDX, REFERENCE_CELL_IDX)
+                and grid_key not in occupied_cells
                 and existing_cells[grid_key].is_manual is True
             ],
             taught_at=taught_at,
@@ -1067,9 +1071,7 @@ def plan_side_apply(
             model=z_model, stage_extension_mm=stage_mm
         )
 
-    if frame.xy_method == "configured" or (
-        frame.xy_method == "stored" and not frame.taught.xy_changed_pins
-    ):
+    if frame.xy_method == "stored" and not frame.taught.xy_changed_pins:
         xy_correction = configured_correction.model_copy(deep=True)
     else:
         # Learned now, or a taught constant restamped at the geometry it was carried to.

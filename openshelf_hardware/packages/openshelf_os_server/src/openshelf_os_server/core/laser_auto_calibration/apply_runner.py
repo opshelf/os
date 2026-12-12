@@ -155,61 +155,6 @@ async def _sync_reserved_bin_homes(worker: RobotWorker) -> None:
         robot.set_reserved_cell_locations(await reserved_bin_locations(session))
 
 
-async def _hidden_cells(side: StorageModuleSide) -> set[tuple[str, int, int]]:
-    return {(side.value, shelf_idx, cell_idx) for shelf_idx, cell_idx in (await _occupied_cells(side)) | (await _kept_cells(side))}
-
-
-async def _kept_cells(side: StorageModuleSide) -> frozenset[tuple[int, int]]:
-    """Every active bin's home cell: its tray may be out, but the cell must stay for its return."""
-    async with AsyncSessionLocal() as session:
-        rows = await session.execute(
-            select(StorageBin.side, StorageBin.shelf_idx, StorageBin.cell_idx).where(StorageBin.active.is_(True))
-        )
-
-    return frozenset(
-        (int(shelf_idx), int(cell_idx)) for cell_side, shelf_idx, cell_idx in rows.all() if cell_side == side.value
-    )
-
-
-async def _clear_item_locations(side: StorageModuleSide) -> list[dict[str, Any]]:
-    """Drop every stored item's location on the side, returning the rows for a rollback.
-
-    The rows, with each item's barcode, are first written to the calibration debug directory:
-    a layout judged changed by mistake can then be put back by hand.
-    """
-    async with AsyncSessionLocal() as session:
-        rows = (
-            await session.execute(
-                select(ItemLocation, Item.barcode).join(Item).where(ItemLocation.side == side.value)
-            )
-        ).all()
-        cleared = [
-            {"item_id": row.item_id, "side": row.side, "shelf_idx": row.shelf_idx, "cell_idx": row.cell_idx}
-            for row, _ in rows
-        ]
-
-        if cleared:
-            timestamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
-            record = Path(_build_default_scans_dir()) / DEBUG_DIR_NAME / f"cleared-item-locations-{timestamp}.json"
-            record.parent.mkdir(parents=True, exist_ok=True)
-            record.write_text(
-                json.dumps([{**entry, "barcode": barcode} for entry, (_, barcode) in zip(cleared, rows)], indent="\t"),
-                encoding="utf-8",
-            )
-            laser_module.print_status(f"layout_changed side={side.value} item_locations_record={record}")
-
-        await session.execute(delete(ItemLocation).where(ItemLocation.side == side.value))
-        await session.commit()
-
-    return cleared
-
-
-async def _restore_item_locations(rows: list[dict[str, Any]]) -> None:
-    async with AsyncSessionLocal() as session:
-        session.add_all(ItemLocation(**row) for row in rows)
-        await session.commit()
-
-
 def _get_x_axis_limit_mm(worker: RobotWorker) -> float | None:
     """Max reachable X for the tool carriage, or None when the motor does not expose it."""
     motor = getattr(getattr(worker._robot, "_tool", None), "_mx", None)
@@ -326,43 +271,36 @@ def _shelf_cells(grid: Any, side: StorageModuleSide, shelf_idx: int) -> list[Any
 def _keep_rescanned_sizes(before: list[Any], after: list[Any], hidden: set[int]) -> bool:
     """Give rescanned cells back their sizes when the rescan kept the layout, as a full run does.
 
-    Cells pair by position within LAYOUT_SAME_MAX_MOVE_MM; the layout is kept when at most
-    LAYOUT_SAME_MAX_DISTURBED_CELLS cells are new or gone (a gone cell holding an item is hidden,
-    not gone). `after` is changed in place; returns whether the layout was kept.
+    Shelf and cell rescans keep cell indices, so cells pair by cell_idx. Disturbed cells are paired
+    ones that moved more than LAYOUT_SAME_MAX_MOVE_MM, after cells with no before cell, and before
+    cells with no after cell that are not hidden (a gone cell holding an item is hidden, not gone).
+    The layout is kept when at most LAYOUT_SAME_MAX_DISTURBED_CELLS cells are disturbed; then every
+    paired cell gets its dimensions back, moved or not. `after` is changed in place; returns
+    whether the layout was kept.
     """
-    margin_mm = laser_module.LAYOUT_SAME_MAX_MOVE_MM
-    pairs: dict[int, Any] = {}
-
-    for cell in after:
-        point = cell.calibration_point
-        nearest = min(
-            (
-                old
-                for old in before
-                if all(old is not paired for paired in pairs.values())
-            ),
-            key=lambda old: math.hypot(
-                float(old.calibration_point.x) - float(point.x), float(old.calibration_point.y) - float(point.y)
-            ),
-            default=None,
+    before_by_idx = {int(cell.cell_idx): cell for cell in before}
+    after_by_idx = {int(cell.cell_idx): cell for cell in after}
+    paired = before_by_idx.keys() & after_by_idx.keys()
+    moved = sum(
+        1
+        for cell_idx in paired
+        if math.hypot(
+            float(before_by_idx[cell_idx].calibration_point.x) - float(after_by_idx[cell_idx].calibration_point.x),
+            float(before_by_idx[cell_idx].calibration_point.y) - float(after_by_idx[cell_idx].calibration_point.y),
         )
-
-        if nearest is not None and math.hypot(
-            float(nearest.calibration_point.x) - float(point.x), float(nearest.calibration_point.y) - float(point.y)
-        ) <= margin_mm:
-            pairs[id(cell)] = nearest
-
-    paired_before = {id(old) for old in pairs.values()}
-    disturbed = sum(1 for cell in after if id(cell) not in pairs) + sum(
-        1 for old in before if id(old) not in paired_before and int(old.cell_idx) not in hidden
+        > laser_module.LAYOUT_SAME_MAX_MOVE_MM
+    )
+    disturbed = (
+        moved
+        + len(after_by_idx.keys() - before_by_idx.keys())
+        + len(before_by_idx.keys() - after_by_idx.keys() - hidden)
     )
 
     if disturbed > laser_module.LAYOUT_SAME_MAX_DISTURBED_CELLS:
         return False
 
-    for cell in after:
-        if id(cell) in pairs:
-            cell.dimensions = pairs[id(cell)].dimensions.model_copy(deep=True)
+    for cell_idx in paired:
+        after_by_idx[cell_idx].dimensions = before_by_idx[cell_idx].dimensions.model_copy(deep=True)
 
     return True
 
@@ -549,7 +487,6 @@ class ApplyRunnerMixin:
             intercept_mm=anchor_intercept_mm,
             slope_per_mm=slope_per_mm,
             wall_depth_gain=wall_depth_gain,
-            preferred_cells=set(),
             excluded_cells=disabled_cells,
             x_axis_limit_mm=_get_x_axis_limit_mm(worker),
             x_axis_lower_limit_mm=_get_x_axis_lower_limit_mm(worker),

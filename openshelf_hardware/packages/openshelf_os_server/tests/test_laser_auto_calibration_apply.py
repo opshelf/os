@@ -28,6 +28,7 @@ from openshelf_os_server.core.laser_auto_calibration import (
     apply_runner,
 )
 from openshelf_os_server.core.laser_auto_calibration.apply_runner import (
+    _keep_rescanned_sizes,
     _kept_cells as real_kept_cells,
     _occupied_cells as real_occupied_cells,
 )
@@ -425,11 +426,32 @@ def test_the_preflight_refuses_only_a_side_with_no_way_to_set_depth(
 
     # Shelf and cell rescans keep the stored z when a side has no model.
     scan_config.front_wall_depth_to_gripper_z_model = None
-    machine.manager._validate_z_offset_sources(
-        LaserAutoCalibrationScope(
-            mode="shelf", side=laser_replay.SIDES["front"], shelf_idx=0
-        )
+    shelf_scope = LaserAutoCalibrationScope(
+        mode="shelf", side=laser_replay.SIDES["front"], shelf_idx=0
     )
+    machine.manager._validate_z_offset_sources(shelf_scope)
+
+    # A shelf rescan applies an unlearned model, so it refuses a pinned or implausible one
+    # as a full run does; a cell rescan does not rewrite z and checks nothing.
+    cell_scope = LaserAutoCalibrationScope(
+        mode="cell", side=laser_replay.SIDES["front"], shelf_idx=0, cell_idx=0
+    )
+    scan_config.front_wall_depth_to_gripper_z_model = legacy
+    with pytest.raises(ValueError, match="Z_EXTENSION_PLACE"):
+        machine.manager._validate_z_offset_sources(shelf_scope)
+    machine.manager._validate_z_offset_sources(cell_scope)
+
+    scan_config.front_wall_depth_to_gripper_z_model = legacy.model_copy(
+        update={
+            "reference_z_place_mm": float(
+                machine.config.robot.tool.parameters.Z_EXTENSION_PLACE
+            ),
+            "intercept_mm": 400.0,
+        }
+    )
+    with pytest.raises(ValueError, match="does not fit its wall_depth_gain"):
+        machine.manager._validate_z_offset_sources(shelf_scope)
+    machine.manager._validate_z_offset_sources(cell_scope)
 
 
 async def test_a_learned_side_starts_and_follows_after_z_place_moves(
@@ -490,7 +512,6 @@ async def test_the_grip_edge_sweep_searches_around_the_depth_constant_with_no_da
             model=model, stage_extension_mm=48.0
         )
     )
-    assert kwargs["preferred_cells"] == set() and "check_preferred" not in kwargs
     assert (cell_z_offsets, gain) == ({(0, 0): 16.0}, 1.0)
     assert shelf_intercepts[0] == (pytest.approx(35.6), pytest.approx(16.0 - 105.0))
 
@@ -824,6 +845,22 @@ def test_a_side_with_no_offset_needs_its_hand_set_reference_cell_before_any_moti
         )
 
 
+def test_a_reference_cell_an_item_covers_is_refused_before_any_motion(
+    machine: _Machine,
+) -> None:
+    _sync_patch_targets()
+    scope = LaserAutoCalibrationScope(mode="all")
+    machine.manager._validate_reference_cells(scope, machine.worker)
+
+    grid = machine.grid()
+    grid.front_module[0].cells[0].status = CellStatus.OCCUPIED
+    grid.save()
+    with pytest.raises(
+        ValueError, match=r"front module's bottom-left cell \(0:0\) holds an item"
+    ):
+        machine.manager._validate_reference_cells(scope, machine.worker)
+
+
 async def test_a_side_that_learned_its_offset_needs_no_reference_cell(
     machine: _Machine,
 ) -> None:
@@ -841,3 +878,53 @@ async def test_a_side_that_learned_its_offset_needs_no_reference_cell(
         ),
         machine.worker,
     )
+
+
+def _sized_cell(cell_idx: int, x_mm: float, size_mm: float) -> SimpleNamespace:
+    return SimpleNamespace(
+        cell_idx=cell_idx,
+        calibration_point=SimpleNamespace(x=x_mm, y=100.0),
+        dimensions=Dimensions(width=size_mm, height=size_mm, length=size_mm),
+    )
+
+
+def _rescan(
+    moves_mm: dict[int, float], *, drop: tuple[int, ...] = (), add: tuple[int, ...] = ()
+) -> tuple[list[SimpleNamespace], list[SimpleNamespace]]:
+    before = [_sized_cell(idx, 100.0 * idx, 50.0 + idx) for idx in range(5)]
+    after = [
+        _sized_cell(idx, 100.0 * idx + moves_mm.get(idx, 0.0), 0.0)
+        for idx in range(5)
+        if idx not in drop
+    ] + [_sized_cell(idx, 100.0 * idx, 0.0) for idx in add]
+    return before, after
+
+
+def test_a_rescan_that_moves_two_cells_past_the_margin_keeps_every_size() -> None:
+    before, after = _rescan({1: 12.0, 3: -12.0})
+
+    assert _keep_rescanned_sizes(before, after, set()) is True
+    assert [cell.dimensions.width for cell in after] == [50.0, 51.0, 52.0, 53.0, 54.0]
+
+
+def test_a_rescan_that_disturbs_three_cells_clears_nothing_and_keeps_no_size() -> None:
+    before, after = _rescan({1: 12.0, 3: -12.0}, add=(7,))
+
+    assert _keep_rescanned_sizes(before, after, set()) is False
+    assert all(cell.dimensions.width == 0.0 for cell in after)
+
+
+def test_a_single_cell_rescan_of_a_moved_cell_keeps_its_size() -> None:
+    before, after = _rescan({2: 15.0})
+
+    assert _keep_rescanned_sizes(before[2:3], after[2:3], set()) is True
+    assert after[2].dimensions.width == 52.0
+
+
+def test_a_hidden_gone_cell_is_not_disturbed_but_an_unhidden_one_is() -> None:
+    before, after = _rescan({1: 12.0, 3: -12.0}, drop=(4,))
+    assert _keep_rescanned_sizes(before, after, {4}) is True
+    assert [cell.dimensions.width for cell in after] == [50.0, 51.0, 52.0, 53.0]
+
+    before, after = _rescan({1: 12.0, 3: -12.0}, drop=(4,))
+    assert _keep_rescanned_sizes(before, after, set()) is False

@@ -132,7 +132,6 @@ def test_the_median_outvotes_one_hole_that_reads_off() -> None:
 
 	assert result.is_consistent is True
 	assert (result.offset_x_mm, result.offset_y_mm) == pytest.approx(TRUE_OFFSET)
-	assert any(mover.startswith("F0:0") for mover in result.movers)
 
 
 def test_a_cell_holding_an_item_is_left_out() -> None:
@@ -142,7 +141,6 @@ def test_a_cell_holding_an_item_is_left_out() -> None:
 	result = consensus(grid, analysis, (1.784, -3.325), occupied_cells=frozenset({(0, 0)}))
 
 	assert result.sample_count == 7
-	assert result.movers == []
 
 
 def test_grid_status_alone_does_not_mark_a_cell_covered() -> None:

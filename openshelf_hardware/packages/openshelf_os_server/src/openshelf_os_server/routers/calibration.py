@@ -1104,6 +1104,8 @@ async def stream_laser_auto_calibration(
 	operator to restore. The run returns `400` before moving when a side lacks that reference
 	cell, a tool parameter the apply reads, or any z source (a learned depth constant or a
 	configured z model), or when an unlearned z model is pinned to another Z_EXTENSION_PLACE.
+	A shelf rescan applies the same z model checks to a model it has, and keeps the stored z
+	when the side has none.
 	"""
 	requested_scope = _build_laser_auto_calibration_scope(
 		side,
