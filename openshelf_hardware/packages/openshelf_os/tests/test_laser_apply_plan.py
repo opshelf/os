@@ -255,7 +255,8 @@ def test_cells_hidden_by_what_is_stored_there_do_not_change_the_layout() -> None
     assert (after[(1, 1)].status, after[(1, 1)].item) == (CellStatus.AVAILABLE, None)
     assert all(cell.dimensions == TRAY for cell in after.values())
 
-    # Shelves 1 and 2 gone is a new layout: the item's cell goes too, only the bin's home stays.
+    # Shelves 1 and 2 gone is a new layout: the item's cell and the bin's home go too (the server
+    # drops the side's item and bin mappings with them).
     result = plan(
         grid,
         [openings[0]],
@@ -265,11 +266,8 @@ def test_cells_hidden_by_what_is_stored_there_do_not_change_the_layout() -> None
     )
     after = cells(result)
     assert result.report.layout_changed is True
-    assert sorted(key for key in after if key[0] == 1) == [(1, 3)]
-    assert (after[(1, 3)].dimensions, after[(1, 3)].status) == (
-        UNSIZED,
-        CellStatus.AVAILABLE,
-    )
+    assert [key for key in after if key[0] != 0] == []
+    assert result.report.kept_cells == []
 
 
 def test_one_cell_reading_apart_from_its_shelf_is_listed() -> None:
@@ -544,10 +542,40 @@ def test_first_calibration_learns_both_constants_from_a_grid_that_works() -> Non
     ] == [(2, 2, 0.5), (2, 3, 2.5)]
 
 
-def test_a_side_with_no_usable_grid_applies_the_configured_values_and_stays_unlearned() -> (
-    None
-):
-    # A new machine, or a layout rebuilt from scratch: nothing to learn from, nothing refused.
+def test_a_new_machine_learns_both_constants_from_its_hand_set_reference_cell() -> None:
+    # No grid in service: the bottom-left cell, hand-calibrated, is the only measure of the offset.
+    rough = (OFFSET[0] + 3.0, OFFSET[1] - 4.0)
+    legacy_model = LaserScanZOffsetModelConfig(
+        intercept_mm=4.0,
+        wall_depth_gain=0.1,
+        reference_stage_mm=STAGE_MM,
+        reference_z_place_mm=160.5,
+    )
+    reference = stored(0, rack()[0][0], is_manual=True)
+    grid = build_grid({0: [reference]})
+    assert laser_module.select_reference_cell(grid=grid, side=SIDE) == reference
+
+    result = plan(grid, rack(), build_config(rough, legacy_model))
+    after = cells(result)
+
+    assert (result.mode, result.report.xy_method, result.report.z_source) == (
+        "teach",
+        "manual",
+        "manual",
+    )
+    assert (result.xy_correction.x_mm, result.xy_correction.y_mm) == pytest.approx(
+        OFFSET
+    )
+    assert result.z_model.intercept_mm == pytest.approx(CONSTANT_MM)
+    assert result.xy_correction.taught is not None and result.z_model.taught is not None
+    assert sorted(after) == [(shelf, cell) for shelf in range(3) for cell in range(4)]
+    for (shelf_idx, cell_idx), cell in after.items():
+        assert pose(cell) == pytest.approx(scan_pose(rack()[shelf_idx][cell_idx]))
+    assert after[(0, 0)].is_manual is False
+
+
+def test_a_side_with_no_offset_and_no_reference_found_cannot_be_calibrated() -> None:
+    # The preflight refuses this before motion; a reference cell the scan then missed is the rest.
     rough = (OFFSET[0] + 3.0, OFFSET[1] - 4.0)
     model = LaserScanZOffsetModelConfig(
         intercept_mm=CONSTANT_MM,
@@ -555,23 +583,7 @@ def test_a_side_with_no_usable_grid_applies_the_configured_values_and_stays_unle
         reference_stage_mm=STAGE_MM,
         reference_z_place_mm=160.5,
     )
+    reference = stored(0, (40.0, 100.0, 100.0), is_manual=True)
 
-    result = plan(build_grid({}), rack(), build_config(rough, model))
-    after = cells(result)
-
-    assert result.report.layout_changed is True
-    assert (result.mode, result.report.xy_method, result.report.z_source) == (
-        "teach",
-        "configured",
-        "configured",
-    )
-    assert result.config_changed is False and result.xy_correction.taught is None
-    assert sorted(after) == [(shelf, cell) for shelf in range(3) for cell in range(4)]
-    assert pose(after[(1, 1)]) == pytest.approx(
-        (
-            rack()[1][1][0] + rough[0],
-            rack()[1][1][1] + rough[1],
-            rack()[1][1][2] + CONSTANT_MM,
-        )
-    )
-    assert {cell.status for cell in after.values()} == {CellStatus.AVAILABLE}
+    with pytest.raises(ValueError, match="no laser-to-gripper offset yet"):
+        plan(build_grid({0: [reference]}), rack(), build_config(rough, model))

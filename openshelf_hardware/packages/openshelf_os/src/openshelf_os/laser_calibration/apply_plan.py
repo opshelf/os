@@ -62,6 +62,7 @@ from .reference_offsets import (
     CONSENSUS_MIN_SAMPLES,
     ConsensusOffset,
     _load_candidates,
+    _match_detected_cell,
     _require_configured_offset,
     derive_consensus_offset,
 )
@@ -173,9 +174,9 @@ class SideFrame:
     taught: TaughtStatus
     correction_x_mm: float
     correction_y_mm: float
-    # "stored": the taught constant; "consensus": learned from the grid in service now;
-    # "configured": the configured value as it is, still unlearned.
-    xy_method: Literal["stored", "consensus", "configured"]
+    # "stored": the taught constant; "manual": learned from the hand-set reference cells;
+    # "consensus": learned from the grid in service; "configured": as configured, unlearned.
+    xy_method: Literal["stored", "manual", "consensus", "configured"]
     # median(stored - detection) over the grid in service, or None with too few cells to judge
     consensus: ConsensusOffset | None
     # the constants as carried to the live geometry, before this run teaches anything
@@ -235,10 +236,11 @@ class SideChangeReport(BaseModel):
 
     side: StorageModuleSide
     mode: Literal["follow", "teach"]
-    xy_method: Literal["stored", "consensus", "configured"]
-    # "taught": the stored constant; "median": learned from the grid now; "configured": the
-    # unlearned model as it is; "external": grip edge.
-    z_source: Literal["taught", "median", "configured", "external"]
+    xy_method: Literal["stored", "manual", "consensus", "configured"]
+    # "taught": the stored constant; "manual": learned from the hand-set reference cells;
+    # "median": learned from the grid now; "configured": the unlearned model as it is;
+    # "external": grip edge.
+    z_source: Literal["taught", "manual", "median", "configured", "external"]
     correction_x_mm: float
     correction_y_mm: float
     z_intercept_mm: float
@@ -270,12 +272,14 @@ class SideChangeReport(BaseModel):
     unreachable_cells: list[CellRef] = Field(default_factory=list)
     changed_pins: list[str] = Field(default_factory=list)
     # True when the scan disturbed more than LAYOUT_SAME_MAX_DISTURBED_CELLS cells: every cell
-    # is unsized, occupancy is reset and the server clears the side's stored item locations.
+    # is unsized, occupancy is reset and the server clears the side's item locations and bins.
     layout_changed: bool = False
     # matched cells that moved more than LAYOUT_SAME_MAX_MOVE_MM
     layout_moved_cells: list[CellRef] = Field(default_factory=list)
     # set by the server: item locations it cleared on a changed layout
     cleared_item_location_count: int = 0
+    # set by the server: multi-item bins homed on the side it removed on a changed layout
+    cleared_bin_count: int = 0
 
 
 @dataclass(frozen=True)
@@ -668,6 +672,73 @@ def resolve_side_constants(
     )
 
 
+# The cell an operator hand-calibrates on each side before its first calibration: the run that
+# learns the laser-to-gripper offset needs it, and refuses to start without it.
+REFERENCE_SHELF_IDX = 0
+REFERENCE_CELL_IDX = 0
+
+
+def select_reference_cell(*, grid: StorageGrid, side: StorageModuleSide) -> Cell | None:
+    """The side's bottom-left cell when it is hand-calibrated (marked manual), else None."""
+    for shelf in grid.get_side(side):
+        if int(shelf.shelf_idx) != REFERENCE_SHELF_IDX:
+            continue
+
+        for cell in shelf.cells:
+            if (
+                int(cell.cell_idx) == REFERENCE_CELL_IDX
+                and cell.is_manual is True
+                and not _is_placeholder(cell)
+            ):
+                return cell
+
+    return None
+
+
+def _reference_correction(
+    *,
+    grid: StorageGrid,
+    side: StorageModuleSide,
+    detected_cells: list[ScanDetectedCell],
+    correction: tuple[float, float],
+) -> tuple[float, float] | None:
+    """median(hand-set point - detection) over the side's hand-set cells the scan found."""
+    samples: list[tuple[float, float]] = []
+    used: set[CellKey] = set()
+
+    for shelf in grid.get_side(side):
+        for cell in shelf.cells:
+            if cell.is_manual is not True or _is_placeholder(cell):
+                continue
+
+            point = cell.calibration_point
+            detection = _match_detected_cell(
+                predicted_x_mm=float(point.x) - correction[0],
+                predicted_y_mm=float(point.y) - correction[1],
+                detected_cells=detected_cells,
+                used_keys=used,
+            )
+
+            if detection is None:
+                continue
+
+            used.add((int(detection.shelf_idx), int(detection.cell_idx)))
+            samples.append(
+                (
+                    float(point.x) - float(detection.tool_x_mm),
+                    float(point.y) - float(detection.tool_y_mm),
+                )
+            )
+
+    if not samples:
+        return None
+
+    return (
+        float(median(sample[0] for sample in samples)),
+        float(median(sample[1] for sample in samples)),
+    )
+
+
 def resolve_side_frame(
     *,
     grid: StorageGrid,
@@ -678,13 +749,14 @@ def resolve_side_frame(
     occupied_cells: frozenset[CellKey] = frozenset(),
     external_z: bool = False,
 ) -> SideFrame:
-    """Decide follow or teach for the side and the xy correction the run applies. Never refuses.
+    """Decide follow or teach for the side and the xy correction the run applies.
 
     A taught correction is applied as carried to the live geometry. An untaught one is learned
-    from the grid consensus when the stored grid agrees with the scan, and is otherwise applied
-    as configured and stays unlearned, so a later run on a settled grid learns it. Follow means
-    the run learns nothing: both constants are taught (with `external_z`, the grip edge
-    measures depth and only the xy correction counts).
+    from the grid consensus when the stored grid agrees with the scan, and otherwise from the
+    side's hand-set reference cells (the preflight refuses to start a side without them); with
+    neither the side cannot be calibrated and ValueError is raised. Follow means the run learns
+    nothing: both constants are taught (with `external_z`, the grip edge measures depth and only
+    the xy correction counts).
     """
     constants = resolve_side_constants(
         scan_config=scan_config, side=side, geometry=geometry
@@ -699,15 +771,34 @@ def resolve_side_frame(
         occupied_cells=occupied_cells,
     )
 
+    reference = (
+        None
+        if taught.xy_taught
+        else _reference_correction(
+            grid=grid,
+            side=side,
+            detected_cells=collect_detected_cells(analysis),
+            correction=(constants.correction_x_mm, constants.correction_y_mm),
+        )
+    )
+
     if taught.xy_taught:
         xy_method = "stored"
         correction = (constants.correction_x_mm, constants.correction_y_mm)
     elif consensus is not None and consensus.is_consistent:
+        # A grid in service outvotes one hand-set hole that reads off (lb4a-4: 2.3mm; lb4a-9's
+        # pre-ship F0:0 put the front 0.9mm off its 48 cells).
         xy_method = "consensus"
         correction = (consensus.offset_x_mm, consensus.offset_y_mm)
+    elif reference is not None:
+        xy_method = "manual"
+        correction = reference
     else:
-        xy_method = "configured"
-        correction = (constants.correction_x_mm, constants.correction_y_mm)
+        raise ValueError(
+            f"the {side.value} has no laser-to-gripper offset yet and the scan found none of its "
+            "hand-set reference cells: re-check the bottom-left cell in cell calibration and run "
+            "the calibration again"
+        )
 
     return SideFrame(
         mode="follow"
@@ -757,12 +848,14 @@ def _side_z_model(
     frame: SideFrame,
     depth_samples_mm: list[float],
     taught_at: str,
+    reference_depth_samples_mm: list[float] | None = None,
 ) -> tuple[LaserScanZOffsetModelConfig, str]:
     """The depth model the side applies, and where it came from.
 
     A taught constant is used as carried, restamped at the live geometry when pins moved.
     An untaught side learns median(stored z - face) from the grid when enough cells are found
-    again and the constant is plausible; otherwise the configured model applies as it is.
+    again, else from its hand-set reference cells; a learned constant must be plausible.
+    Otherwise the configured model applies as it is.
     """
     taught = frame.taught
     stored = frame.constants.z_model
@@ -785,8 +878,14 @@ def _side_z_model(
             "taught",
         )
 
-    if len(depth_samples_mm) >= CONSENSUS_MIN_SAMPLES:
-        constant_mm = float(median(depth_samples_mm))
+    for source, samples, minimum in (
+        ("median", depth_samples_mm, CONSENSUS_MIN_SAMPLES),
+        ("manual", reference_depth_samples_mm or [], 1),
+    ):
+        if len(samples) < minimum:
+            continue
+
+        constant_mm = float(median(samples))
 
         if (
             abs(z_delta_bound_offset_mm(intercept_mm=constant_mm, wall_depth_gain=1.0))
@@ -804,7 +903,7 @@ def _side_z_model(
                         geometry, taught_at, constant_intercept_mm=constant_mm
                     ),
                 ),
-                "median",
+                source,
             )
 
     if stored is None:
@@ -837,12 +936,13 @@ def plan_side_apply(
     returned shelves are fresh objects. The side becomes what the scan found: matched cells
     keep their index and an out-of-service mark, openings no cell claimed become new
     available, unsized cells, and cells the scan did not find are removed unless they are in
-    `occupied_cells` or `kept_cells` (an item or a bin's home is there). No cell is hand-set.
+    `occupied_cells` or `kept_cells` (an item or a bin's home is there). No cell stays hand-set.
     When the layout is the one the grid holds (`layout_changed` False) matched cells also keep
-    their size, status and item; when it changed every cell is unsized and its occupancy reset,
-    and only `kept_cells` still protect a cell the scan missed. `z_source` supplies depth
-    measured elsewhere (grip-edge mode). Raises ValueError only when the scan found no
-    opening or read no tray face on the side.
+    their size and out-of-service mark; when it changed every cell is unsized, its occupancy
+    reset, and every cell the scan missed is removed (the server drops the side's item and bin
+    mappings). `z_source` supplies depth measured elsewhere (grip-edge mode). Raises ValueError
+    only when the scan found no opening or read no tray face on the side, or the side has no
+    offset yet and the scan found neither its reference cells nor a grid that agrees with it.
     """
     if len(collect_detected_cells(analysis)) == 0:
         raise ValueError("No tray openings detected from scan")
@@ -958,6 +1058,13 @@ def plan_side_apply(
                 and existing_cells[grid_key].status
                 not in (CellStatus.DISABLED, CellStatus.MAINTENANCE)
             ],
+            reference_depth_samples_mm=[
+                _carried_z_mm(existing_cells[grid_key].calibration_point, stage_mm)
+                - faces[grid_key]
+                for grid_key in match.matched
+                if grid_key not in faceless
+                and existing_cells[grid_key].is_manual is True
+            ],
             taught_at=taught_at,
         )
         intercept_mm = z_offset_model_intercept_at_stage(
@@ -1052,8 +1159,9 @@ def plan_side_apply(
         len(moved_keys) + len(gone_keys) + len(match.new_cells)
         > LAYOUT_SAME_MAX_DISTURBED_CELLS
     )
-    # A changed layout drops the stored items, so only a bin's home still holds a cell the scan missed.
-    keep_keys = kept_cells if layout_changed else hidden_keys
+    # A changed layout drops the stored items and the bins homed on the side, so nothing holds
+    # a cell the scan missed.
+    keep_keys = frozenset() if layout_changed else hidden_keys
 
     def out_of_service(existing: Cell) -> CellStatus:
         return (
