@@ -1147,7 +1147,14 @@ def plan_side_apply(
         )
         > LAYOUT_SAME_MAX_MOVE_MM
     ]
-    hidden_keys = occupied_cells | kept_cells
+    # An out-of-service cell is no part of the working layout: one the scan misses (lb4a-3's
+    # shelf 3 sits above the y travel) neither changes the layout nor goes while it stays the same.
+    out_of_service_keys = frozenset(
+        grid_key
+        for grid_key, existing in existing_cells.items()
+        if existing.status in (CellStatus.DISABLED, CellStatus.MAINTENANCE)
+    )
+    hidden_keys = occupied_cells | kept_cells | out_of_service_keys
     gone_keys = [
         grid_key
         for grid_key, existing in existing_cells.items()

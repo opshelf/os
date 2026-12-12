@@ -587,3 +587,22 @@ def test_a_side_with_no_offset_and_no_reference_found_cannot_be_calibrated() -> 
 
     with pytest.raises(ValueError, match="no laser-to-gripper offset yet"):
         plan(build_grid({0: [reference]}), rack(), build_config(rough, model))
+
+
+def test_out_of_service_cells_the_scan_misses_neither_change_the_layout_nor_go() -> (
+    None
+):
+    # lb4a-3: front shelf 3 (five disabled cells) sits above the y travel, so the scan never sees it.
+    grid = rack_grid()
+    grid.front_module[2].cells = [
+        stored(cell_idx, opening, status=CellStatus.DISABLED)
+        for cell_idx, opening in enumerate(rack()[2][:3])
+    ] + [stored(3, rack()[2][3], status=CellStatus.MAINTENANCE)]
+
+    result = plan(grid, rack()[:2], taught_config())
+    after = cells(result)
+
+    assert result.report.layout_changed is False and result.report.removed_cells == []
+    assert [key for key in after if key[0] == 2] == [(2, 0), (2, 1), (2, 2), (2, 3)]
+    assert after[(2, 3)].status == CellStatus.MAINTENANCE
+    assert all(cell.dimensions == TRAY for cell in after.values())
