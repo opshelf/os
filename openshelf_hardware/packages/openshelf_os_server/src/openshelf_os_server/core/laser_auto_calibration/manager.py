@@ -193,7 +193,14 @@ class LaserAutoCalibrationManager(
                 await self._set_terminal_state("completed", None)
         except Exception as exc:
             logger.error("laser_auto_calibration_decision_failed", extra={"decision": decision}, exc_info=exc)
-            # Nothing moved: the files are rolled back and no axis is owed a home.
+            # Nothing moved: the files are rolled back and no axis is owed a home. The held
+            # result is gone, so the report must stop offering decisions.
+            report = self._snapshot.change_report
+            await self._update_snapshot(
+                change_report=None
+                if report is None
+                else report.model_copy(update={"outcome": "discarded", "offered_decisions": []})
+            )
             await self._set_terminal_state("failed", failure_detail(exc, "laser_calibration_failed")[1])
             raise
         finally:
