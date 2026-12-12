@@ -1,0 +1,601 @@
+"""A full-side laser apply through the server, driven with the recorded lb4a-9 runs.
+
+The 2026-11-24 scans teach the pre-ship grid; the 2026-12-10 scans, which moved every cell
+by 2 to 3mm, are applied like any other run: nothing waits on an operator, no cell is a
+reference, and after the scan nothing but a side with no opening is refused. A side whose
+layout the scan finds unchanged keeps its sizes, statuses and items; a changed one is reset,
+item locations included.
+"""
+
+from __future__ import annotations
+
+import copy
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+from openshelf_os import laser_calibration as laser_module
+from openshelf_os.config.laser_scan import LaserScanZOffsetModelConfig
+from openshelf_os.laser_calibration.grip_edge import GripEdgeResult, GripEdgeSample
+from openshelf_os.storage import CellStatus, Dimensions, StorageGrid, StorageModuleSide
+from openshelf_os_server.core.laser_auto_calibration import (
+    LaserAutoCalibrationManager,
+    LaserAutoCalibrationScope,
+    _sync_patch_targets,
+    apply_runner,
+)
+from openshelf_os_server.core.laser_auto_calibration.models import (
+    _CompletedSideResult,
+)
+from openshelf_os_server.core.storage import StorageService
+from openshelf_os_server.database.models import Item, ItemLocation
+from openshelf_os_server.database.session import AsyncSessionLocal
+from sqlalchemy import delete, select
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "openshelf_os" / "tests"))
+import laser_replay
+
+MACHINE = "lb4a-9"
+PACKAGE = "openshelf_os_server.core.laser_auto_calibration"
+UNSIZED = Dimensions(length=0.0, width=0.0, height=0.0)
+
+
+class _RootConfig(SimpleNamespace):
+    def model_copy(self, *, deep: bool = False) -> _RootConfig:
+        return copy.deepcopy(self)
+
+
+class _Machine:
+    """A grid file, a config store and a robot that never moves."""
+
+    def __init__(self, tmp_path: Path) -> None:
+        self.tmp_path = tmp_path
+        self.grid_path = tmp_path / "storage.development.json"
+        laser_replay.build_grid(
+            MACHINE, "before_dec10", filename=str(self.grid_path)
+        ).save()
+        tool = laser_replay.tool_parameters(MACHINE)
+        parameters = {
+            name: value for name, value in tool.items() if name != "z_axis_limit_mm"
+        }
+        self.config = _RootConfig(
+            robot=SimpleNamespace(
+                tool=SimpleNamespace(parameters=SimpleNamespace(**parameters)),
+                grid=SimpleNamespace(
+                    path=str(self.grid_path),
+                    scan=laser_replay.build_scan_config(MACHINE, "before_dec10"),
+                ),
+            )
+        )
+        self.saved_versions: list[str | None] = []
+        # Raised by the next versioned save, the one a commit makes; rollbacks save unversioned.
+        self.save_error: Exception | None = None
+
+        async def get_param(name: str) -> float:
+            return parameters[name]
+
+        self.robot = SimpleNamespace(
+            _tool=SimpleNamespace(
+                get_param=get_param,
+                is_fully_retracted=AsyncMock(return_value=True),
+                _mx=SimpleNamespace(_params=SimpleNamespace(lim=None)),
+                _my=None,
+                _mg=SimpleNamespace(
+                    _params=SimpleNamespace(lim=tool["z_axis_limit_mm"])
+                ),
+            ),
+            _grid=None,
+            reload_parameters=MagicMock(),
+            sync_occupied_cells=MagicMock(),
+        )
+        self.worker = SimpleNamespace(
+            _robot=self.robot,
+            set_needs_home=MagicMock(),
+            get_status_snapshot=AsyncMock(return_value={}),
+            refresh_tray_on_tool=AsyncMock(return_value=False),
+        )
+        self.manager = LaserAutoCalibrationManager()
+
+    def save_root_config(self, next_config, version_id=None) -> None:
+        if self.save_error is not None and version_id is not None:
+            raise self.save_error
+        self.config = next_config
+        self.saved_versions.append(version_id)
+
+    def grid(self) -> StorageGrid:
+        return laser_module.load_grid(self.grid_path)
+
+    async def run(self, run_suffix: str, *, back_analysis=None) -> None:
+        """One module run over the recorded scans of both sides, back first as on the machine."""
+        results = [
+            _CompletedSideResult(
+                side=laser_replay.SIDES[side_name],
+                analysis=(
+                    back_analysis
+                    if side_name == "back" and back_analysis is not None
+                    else laser_replay.build_analysis(
+                        MACHINE, f"{side_name}_{run_suffix}", self.tmp_path
+                    )
+                ),
+            )
+            for side_name in ("back", "front")
+        ]
+
+        async def run_requested_scope(worker, _scope) -> None:
+            await self.manager._persist_completed_results(worker, results)
+
+        with (
+            patch.object(self.manager, "_validate_requested_scope_config"),
+            patch.object(self.manager, "_run_requested_scope", run_requested_scope),
+        ):
+            await self.manager.ensure_session_started(
+                self.worker, LaserAutoCalibrationScope(mode="all")
+            )
+            await self.manager._task
+
+
+@pytest.fixture
+def machine(tmp_path: Path, seeded_db):
+    lab = _Machine(tmp_path)
+
+    with (
+        patch(f"{PACKAGE}.get_root_config", side_effect=lambda: lab.config),
+        patch(f"{PACKAGE}.save_root_config", side_effect=lab.save_root_config),
+        patch(f"{PACKAGE}.resolve_grid_path", return_value=str(lab.grid_path)),
+        # The consensus leaves out cells the database holds items in; this rack held none.
+        patch.object(
+            apply_runner, "_occupied_cells", AsyncMock(return_value=frozenset())
+        ),
+        patch.object(apply_runner, "_kept_cells", AsyncMock(return_value=frozenset())),
+    ):
+        yield lab
+
+    # The wrappers copy the patched names into the submodules and never restore them.
+    _sync_patch_targets()
+
+
+async def _taught(lab: _Machine) -> None:
+    """lb4a-9 as shipped: the pre-ship grid taught from the 2026-11-24 scans."""
+    await lab.run("nov24")
+
+
+def _cells(grid: StorageGrid, side) -> dict:
+    return {
+        (shelf.shelf_idx, cell.cell_idx): cell
+        for shelf in grid.get_side(side)
+        for cell in shelf.cells
+    }
+
+
+def _all_cells(grid: StorageGrid) -> list:
+    return [
+        cell
+        for side in laser_replay.SIDES.values()
+        for cell in _cells(grid, side).values()
+    ]
+
+
+async def test_the_first_run_learns_the_constants_and_applies_each_side_under_its_own_version(
+    machine: _Machine,
+) -> None:
+    before = machine.grid()
+
+    await _taught(machine)
+
+    snapshot = machine.manager._snapshot
+    assert (snapshot.state, snapshot.error) == ("completed", None)
+    assert [(side.side.value, side.mode) for side in snapshot.change_report.sides] == [
+        ("back_module", "teach"),
+        ("front_module", "teach"),
+    ]
+    # Each side is saved under its own version, its constants stamped with it.
+    assert len(machine.saved_versions) == 2
+    scan_config = machine.config.robot.grid.scan
+    for name, version in (
+        ("back", machine.saved_versions[0]),
+        ("front", machine.saved_versions[1]),
+    ):
+        for block in (
+            getattr(scan_config, f"{name}_gripper_xy_correction_mm"),
+            getattr(scan_config, f"{name}_wall_depth_to_gripper_z_model"),
+        ):
+            assert block.taught is not None and block.taught.taught_at == version
+    assert scan_config.front_wall_depth_to_gripper_z_model.wall_depth_gain == 1.0
+    after = machine.grid()
+    for side in laser_replay.SIDES.values():
+        old, new = _cells(before, side), _cells(after, side)
+        assert set(new) == set(old)
+        # The same layout: every cell keeps its size and status; none is hand-set any more.
+        for key, cell in old.items():
+            assert (new[key].dimensions, new[key].status) == (
+                cell.dimensions,
+                cell.status,
+            ), key
+    assert not any(cell.is_manual for cell in _all_cells(after))
+    assert [side.layout_changed for side in snapshot.change_report.sides] == [
+        False,
+        False,
+    ]
+    assert machine.robot._grid.front_module == after.front_module
+
+
+async def test_a_run_after_transport_is_applied_without_asking_and_needs_no_hand_set_cell(
+    machine: _Machine,
+) -> None:
+    await _taught(machine)
+    config = machine.config
+    before = machine.grid()
+
+    await machine.run("dec10")
+
+    snapshot = machine.manager._snapshot
+    assert (snapshot.state, snapshot.error) == ("completed", None)
+    assert [
+        (side.mode, side.removed_cells) for side in snapshot.change_report.sides
+    ] == [
+        ("follow", []),
+        ("follow", []),
+    ]
+    front_report = snapshot.change_report.sides[1]
+    assert (
+        front_report.common_shift_x_mm,
+        front_report.common_shift_y_mm,
+    ) == pytest.approx((-2.44, 1.53), abs=0.1)
+    assert len(front_report.clamped_cells) == 11
+    after = machine.grid()
+    front = _cells(after, laser_replay.SIDES["front"])
+    assert (front[(7, 0)].status, front[(7, 1)].status) == (
+        CellStatus.MAINTENANCE,
+        CellStatus.MAINTENANCE,
+    )
+    # Moved 2-3mm and one phantom opening: the same layout, so sizes stay; the phantom is unsized.
+    assert [side.layout_changed for side in snapshot.change_report.sides] == [
+        False,
+        False,
+    ]
+    for side in laser_replay.SIDES.values():
+        for key, cell in _cells(before, side).items():
+            assert _cells(after, side)[key].dimensions == cell.dimensions, key
+    assert (front[(7, 6)].status, front[(7, 6)].dimensions) == (
+        CellStatus.AVAILABLE,
+        UNSIZED,
+    )
+    assert not any(cell.is_manual for cell in _all_cells(after))
+    # Following changes no constant.
+    assert (
+        machine.config.robot.grid.scan.model_dump()
+        == config.robot.grid.scan.model_dump()
+    )
+    # With no hand-set cell left, and even with a constant unlearned again, the next run starts.
+    scope = LaserAutoCalibrationScope(mode="all")
+    _sync_patch_targets()
+    machine.manager._validate_z_offset_sources(scope)
+    machine.config = machine.config.model_copy(deep=True)
+    machine.config.robot.grid.scan.front_gripper_xy_correction_mm.taught = None
+    machine.manager._validate_z_offset_sources(scope)
+
+
+async def test_a_side_that_cannot_be_applied_never_discards_the_other_sides_scan(
+    machine: _Machine,
+) -> None:
+    await _taught(machine)
+    before = machine.grid()
+    empty_back = laser_replay.build_analysis(MACHINE, "back_dec10", machine.tmp_path)
+    empty_back.shelves = []
+
+    await machine.run("dec10", back_analysis=empty_back)
+
+    snapshot = machine.manager._snapshot
+    assert snapshot.state == "failed"
+    assert [side.side.value for side in snapshot.change_report.sides] == [
+        "front_module"
+    ]
+    after = machine.grid()
+    assert after.back_module == before.back_module
+    assert after.front_module != before.front_module
+    assert len(machine.saved_versions) == 3
+
+
+@pytest.mark.parametrize("failing_step", ["config_save", "grid_install"])
+async def test_a_commit_that_fails_restores_the_grid_and_owes_no_home(
+    machine: _Machine, failing_step: str
+) -> None:
+    await _taught(machine)
+    config = machine.config
+    before = machine.grid().model_dump()
+    failure = OSError("storage is read-only")
+    install = AsyncMock(side_effect=failure if failing_step == "grid_install" else None)
+
+    if failing_step == "config_save":
+        machine.save_error = failure
+
+    # The install runs after both files are saved: failing there must still restore them.
+    with patch.object(apply_runner, "_install_applied_grid", install):
+        await machine.run("dec10")
+
+    assert machine.manager._snapshot.state == "failed"
+    assert machine.grid().model_dump() == before
+    assert machine.config is config
+    machine.worker.set_needs_home.assert_not_called()
+
+
+async def test_a_cell_rescan_applies_the_stored_constants_to_a_hand_set_cell_and_saves_no_config(
+    machine: _Machine,
+) -> None:
+    await _taught(machine)
+    config = machine.config
+    grid = machine.grid()
+    front = laser_replay.SIDES["front"]
+    grid.front_module[0].cells[0].is_manual = True
+    grid.save()
+    analysis = laser_replay.build_analysis(MACHINE, "front_dec10", machine.tmp_path)
+
+    with (
+        patch(
+            f"{PACKAGE}.laser_module.find_detected_cell_for_candidate",
+            return_value=analysis.shelves[0].cells[0],
+        ),
+        patch(f"{PACKAGE}.laser_module.apply_single_cell_rescan") as rescan,
+    ):
+        await machine.manager._persist_single_cell_result(
+            machine.worker,
+            front,
+            analysis,
+            SimpleNamespace(shelf_idx=0, cell_idx=0),
+            MagicMock(),
+        )
+
+    rescan.assert_called_once()
+    applied = rescan.call_args.kwargs
+    assert applied["scan_config"].front_gripper_xy_correction_mm.x_mm == pytest.approx(
+        config.robot.grid.scan.front_gripper_xy_correction_mm.x_mm
+    )
+    assert applied["grid"].front_module[0].cells[0].is_manual is False
+    assert machine.config is config and len(machine.saved_versions) == 2
+
+
+async def test_a_shelf_rescan_stores_z_past_reach_at_the_limit(
+    machine: _Machine,
+) -> None:
+    await _taught(machine)
+    front = laser_replay.SIDES["front"]
+    analysis = laser_replay.build_analysis(MACHINE, "front_dec10", machine.tmp_path)
+    lowest = min(
+        (shelf for shelf in analysis.shelves if shelf.cells),
+        key=lambda shelf: shelf.center_y_mm,
+    )
+    _sync_patch_targets()
+
+    await machine.manager._persist_single_shelf_result(
+        machine.worker, front, analysis.model_copy(update={"shelves": [lowest]}), 0
+    )
+
+    # lb4a-9 front shelf 0 after transport: three cells' faces put their z past the 18.5mm
+    # reach, which the z motor would clamp silently on every pick.
+    cells = {cell.cell_idx: cell for cell in machine.grid().get_side(front)[0].cells}
+    for cell_idx in (1, 2, 3):
+        assert cells[cell_idx].calibration_point.z_offset == pytest.approx(18.5)
+        assert cells[
+            cell_idx
+        ].calibration_point.z_captured_at_stage_mm == pytest.approx(48.0)
+    assert cells[4].calibration_point.z_offset < 18.5
+    assert len(machine.saved_versions) == 2
+
+
+def test_the_preflight_refuses_only_a_side_with_no_way_to_set_depth(
+    machine: _Machine,
+) -> None:
+    scope = LaserAutoCalibrationScope(mode="all")
+    scan_config = machine.config.robot.grid.scan
+    _sync_patch_targets()
+    machine.manager._validate_z_offset_sources(scope)
+    legacy = LaserScanZOffsetModelConfig(
+        intercept_mm=4.0,
+        wall_depth_gain=0.1,
+        reference_stage_mm=48.0,
+        reference_z_place_mm=150.0,
+    )
+
+    scan_config.front_wall_depth_to_gripper_z_model = None
+    with pytest.raises(ValueError, match="front module has no"):
+        machine.manager._validate_z_offset_sources(scope)
+
+    # An unlearned model pinned to another Z_EXTENSION_PLACE is what the run would fall back to.
+    scan_config.front_wall_depth_to_gripper_z_model = legacy
+    with pytest.raises(ValueError, match="Z_EXTENSION_PLACE"):
+        machine.manager._validate_z_offset_sources(scope)
+
+    # Shelf and cell rescans keep the stored z when a side has no model.
+    scan_config.front_wall_depth_to_gripper_z_model = None
+    machine.manager._validate_z_offset_sources(
+        LaserAutoCalibrationScope(
+            mode="shelf", side=laser_replay.SIDES["front"], shelf_idx=0
+        )
+    )
+
+
+async def test_a_learned_side_starts_and_follows_after_z_place_moves(
+    machine: _Machine,
+) -> None:
+    await _taught(machine)
+    machine.config = machine.config.model_copy(deep=True)
+    machine.config.robot.tool.parameters.Z_EXTENSION_PLACE += 1.0
+    _sync_patch_targets()
+
+    machine.manager._validate_z_offset_sources(LaserAutoCalibrationScope(mode="all"))
+    # The same move refuses a side whose model was never learned.
+    machine.config.robot.grid.scan.front_wall_depth_to_gripper_z_model.taught = None
+    with pytest.raises(ValueError, match="Z_EXTENSION_PLACE"):
+        machine.manager._validate_z_offset_sources(
+            LaserAutoCalibrationScope(mode="all")
+        )
+
+
+async def test_the_grip_edge_sweep_searches_around_the_depth_constant_with_no_datum(
+    machine: _Machine,
+) -> None:
+    await _taught(machine)
+    scan_config = machine.config.robot.grid.scan
+    front = laser_replay.SIDES["front"]
+    model = scan_config.front_wall_depth_to_gripper_z_model
+    analysis = laser_replay.build_analysis(MACHINE, "front_dec10", machine.tmp_path)
+    sample = GripEdgeSample(
+        shelf_idx=0,
+        cell_idx=0,
+        grab_x_mm=310.0,
+        grab_y_mm=35.6,
+        wall_depth_mm=105.0,
+        edge_z_mm=15.0,
+        target_z_mm=16.0,
+    )
+    sweep = AsyncMock(return_value=GripEdgeResult(samples=[sample]))
+
+    with patch.object(laser_module, "run_grip_edge_sweep", sweep):
+        (
+            _,
+            _,
+            shelf_intercepts,
+            cell_z_offsets,
+            gain,
+        ) = await machine.manager._derive_z_model_from_grip_edge(
+            machine.worker,
+            front,
+            analysis,
+            scan_config,
+            source_grid=machine.grid(),
+            z_model=model,
+        )
+
+    kwargs = sweep.call_args.kwargs
+    assert kwargs["intercept_mm"] == pytest.approx(
+        laser_module.z_offset_model_intercept_at_stage(
+            model=model, stage_extension_mm=48.0
+        )
+    )
+    assert kwargs["preferred_cells"] == set() and "check_preferred" not in kwargs
+    assert (cell_z_offsets, gain) == ({(0, 0): 16.0}, 1.0)
+    assert shelf_intercepts[0] == (pytest.approx(35.6), pytest.approx(16.0 - 105.0))
+
+
+async def _store_plate(barcode: str, shelf_idx: int, cell_idx: int) -> None:
+    async with AsyncSessionLocal() as session:
+        storage = StorageService(session)
+        await storage.create_item(barcode=barcode, name=barcode, dimensions=None)
+        await storage.add_item_location(
+            barcode, StorageModuleSide.FRONT, shelf_idx, cell_idx
+        )
+
+
+async def _front_locations() -> list[tuple[int, int]]:
+    async with AsyncSessionLocal() as session:
+        rows = await session.execute(
+            select(ItemLocation.shelf_idx, ItemLocation.cell_idx).where(
+                ItemLocation.side == "front_module"
+            )
+        )
+    return sorted((int(shelf_idx), int(cell_idx)) for shelf_idx, cell_idx in rows.all())
+
+
+@pytest.fixture
+async def front_plates(seeded_db):
+    async def clear() -> None:
+        async with AsyncSessionLocal() as session:
+            await session.execute(
+                delete(ItemLocation).where(ItemLocation.side == "front_module")
+            )
+            await session.execute(
+                delete(Item).where(Item.barcode.like("layout-plate-%"))
+            )
+            await session.commit()
+
+    await clear()
+    await _store_plate("layout-plate-a", 1, 1)
+    await _store_plate("layout-plate-b", 6, 2)
+    yield
+    await clear()
+
+
+def _front_without_shelves(machine: _Machine, *shelves: int):
+    analysis = laser_replay.build_analysis(MACHINE, "front_dec10", machine.tmp_path)
+    analysis.shelves = [
+        shelf for shelf in analysis.shelves if int(shelf.shelf_idx) not in shelves
+    ]
+    return analysis
+
+
+async def _front_only_run(machine: _Machine, analysis) -> None:
+    async def run_requested_scope(worker, _scope) -> None:
+        await machine.manager._persist_completed_results(
+            worker,
+            [_CompletedSideResult(side=laser_replay.SIDES["front"], analysis=analysis)],
+        )
+
+    with (
+        patch.object(machine.manager, "_validate_requested_scope_config"),
+        patch.object(machine.manager, "_run_requested_scope", run_requested_scope),
+    ):
+        await machine.manager.ensure_session_started(
+            machine.worker,
+            LaserAutoCalibrationScope(mode="side", side=laser_replay.SIDES["front"]),
+        )
+        await machine.manager._task
+
+
+async def test_a_changed_layout_starts_the_side_empty_and_unsized(
+    machine: _Machine, front_plates
+) -> None:
+    await _taught(machine)
+    assert await _front_locations() == [(1, 1), (6, 2)]
+
+    # The operator took two shelves out of the front.
+    await _front_only_run(machine, _front_without_shelves(machine, 4, 5))
+
+    snapshot = machine.manager._snapshot
+    report = snapshot.change_report.sides[0]
+    assert (
+        snapshot.state,
+        report.layout_changed,
+        report.cleared_item_location_count,
+    ) == ("completed", True, 2)
+    assert await _front_locations() == []
+    front = _cells(machine.grid(), laser_replay.SIDES["front"])
+    assert all(
+        cell.dimensions == UNSIZED and cell.item is None for cell in front.values()
+    )
+    assert CellStatus.OCCUPIED not in {cell.status for cell in front.values()}
+
+
+async def test_a_failed_commit_puts_the_cleared_item_locations_back(
+    machine: _Machine, front_plates
+) -> None:
+    await _taught(machine)
+    before = machine.grid().model_dump()
+
+    with patch.object(
+        apply_runner,
+        "_install_applied_grid",
+        AsyncMock(side_effect=OSError("read-only")),
+    ):
+        await _front_only_run(machine, _front_without_shelves(machine, 4, 5))
+
+    assert machine.manager._snapshot.state == "failed"
+    assert await _front_locations() == [(1, 1), (6, 2)]
+    assert machine.grid().model_dump() == before
+
+
+async def test_one_missed_cell_keeps_the_layout_and_its_items(
+    machine: _Machine, front_plates
+) -> None:
+    await _taught(machine)
+    analysis = laser_replay.build_analysis(MACHINE, "front_dec10", machine.tmp_path)
+    shelf = next(shelf for shelf in analysis.shelves if int(shelf.shelf_idx) == 3)
+    shelf.cells = shelf.cells[1:]
+
+    await _front_only_run(machine, analysis)
+
+    report = machine.manager._snapshot.change_report.sides[0]
+    assert (report.layout_changed, report.cleared_item_location_count) == (False, 0)
+    assert len(report.removed_cells) == 1
+    assert await _front_locations() == [(1, 1), (6, 2)]

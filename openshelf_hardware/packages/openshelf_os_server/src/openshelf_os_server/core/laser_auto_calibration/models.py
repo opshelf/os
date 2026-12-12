@@ -4,7 +4,6 @@ from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 import logging
-from pathlib import Path
 import re
 from typing import Any, Literal
 
@@ -12,7 +11,7 @@ from pydantic import BaseModel, Field
 
 from openshelf_os import laser_calibration as laser_module
 from openshelf_os.common import resolve_grid_path
-from openshelf_os.laser_calibration.apply_plan import SideApplyPlan, SideChangeReport
+from openshelf_os.laser_calibration.apply_plan import SideChangeReport
 from openshelf_os.laser_calibration.scan import ScanBounds
 from openshelf_os.storage import StorageModuleSide
 from openshelf_os.robot.worker import RobotWorker
@@ -73,42 +72,6 @@ class LaserAutoCalibrationCell(BaseModel):
     wall_depth_mm: float | None = None
 
 
-class LaserAutoCalibrationReferenceOffsetSample(BaseModel):
-    shelf_idx: int
-    cell_idx: int
-    manual_x_mm: float
-    manual_y_mm: float
-    detected_x_mm: float
-    detected_y_mm: float
-    delta_x_mm: float
-    delta_y_mm: float
-    wall_depth_mm: float | None = None
-    derived_intercept_mm: float | None = None
-
-
-class LaserAutoCalibrationReferenceOffset(BaseModel):
-    """Offset derived from the hand-calibrated cells a run used as its reference frame."""
-
-    side: StorageModuleSide
-    offset_x_mm: float
-    offset_y_mm: float
-    spread_x_mm: float
-    spread_y_mm: float
-    sample_count: int
-    intercept_mm: float | None = None
-    slope_per_mm: float = 0.0
-    configured_offset_x_mm: float | None = None
-    configured_offset_y_mm: float | None = None
-    applied: bool = False
-    persisted: bool = False
-    samples: list[LaserAutoCalibrationReferenceOffsetSample] = Field(default_factory=list)
-    skipped: list[str] = Field(default_factory=list)
-    # "consensus": the xy offset is the median over the stored grid; "manual": the hand-set cells.
-    method: str = "manual"
-    consensus_sample_count: int = 0
-    movers: list[str] = Field(default_factory=list)
-
-
 class LaserAutoCalibrationGripperSample(BaseModel):
     side: StorageModuleSide
     shelf_idx: int
@@ -122,7 +85,7 @@ class LaserAutoCalibrationGripperSample(BaseModel):
 
 
 class LaserAutoCalibrationGripperResult(BaseModel):
-    """The gripper open position measured at each side's hand-calibrated reference cell."""
+    """The gripper open position measured at one calibrated empty-tray cell per side."""
 
     previous_open_position: int
     open_position: int | None = None
@@ -156,37 +119,15 @@ class LaserAutoCalibrationErrorRef(BaseModel):
     correlation_id: str | None = None
 
 
-LaserAutoCalibrationDecision = Literal["apply", "reteach", "discard"]
-
-
 class LaserAutoCalibrationChangeReport(BaseModel):
-    """What a full-side apply changes on each scanned side, and where its decision stands."""
+    """What a full-side apply did on each scanned side. Informational: nothing waits on it."""
 
-    # "pending": held for the operator; "applied": the grid follows the scan; "retaught": the
-    # follow-mode sides re-taught their constants from the grid instead; "discarded": nothing
-    # was written.
-    outcome: Literal["pending", "applied", "retaught", "discarded"]
-    # Whether the planned result needed the operator's decision.
-    decision_required: bool
-    # What the decision route accepts for this result; empty once it is no longer pending.
-    offered_decisions: list[LaserAutoCalibrationDecision] = Field(default_factory=list)
-    # One entry per scanned side, in scan order: the plan committed, or the one waiting.
+    # One entry per side whose plan was applied, in scan order.
     sides: list[SideChangeReport] = Field(default_factory=list)
 
 
-class LaserAutoCalibrationDecisionRefused(Exception):
-    """A decision the pending result cannot take; `code` is the API error code."""
-
-    def __init__(self, code: str) -> None:
-        super().__init__(code)
-        self.code = code
-
-
 class LaserAutoCalibrationSnapshot(BaseModel):
-    # "awaiting_decision" is terminal: the run is over and its result waits for the decision route.
-    state: Literal[
-        "idle", "starting", "running", "applying", "completed", "failed", "cancelled", "awaiting_decision"
-    ] = "idle"
+    state: Literal["idle", "starting", "running", "applying", "completed", "failed", "cancelled"] = "idle"
     session_id: str | None = None
     run_id: str | None = None
     requested_scope: LaserAutoCalibrationScope = Field(default_factory=LaserAutoCalibrationScope)
@@ -207,7 +148,6 @@ class LaserAutoCalibrationSnapshot(BaseModel):
     shelf_edges: list[LaserAutoCalibrationShelfEdge] = Field(default_factory=list)
     shelf_candidates: list[LaserAutoCalibrationCandidate] = Field(default_factory=list)
     detected_cells: list[LaserAutoCalibrationCell] = Field(default_factory=list)
-    reference_offset_results: list[LaserAutoCalibrationReferenceOffset] = Field(default_factory=list)
     gripper_open_position: LaserAutoCalibrationGripperResult | None = None
     change_report: LaserAutoCalibrationChangeReport | None = None
     error: str | None = None
@@ -230,26 +170,6 @@ class _SideState:
 class _CompletedSideResult:
     side: StorageModuleSide
     analysis: Any
-
-
-@dataclass
-class _PendingApply:
-    """A planned full-side apply: committed at once, or held while the operator decides.
-
-    The plans were computed against `source_grid`; the fingerprint is how a later commit knows
-    the grid file is still that grid. Both plan sets come from the same analyses and, in
-    grip-edge mode, the same measured depth, so a decision needs neither again.
-    """
-
-    session_id: str | None
-    grid_path: Path
-    grid_fingerprint: str
-    source_grid: Any
-    # Scanned sides in scan order.
-    plans: dict[StorageModuleSide, SideApplyPlan]
-    # The follow-mode sides planned again in teach mode; None when there is none, or one of
-    # them cannot be taught.
-    reteach_plans: dict[StorageModuleSide, SideApplyPlan] | None = None
 
 
 def _get_timestamp() -> str:
@@ -447,18 +367,13 @@ __all__ = [
     "LaserAutoCalibrationShelfEdge",
     "LaserAutoCalibrationCandidate",
     "LaserAutoCalibrationCell",
-    "LaserAutoCalibrationReferenceOffsetSample",
-    "LaserAutoCalibrationReferenceOffset",
     "LaserAutoCalibrationGripperSample",
     "LaserAutoCalibrationGripperResult",
     "LaserAutoCalibrationScope",
-    "LaserAutoCalibrationDecision",
     "LaserAutoCalibrationChangeReport",
-    "LaserAutoCalibrationDecisionRefused",
     "LaserAutoCalibrationSnapshot",
     "_SideState",
     "_CompletedSideResult",
-    "_PendingApply",
     "_get_timestamp",
     "_build_default_scans_dir",
     "_side_to_module_name",

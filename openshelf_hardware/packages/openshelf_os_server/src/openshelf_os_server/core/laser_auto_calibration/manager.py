@@ -7,7 +7,6 @@ from pathlib import Path
 
 from .models import *
 from .models import LaserAutoCalibrationError, LaserAutoCalibrationErrorRef
-from .apply_runner import _change_report, _grid_fingerprint
 from .scope_runner import ScopeRunnerMixin
 from .scan_runner import ScanRunnerMixin
 from .apply_runner import ApplyRunnerMixin
@@ -32,7 +31,6 @@ class LaserAutoCalibrationManager(
         self._task: asyncio.Task[None] | None = None
         self._snapshot = LaserAutoCalibrationSnapshot(updated_at=_get_timestamp())
         self._side_states: dict[str, _SideState] = {}
-        self._reference_offset_entries: list[LaserAutoCalibrationReferenceOffset] = []
         self._active_worker: RobotWorker | None = None
         self._abort_requested = False
         # Set once abort()'s direct stop has returned; the abort home waits for it so that stop
@@ -46,10 +44,6 @@ class LaserAutoCalibrationManager(
         self._motion_diagnostic_correlation_id: str | None = None
         # Scan run directory, set only while a scan is in progress.
         self._run_dir: Path | None = None
-        # A full-side result held for the operator's decision; a new session drops it.
-        self._pending_apply: _PendingApply | None = None
-        # Set while a decision commits, which counts as a running calibration.
-        self._deciding = False
 
     async def get_snapshot(self) -> LaserAutoCalibrationSnapshot:
         async with self._lock:
@@ -65,9 +59,6 @@ class LaserAutoCalibrationManager(
         self._validate_requested_scope_config(requested_scope, worker)
 
         async with self._lock:
-            if self._deciding is True:
-                raise RuntimeError("A laser auto calibration result is being applied")
-
             if self._task is not None and self._task.done() is False:
                 if self._snapshot.requested_scope.model_dump() != requested_scope.model_dump():
                     raise RuntimeError("Laser auto calibration is already running with a different scope")
@@ -76,13 +67,11 @@ class LaserAutoCalibrationManager(
 
             started_at = _get_timestamp()
             self._side_states = {}
-            self._reference_offset_entries = []
             self._active_worker = worker
             self._abort_requested = False
             self._abort_stop_done = None
             self._stopped_by_emergency = False
             self._run_dir = None
-            self._pending_apply = None
             self._snapshot = LaserAutoCalibrationSnapshot(
                 state="starting",
                 session_id=uuid4().hex,
@@ -145,68 +134,7 @@ class LaserAutoCalibrationManager(
 
     async def is_active(self) -> bool:
         async with self._lock:
-            return self._deciding is True or (self._task is not None and self._task.done() is False)
-
-    async def decide(
-        self,
-        worker: RobotWorker,
-        session_id: str,
-        decision: LaserAutoCalibrationDecision,
-    ) -> LaserAutoCalibrationSnapshot:
-        """Commit, re-teach or drop the full-side result held for the operator's decision.
-
-        Every refusal is raised before anything is written, and the held result stays for
-        another decision. A commit that fails ends the session failed with the files rolled back.
-        """
-        async with self._lock:
-            pending = self._pending_apply
-
-            if pending is None or self._deciding is True or self._snapshot.state != "awaiting_decision":
-                raise LaserAutoCalibrationDecisionRefused("laser_calibration_decision_not_pending")
-
-            if session_id != pending.session_id:
-                raise LaserAutoCalibrationDecisionRefused("laser_calibration_decision_session_mismatch")
-
-            if decision == "reteach" and pending.reteach_plans is None:
-                raise LaserAutoCalibrationDecisionRefused("laser_calibration_decision_not_offered")
-
-            # The plans keep the cells of the grid they were made from: committing them over a
-            # grid edited since would undo that edit. Dropping them writes nothing.
-            if decision != "discard" and _grid_fingerprint(pending.grid_path) != pending.grid_fingerprint:
-                raise LaserAutoCalibrationDecisionRefused("laser_calibration_grid_changed")
-
-            self._pending_apply = None
-            self._deciding = True
-
-        try:
-            if decision == "discard":
-                await self._update_snapshot(change_report=_change_report(pending, pending.plans, "discarded"))
-                await self._set_terminal_state("cancelled", None)
-            else:
-                await self._update_snapshot(state="applying", current_stage="apply")
-                await self._commit_pending_apply(
-                    worker,
-                    pending,
-                    pending.plans if decision == "apply" else {**pending.plans, **(pending.reteach_plans or {})},
-                    "applied" if decision == "apply" else "retaught",
-                )
-                await self._set_terminal_state("completed", None)
-        except Exception as exc:
-            logger.error("laser_auto_calibration_decision_failed", extra={"decision": decision}, exc_info=exc)
-            # Nothing moved: the files are rolled back and no axis is owed a home. The held
-            # result is gone, so the report must stop offering decisions.
-            report = self._snapshot.change_report
-            await self._update_snapshot(
-                change_report=None
-                if report is None
-                else report.model_copy(update={"outcome": "discarded", "offered_decisions": []})
-            )
-            await self._set_terminal_state("failed", failure_detail(exc, "laser_calibration_failed")[1])
-            raise
-        finally:
-            self._deciding = False
-
-        return await self.get_snapshot()
+            return self._task is not None and self._task.done() is False
 
     def _set_motion_diagnostic_context(
         self,
@@ -272,10 +200,7 @@ class LaserAutoCalibrationManager(
                     logger.warning("laser_auto_calibration_abort_interrupted_step", exc_info=True)
                     await self._finish_abort(worker)
                     return
-            # A result held for the operator's decision ends the run without being written.
-            await self._set_terminal_state(
-                "awaiting_decision" if self._pending_apply is not None else "completed", None
-            )
+            await self._set_terminal_state("completed", None)
         except asyncio.CancelledError:
             # Cancelled before the scope ran or after it finished: none of its motion is in flight.
             await _absorb_cancellation()

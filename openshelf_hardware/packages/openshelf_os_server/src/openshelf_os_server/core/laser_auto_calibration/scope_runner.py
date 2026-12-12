@@ -121,39 +121,6 @@ def _build_single_shelf_scan_config(scan_config: Any) -> Any:
     copied_scan_config.shelf_hole_probe_y_offsets_mm = [opening_center_offset_mm]
     return copied_scan_config
 
-def _scope_derives_from_the_datum(requested_scope: LaserAutoCalibrationScope) -> bool:
-    """Whether this run's scan holds the bottom-left datum it would re-frame from.
-
-    Delegates to the package so the validation and apply steps share one rule: a full-module or
-    side scan derives (from all manual cells), a shelf-0 or cell-0:0 rescan derives from that
-    opening, and a rescan of any other opening has no datum to work from.
-    """
-    return (
-        laser_module.select_datum_derivation_scope(
-            mode=requested_scope.mode,
-            shelf_idx=requested_scope.shelf_idx,
-            cell_idx=requested_scope.cell_idx,
-        )
-        is not None
-    )
-
-
-def _follows_taught_constants(config: Any, side: StorageModuleSide) -> bool:
-    """Whether the side's run applies its taught constants and so needs no hand-set datum.
-
-    Both constants must be taught and valid for the configured geometry. The grip-edge sweep
-    still anchors its depth on the datum, so it keeps the datum's checks.
-    """
-    scan_config = config.robot.grid.scan
-
-    if _z_stall_requested(scan_config) is True:
-        return False
-
-    taught = _configured_taught_status(scan_config, side, config.robot.tool.parameters)
-
-    return taught.xy_taught is True and taught.z_taught is True
-
-
 def _validate_laser_auto_calibration_config(
     *,
     scan_config: Any,
@@ -169,11 +136,8 @@ def _validate_laser_auto_calibration_config(
     if back_bounds is None:
         back_bounds = _build_bounds_for_side(scan_config, StorageModuleSide.BACK)
 
-    # The configured offset is required even for a run that re-derives it: `derive_reference_offsets`
-    # predicts the manual cells' detected positions from it, and refuses without one because at a
-    # ~105mm opening pitch predicting from zero matches the neighbouring opening. Checking it here
-    # turns a request that can never succeed into a refusal before any motion, instead of a failure
-    # after a full side scan.
+    # Every scope applies the configured laser-to-gripper correction, and an unlearned side also
+    # predicts its grid's openings from it, so a side without one is refused before any motion.
     if requested_scope.mode == "all" or requested_scope.mode == "both":
         laser_module.validate_scan_bounds(front_bounds, "front scan bounds")
         laser_module.validate_scan_bounds(back_bounds, "back scan bounds")
@@ -185,6 +149,8 @@ def _validate_laser_auto_calibration_config(
             scan_config=scan_config,
             side=StorageModuleSide.BACK,
         )
+        for side in (StorageModuleSide.FRONT, StorageModuleSide.BACK):
+            laser_module.require_scan_xy_correction(scan_config=scan_config, side=side)
         return
 
     if requested_scope.side == StorageModuleSide.FRONT:
@@ -194,14 +160,10 @@ def _validate_laser_auto_calibration_config(
                 scan_config=scan_config,
                 side=StorageModuleSide.FRONT,
             )
-        elif _scope_derives_from_the_datum(requested_scope):
-            # A shelf/cell rescan that re-frames from the datum predicts its matches from the
-            # configured offset exactly like a full-side run, so a request with none configured
-            # can never succeed and is refused here rather than after the scan.
-            laser_module.require_scan_xy_correction(
-                scan_config=scan_config,
-                side=StorageModuleSide.FRONT,
-            )
+        laser_module.require_scan_xy_correction(
+            scan_config=scan_config,
+            side=StorageModuleSide.FRONT,
+        )
         return
 
     if requested_scope.side == StorageModuleSide.BACK:
@@ -211,11 +173,10 @@ def _validate_laser_auto_calibration_config(
                 scan_config=scan_config,
                 side=StorageModuleSide.BACK,
             )
-        elif _scope_derives_from_the_datum(requested_scope):
-            laser_module.require_scan_xy_correction(
-                scan_config=scan_config,
-                side=StorageModuleSide.BACK,
-            )
+        laser_module.require_scan_xy_correction(
+            scan_config=scan_config,
+            side=StorageModuleSide.BACK,
+        )
 
 
 class ScopeRunnerMixin:
@@ -234,8 +195,7 @@ class ScopeRunnerMixin:
             back_bounds=back_bounds,
         )
 
-        self._validate_reference_datum_cells(requested_scope, worker)
-        self._validate_z_offset_sources(requested_scope, worker)
+        self._validate_z_offset_sources(requested_scope)
 
         if requested_scope.include_gripper_calibration is True and (
             get_root_config().robot.tool.gripper.object_detection_enabled is not True
@@ -245,38 +205,20 @@ class ScopeRunnerMixin:
                 "robot.tool.gripper.object_detection_enabled turns off on this machine"
             )
 
-    def _validate_z_offset_sources(
-        self,
-        requested_scope: LaserAutoCalibrationScope,
-        worker: RobotWorker | None,
-    ) -> None:
-        """Fail before any motion when a side's z offsets could not be resolved at the apply.
+    def _validate_z_offset_sources(self, requested_scope: LaserAutoCalibrationScope) -> None:
+        """Fail before any motion when a side or module run could not set its cells' depth.
 
-        A full-side apply needs a z source: the probe, a hand-calibrated cell whose z was saved
-        with its stage extension recorded, or a configured model still pinned to the live
-        Z_EXTENSION_PLACE. Stage extension drift is only refused for a stamp too far to carry,
-        as the apply does; it carries every other source to the live stage. That carry check
-        covers every scope that derives from the datum (with or without the probe, which reads
-        the same datum), limited to the cells the scope derives from. Shelf and cell rescans keep
-        the existing z when nothing resolves, so the z source itself is only required for side
-        and module scopes without the probe.
+        Each side needs a depth model: a learned constant, or a configured model (also what the
+        z stall probe searches around). A learned constant is carried to the live geometry, so
+        only its plausibility is checked; an unlearned configured model must also be pinned to
+        the live Z_EXTENSION_PLACE, since the run falls back to it when the grid cannot teach.
+        Shelf and cell rescans keep the existing z when a side has no model.
         """
-        derivation_scope = laser_module.select_datum_derivation_scope(
-            mode=requested_scope.mode,
-            shelf_idx=requested_scope.shelf_idx,
-            cell_idx=requested_scope.cell_idx,
-        )
-
-        if derivation_scope is None:
+        if requested_scope.mode not in ("all", "both", "side"):
             return
 
         config = get_root_config()
         scan_config = config.robot.grid.scan
-        needs_z_source = (
-            requested_scope.mode in ("all", "both", "side")
-            and _z_stall_requested(scan_config) is not True
-        )
-        grid = _get_worker_grid(worker)
         z_place_value = getattr(config.robot.tool.parameters, "Z_EXTENSION_PLACE", None)
         sides: list[StorageModuleSide] = (
             [StorageModuleSide.FRONT, StorageModuleSide.BACK]
@@ -284,136 +226,34 @@ class ScopeRunnerMixin:
             else ([requested_scope.side] if requested_scope.side is not None else [])
         )
         problems: list[str] = []
-        missing_source = False
 
         for side in sides:
             side_name = "front" if side == StorageModuleSide.FRONT else "back"
-            stage_extension_value = getattr(
-                config.robot.tool.parameters, _side_to_stage_extension_param_name(side), None
-            )
-
-            if _follows_taught_constants(config, side) is True:
-                # The taught model is the z source; only its fit to the live z place is checked.
-                model = laser_module.get_wall_depth_to_gripper_z_model(scan_config=scan_config, side=side)
-
-                try:
-                    laser_module.require_plausible_z_model(model=model, side=side)
-
-                    if z_place_value is not None:
-                        laser_module.require_z_offset_model_matches_z_place(
-                            model=model,
-                            side=side,
-                            z_place_mm=float(z_place_value),
-                            tolerance_mm=float(Z_OFFSET_MODEL_PARAM_TOLERANCE_MM),
-                        )
-                except ValueError as exc:
-                    problems.append(str(exc).rstrip("."))
-
-                continue
-
-            try:
-                has_stamped_datum = grid is not None and laser_module.check_stamped_reference_carry(
-                    grid=grid,
-                    side=side,
-                    stage_extension_mm=None if stage_extension_value is None else float(stage_extension_value),
-                    shelf_idx=derivation_scope[0],
-                    cell_idx=derivation_scope[1],
-                )
-            except ValueError as exc:
-                problems.append(str(exc).rstrip("."))
-                continue
-
-            if has_stamped_datum is True or needs_z_source is False:
-                continue
-
             model = laser_module.get_wall_depth_to_gripper_z_model(scan_config=scan_config, side=side)
 
             if model is None:
-                missing_source = True
                 problems.append(
-                    f"the {side_name} module has no z source: no hand-calibrated cell with its stage "
-                    f"extension recorded and no robot.grid.scan.{side_name}_wall_depth_to_gripper_z_model"
+                    f"the {side_name} module has no robot.grid.scan.{side_name}_wall_depth_to_gripper_z_model"
                 )
                 continue
 
             try:
                 laser_module.require_plausible_z_model(model=model, side=side)
-            except ValueError as exc:
-                # A stamped datum or the probe re-derives the intercept, so either is a way out.
-                missing_source = True
-                problems.append(str(exc).rstrip("."))
-                continue
 
-            if z_place_value is not None:
-                try:
+                taught = _configured_taught_status(scan_config, side, config.robot.tool.parameters)
+
+                if taught.z_taught is False and z_place_value is not None:
                     laser_module.require_z_offset_model_matches_z_place(
                         model=model,
                         side=side,
                         z_place_mm=float(z_place_value),
                         tolerance_mm=float(Z_OFFSET_MODEL_PARAM_TOLERANCE_MM),
                     )
-                except ValueError as exc:
-                    missing_source = True
-                    problems.append(str(exc).rstrip("."))
+            except ValueError as exc:
+                problems.append(str(exc).rstrip("."))
 
         if len(problems) > 0:
-            # The probe reads the same datum, so it is only a way out when a side lacks a source,
-            # never for a stamp too far to carry.
-            probe_hint = ", or enable the z stall probe" if missing_source is True else ""
-            raise ValueError(
-                f"auto calibration cannot resolve cell z offsets: {'; '.join(problems)}. In cell calibration "
-                "extend the stage to the shelf extension, jog the bottom-left reference cell's z onto the "
-                f"tray and save it (the stage extension is recorded only when the z changes){probe_hint}, "
-                "then re-run"
-            )
-
-    def _validate_reference_datum_cells(
-        self,
-        requested_scope: LaserAutoCalibrationScope,
-        worker: RobotWorker | None,
-    ) -> None:
-        """Fail before any motion unless every untaught side in scope carries the hand-calibrated datum.
-
-        The bottom-left cell of an untaught side is the frame every derived offset is measured
-        from, so a run that cannot use it has nothing to calibrate against and must not start. A
-        side whose constants are taught applies them and needs no datum.
-        """
-        config = get_root_config()
-        grid = _get_worker_grid(worker)
-
-        if grid is None:
-            raise ValueError(
-                "auto calibration needs the storage grid to check the hand-calibrated bottom-left "
-                "reference cells, and the robot has none loaded"
-            )
-
-        sides: list[StorageModuleSide] = (
-            [StorageModuleSide.FRONT, StorageModuleSide.BACK]
-            if requested_scope.mode in ("all", "both")
-            else ([requested_scope.side] if requested_scope.side is not None else [])
-        )
-        missing: list[str] = []
-
-        for side in sides:
-            if (
-                _follows_taught_constants(config, side) is True
-                or laser_module.select_reference_datum_cell(grid=grid, side=side) is not None
-            ):
-                continue
-
-            side_name = "front" if side == StorageModuleSide.FRONT else "back"
-            missing.append(
-                f"the {side_name} module's bottom-left cell ("
-                f"{laser_module.REFERENCE_DATUM_SHELF_IDX}:{laser_module.REFERENCE_DATUM_CELL_IDX})"
-            )
-
-        if len(missing) > 0:
-            raise ValueError(
-                "auto calibration frames every offset from the hand-calibrated bottom-left cell "
-                f"of each side, and these are missing or not marked manual: {', '.join(missing)}; "
-                "precalibrate each one in cell calibration and tick 'keep manual' when saving it, "
-                "then re-run"
-            )
+            raise ValueError(f"auto calibration cannot set cell depths: {'; '.join(problems)}")
 
     async def _run_requested_scope(
         self,
@@ -474,8 +314,7 @@ class ScopeRunnerMixin:
         include_gripper_calibration: bool = False,
     ) -> None:
         if include_gripper_calibration is True:
-            # Before the grip-edge sweep: a wrong open position gives the datum no grip there,
-            # which refuses the whole run.
+            # Before the grip-edge sweep: a wrong open position gives no cell a steady grip.
             await self._run_gripper_open_position_calibration(
                 worker, [StorageModuleSide.BACK, StorageModuleSide.FRONT]
             )

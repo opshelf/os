@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 from contextlib import suppress
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any
 
 from .models import *
 from .models import LaserAutoCalibrationErrorRef
@@ -168,27 +168,16 @@ class SnapshotRunnerMixin:
 
     async def _set_terminal_state(
         self,
-        state: Literal["completed", "failed", "cancelled", "awaiting_decision"],
+        state: Literal["completed", "failed", "cancelled"],
         error: str | None,
         *,
         error_detail: LaserAutoCalibrationErrorRef | None = None,
     ) -> None:
-        updates: dict[str, Any] = {}
-
-        # A run that ends any other way, e.g. aborted just after holding its result, drops it.
-        if state != "awaiting_decision" and getattr(self, "_pending_apply", None) is not None:
-            self._pending_apply = None
-            report = self._snapshot.change_report
-            updates["change_report"] = (
-                None if report is None else report.model_copy(update={"outcome": "discarded", "offered_decisions": []})
-            )
-
         await self._update_snapshot(
             state=state,
             current_stage=state,
             error=error,
             error_detail=error_detail,
-            **updates,
         )
 
     async def _update_snapshot(self, **updates: Any) -> None:

@@ -7,7 +7,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from openshelf_os.common import AxisCoordinate
-from openshelf_os.storage import StorageModuleCellLocation
+from openshelf_os.storage import CellStatus, StorageModuleCellLocation
 
 from .models import *
 
@@ -35,20 +35,20 @@ async def calibrate_gripper_open_position(
     *,
     should_abort: Callable[[], bool] | None = None,
 ) -> LaserAutoCalibrationGripperResult:
-    """Set robot.tool.gripper.open_position from where each side's hand-calibrated reference tray
-    stops the fingers splayed fully open, at that cell's own z.
+    """Set robot.tool.gripper.open_position from where one tray on each side stops the fingers
+    splayed fully open, at that cell's own z (`gripper_probe_cell`).
 
     open_position is one drive register for both sides, so the side whose hole stops the fingers
     widest sets it. The new value goes live, is checked with one more splay per side, and is only
     then persisted; a side without a steady grip (an empty cell, a multi-item bin) is skipped, and
     without any measurement or a failed check the drive keeps its previous value. When a side that
-    has a reference cell was not measured, the value only moves more open than the previous one.
+    has such a cell was not measured, the value only moves more open than the previous one.
     """
     tool = worker._robot._tool
     grid = worker._robot._grid
     previous = int(tool._gs.open_position)
     result = LaserAutoCalibrationGripperResult(previous_open_position=previous)
-    measured = await _measure_reference_sides(tool, grid, sides, result, should_abort)
+    measured = await _measure_sides(tool, grid, sides, result, should_abort)
     open_position = None
 
     if len(measured) > 0:
@@ -57,7 +57,7 @@ async def calibrate_gripper_open_position(
         unmeasured = [
             _side_to_short_name(side)
             for side in (StorageModuleSide.FRONT, StorageModuleSide.BACK)
-            if side not in measured_sides and laser_module.select_reference_datum_cell(grid=grid, side=side) is not None
+            if side not in measured_sides and gripper_probe_cell(grid, side) is not None
         ]
 
         if unmeasured and open_position >= previous:
@@ -114,7 +114,33 @@ async def calibrate_gripper_open_position(
     return result
 
 
-async def _measure_reference_sides(
+def gripper_probe_cell(grid, side: StorageModuleSide) -> tuple[int, Any] | None:
+    """The side's lowest shelf's leftmost calibrated cell with a tray in it, or None.
+
+    An empty tray is preferred; a tray holding an item presents the same hole, but a multi-item
+    bin may not give a steady grip.
+    """
+    if grid is None:
+        return None
+
+    cells = [
+        (cell.status != CellStatus.AVAILABLE, int(shelf.shelf_idx), float(cell.calibration_point.x), int(cell.cell_idx), cell)
+        for shelf in grid.get_side(side)
+        for cell in shelf.cells
+        if cell.status in (CellStatus.AVAILABLE, CellStatus.OCCUPIED)
+        and cell.calibration_point is not None
+        and (float(cell.calibration_point.x), float(cell.calibration_point.y)) != (0.0, 0.0)
+    ]
+
+    if len(cells) == 0:
+        return None
+
+    _, shelf_idx, _, _, cell = min(cells, key=lambda entry: entry[:4])
+
+    return shelf_idx, cell
+
+
+async def _measure_sides(
     tool,
     grid,
     sides: list[StorageModuleSide],
@@ -125,13 +151,13 @@ async def _measure_reference_sides(
 
     for side in sides:
         side_name = _side_to_short_name(side)
-        datum = None if grid is None else laser_module.select_reference_datum_cell(grid=grid, side=side)
+        probe = gripper_probe_cell(grid, side)
 
-        if datum is None:
-            result.skipped.append(f"{side_name}: no hand-calibrated reference cell")
+        if probe is None:
+            result.skipped.append(f"{side_name}: no calibrated cell with a tray")
             continue
 
-        shelf_idx, cell = datum
+        shelf_idx, cell = probe
         location = StorageModuleCellLocation(side=side, shelf_idx=int(shelf_idx), cell_idx=int(cell.cell_idx))
         point = grid.get_cell_coordinate(location)
         coordinate = AxisCoordinate(
@@ -154,7 +180,7 @@ async def _measure_reference_sides(
         )
 
         if measurement.stop_position is None:
-            result.skipped.append(f"{side_name}: no steady grip at the reference cell")
+            result.skipped.append(f"{side_name}: no steady grip at {location.shelf_idx}:{location.cell_idx}")
             continue
 
         measured.append((sample, coordinate))

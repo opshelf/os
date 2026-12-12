@@ -32,7 +32,6 @@ from openshelf_os.storage import (
 	StorageModuleSide,
 )
 from openshelf_os.laser_calibration.grip_edge import probe_grip_at
-from openshelf_os.laser_calibration.reference_offsets import select_reference_datum_cell
 from openshelf_os.exceptions import (
 	ConfigError,
 	GripVerificationError,
@@ -49,14 +48,12 @@ from hardware.exceptions import MotorError as HardwareMotorError
 from openshelf_os_server.core.robot import get_robot_worker
 from openshelf_os_server.core.logging_config import correlation_id_var
 from openshelf_os_server.core.laser_auto_calibration import (
-	LaserAutoCalibrationDecision,
-	LaserAutoCalibrationDecisionRefused,
 	LaserAutoCalibrationGripperResult,
 	LaserAutoCalibrationScope,
 	LaserAutoCalibrationSnapshot,
 	get_laser_auto_calibration_manager,
 )
-from openshelf_os_server.core.laser_auto_calibration.gripper_runner import calibrate_gripper_open_position
+from openshelf_os_server.core.laser_auto_calibration.gripper_runner import calibrate_gripper_open_position, gripper_probe_cell
 from openshelf_os_server.core.manual_motion import manual_motion_guard
 from openshelf_os_server.core import tray_clear as tray_clear_check
 from openshelf_os_server.core.bin_storage import is_reserved_bin_location, reserved_bin_locations
@@ -1043,7 +1040,7 @@ async def save_laser_z_stall_setting(request: LaserZStallSetting) -> LaserZStall
 	"""Save the grip edge z setting.
 
 	Persists `robot.grid.scan.z_stall_anchor_enabled`. When enabled, every later automatic
-	calibration that holds the bottom-left reference cell steps each cell's z until the gripper
+	side or module calibration steps each cell's z until the gripper
 	grips it and sets the cell's z just past that edge. Returns `409` while automatic calibration runs. Does not move.
 	"""
 	await ensure_laser_auto_calibration_not_running()
@@ -1055,46 +1052,7 @@ async def save_laser_z_stall_setting(request: LaserZStallSetting) -> LaserZStall
 	return LaserZStallSetting(enabled=request.enabled)
 
 
-TERMINAL_LASER_AUTO_CALIBRATION_STATES = {"completed", "failed", "cancelled", "awaiting_decision"}
-
-
-class LaserAutoCalibrationDecisionRequest(BaseModel):
-	session_id: str
-	decision: LaserAutoCalibrationDecision
-
-
-@router.post(
-    "/laser/decision",
-    dependencies=[ROBOT_CONTROL],
-    response_model=LaserAutoCalibrationSnapshot,
-    summary="Decide on a held automatic calibration result",
-    responses=response_docs(errors=(401, 403, 409, 500, 503)),
-)
-async def decide_laser_auto_calibration(request: LaserAutoCalibrationDecisionRequest) -> LaserAutoCalibrationSnapshot:
-	"""Decide on a held automatic calibration result.
-
-	A side or module run whose result would change the grid sharply ends in
-	`awaiting_decision` with nothing written and its `change_report` on the snapshot.
-	`apply` saves the grid and constants as planned; `reteach` (offered only when a side
-	followed its taught constants) keeps the grid and re-teaches those sides' constants from
-	it; `discard` writes nothing and ends the session `cancelled`. Returns the snapshot. Does
-	not move. Returns `409` when no result is held, `session_id` is not the held run's, the
-	decision is not offered, or the storage grid file changed since the run planned it.
-	"""
-	worker = await get_robot_worker_or_503()
-	_ensure_ready(worker)
-
-	if getattr(worker, "_current_command", None) is not None:
-		raise api_error(status.HTTP_409_CONFLICT, "robot_busy", "")
-
-	manager = get_laser_auto_calibration_manager()
-
-	try:
-		return await manager.decide(worker, request.session_id, request.decision)
-	except LaserAutoCalibrationDecisionRefused as exc:
-		raise api_error(status.HTTP_409_CONFLICT, exc.code) from exc
-	except Exception as exc:
-		raise api_error(status.HTTP_500_INTERNAL_SERVER_ERROR, "laser_calibration_failed", "") from exc
+TERMINAL_LASER_AUTO_CALIBRATION_STATES = {"completed", "failed", "cancelled"}
 
 
 @router.get(
@@ -1132,16 +1090,16 @@ async def stream_laser_auto_calibration(
 	unsubscribes that client; use the abort endpoint to stop the session. Do not infer
 	cancellation from a closed connection. Optional scope parameters select cells or
 	both sides. `include_gripper_calibration=true`
-	(side and module runs only) first sets the gripper open position from each side's reference
-	cell, before the grip-edge sweep that depends on it. `hold_y_enabled=false` parks
-	Y on its brake between moves instead of holding it energised for the session. A side whose
-	xy correction and depth constant are taught for the live tool geometry applies them as
-	they are. Any other side frames its offsets from its hand-calibrated bottom-left cell, and
-	the run returns `400` before moving when that cell is missing or not marked manual, or
-	when a side or module run has no z source (z stall probe, a reference cell whose z was
-	saved with its stage extension, or a z model pinned to the live Z_EXTENSION_PLACE). A side
-	or module run whose result would change the grid sharply ends in `awaiting_decision`;
-	decide with `POST /api/calibration/laser/decision`.
+	(side and module runs only) first sets the gripper open position on one tray of each side,
+	before the grip-edge sweep that depends on it. `hold_y_enabled=false` parks
+	Y on its brake between moves instead of holding it energised for the session. Every run
+	applies each side's stored laser-to-gripper correction and depth constant; a side that
+	has not learned them yet learns them from its stored grid when it agrees with the scan.
+	No cell is a reference. A side or module run always ends with the scanned grid applied:
+	cells the scan did not find are removed unless an item or a tray home is there, and every
+	cell comes out unsized for the operator to size. The run returns `400` before moving only
+	when a side has no z source at all (a learned depth constant, a configured z model, or
+	the z stall probe) or an unlearned configured z model is pinned to another Z_EXTENSION_PLACE.
 	"""
 	requested_scope = _build_laser_auto_calibration_scope(
 		side,
@@ -1544,7 +1502,7 @@ async def grip_probe(request: GripProbeRequest) -> list[GripProbePoint]:
 
 class GripperOpenPositionRequest(BaseModel):
 	side: Optional[StorageModuleSide] = Field(
-		None, description="Measure at this side's reference cell only; omit to measure both sides."
+		None, description="Measure on this side only; omit to measure both sides."
 	)
 
 
@@ -1552,14 +1510,14 @@ class GripperOpenPositionRequest(BaseModel):
     "/gripper/open-position",
     dependencies=[ROBOT_CONTROL],
     response_model=LaserAutoCalibrationGripperResult,
-    summary="Measure and set the gripper open position at the reference cells",
+    summary="Measure and set the gripper open position on a tray of each side",
     responses=response_docs(errors=(400, 401, 403, 409, 500, 503)),
 )
 @serialize_calibration_state
 async def calibrate_gripper_open_position_route(request: GripperOpenPositionRequest) -> LaserAutoCalibrationGripperResult:
-	"""Measure and set the gripper open position at the reference cells.
+	"""Measure and set the gripper open position on a tray of each side.
 
-	At each side's hand-calibrated bottom-left cell, at its own z, the fingers splay fully open
+	At each side's lowest-shelf, leftmost calibrated cell holding an empty tray, at its own z, the fingers splay fully open
 	twice to read where the tray's hole stops them; the open position (gripper preset 1) is set
 	that many counts more open than the widest stop, checked with one more splay per side, and
 	saved to robot.tool.gripper.open_position without a restart. Moves hardware. A side without
@@ -1581,8 +1539,8 @@ async def calibrate_gripper_open_position_route(request: GripperOpenPositionRequ
 	grid = worker._robot._grid
 	sides = [StorageModuleSide.FRONT, StorageModuleSide.BACK] if request.side is None else [request.side]
 
-	if grid is None or not any(select_reference_datum_cell(grid=grid, side=side) is not None for side in sides):
-		raise api_error(status.HTTP_400_BAD_REQUEST, "reference_cell_missing", "")
+	if not any(gripper_probe_cell(grid, side) is not None for side in sides):
+		raise api_error(status.HTTP_400_BAD_REQUEST, "gripper_probe_cell_missing", "")
 
 	async with manual_motion_guard("calibration_gripper_open_position", worker=worker):
 		try:

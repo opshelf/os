@@ -1,4 +1,4 @@
-"""Setting the gripper open position from the reference cells' hole stops."""
+"""Setting the gripper open position from where one tray hole per side stops the fingers."""
 
 import asyncio
 import copy
@@ -22,22 +22,21 @@ from openshelf_os_server.core.laser_auto_calibration import gripper_runner
 RUNNER = "openshelf_os_server.core.laser_auto_calibration.gripper_runner"
 
 
-def _datum_grid() -> StorageGrid:
+def _tray_grid() -> StorageGrid:
 	grid = StorageGrid(filename="storage.json")
 
-	def datum(s: int) -> list[Shelf]:
+	def tray(s: int) -> list[Shelf]:
 		cell = Cell(
 			cell_idx=0,
 			status=CellStatus.OCCUPIED,
 			item=None,
 			calibration_point=CalibrationCoordinate(x=354.0, y=41.0, s=s, z_offset=12.0),
 			dimensions=Dimensions(length=400.0, width=26.0, height=30.0),
-			is_manual=True,
 		)
 		return [Shelf(shelf_idx=0, cells=[cell])]
 
-	grid.front_module = datum(0)
-	grid.back_module = datum(1)
+	grid.front_module = tray(0)
+	grid.back_module = tray(1)
 	return grid
 
 
@@ -106,7 +105,7 @@ class FakeConfig:
 
 
 async def _calibrate(drive: FakeDrive, tmp_path, sides: list[StorageModuleSide] | None = None):
-	worker = SimpleNamespace(_robot=SimpleNamespace(_tool=FakeTool(drive), _grid=_datum_grid(), reload_parameters=MagicMock()))
+	worker = SimpleNamespace(_robot=SimpleNamespace(_tool=FakeTool(drive), _grid=_tray_grid(), reload_parameters=MagicMock()))
 	save = MagicMock()
 
 	with (
@@ -167,10 +166,10 @@ async def test_a_back_only_run_may_still_open_further_than_the_previous_value(tm
 
 
 @pytest.mark.asyncio
-async def test_a_partial_run_may_narrow_when_the_other_side_has_no_reference_cell(tmp_path) -> None:
-	"""Only sides that have a reference cell count as unmeasured."""
+async def test_a_partial_run_may_narrow_when_the_other_side_has_no_tray_to_measure(tmp_path) -> None:
+	"""Only sides that have a calibrated cell with a tray count as unmeasured."""
 	drive = FakeDrive(stops={0: 14, 1: 20}, open_position=6)
-	worker = SimpleNamespace(_robot=SimpleNamespace(_tool=FakeTool(drive), _grid=_datum_grid(), reload_parameters=MagicMock()))
+	worker = SimpleNamespace(_robot=SimpleNamespace(_tool=FakeTool(drive), _grid=_tray_grid(), reload_parameters=MagicMock()))
 	worker._robot._grid.front_module = []
 
 	with (
@@ -239,10 +238,10 @@ async def _post_route(client: AsyncClient, drive: FakeDrive, grid: StorageGrid, 
 
 
 @pytest.mark.asyncio
-async def test_route_reports_a_side_without_a_reference_cell_and_measures_the_other(
+async def test_route_reports_a_side_without_a_tray_and_measures_the_other(
 	client: AsyncClient, tmp_path
 ) -> None:
-	grid = _datum_grid()
+	grid = _tray_grid()
 	grid.back_module = []
 
 	response = await _post_route(client, FakeDrive(stops={0: 14}), grid, tmp_path, {})
@@ -251,15 +250,45 @@ async def test_route_reports_a_side_without_a_reference_cell_and_measures_the_ot
 	body = response.json()
 	assert body["applied"] is True
 	assert [sample["stop_position"] for sample in body["samples"]] == [14]
-	assert body["skipped"] == ["back: no hand-calibrated reference cell"]
+	assert body["skipped"] == ["back: no calibrated cell with a tray"]
 
 
 @pytest.mark.asyncio
-async def test_route_refuses_when_no_requested_side_has_a_reference_cell(client: AsyncClient, tmp_path) -> None:
-	grid = _datum_grid()
+async def test_route_refuses_when_no_requested_side_has_a_tray(client: AsyncClient, tmp_path) -> None:
+	grid = _tray_grid()
 	grid.back_module = []
 
 	response = await _post_route(client, FakeDrive(stops={0: 14}), grid, tmp_path, {"side": "back_module"})
 
 	assert response.status_code == 400
-	assert response.json()["detail"]["code"] == "reference_cell_missing"
+	assert response.json()["detail"]["code"] == "gripper_probe_cell_missing"
+
+
+def test_the_probe_cell_is_the_lowest_leftmost_empty_tray_and_no_cell_needs_to_be_hand_set() -> None:
+	grid = StorageGrid(filename="storage.json")
+
+	def cell(cell_idx: int, x: float, status: CellStatus) -> Cell:
+		return Cell(
+			cell_idx=cell_idx,
+			status=status,
+			item=None,
+			calibration_point=CalibrationCoordinate(x=x, y=41.0, s=0, z_offset=12.0),
+			dimensions=Dimensions(length=0.0, width=0.0, height=0.0),
+		)
+
+	grid.front_module = [
+		Shelf(shelf_idx=1, cells=[cell(0, 100.0, CellStatus.AVAILABLE)]),
+		Shelf(
+			shelf_idx=0,
+			cells=[
+				cell(0, 120.0, CellStatus.OCCUPIED),
+				cell(1, 250.0, CellStatus.AVAILABLE),
+				cell(2, 180.0, CellStatus.DISABLED),
+				cell(3, 200.0, CellStatus.AVAILABLE),
+			],
+		),
+	]
+	grid.back_module = [Shelf(shelf_idx=0, cells=[cell(0, 300.0, CellStatus.OCCUPIED)])]
+
+	assert gripper_runner.gripper_probe_cell(grid, StorageModuleSide.FRONT)[1].cell_idx == 3
+	assert gripper_runner.gripper_probe_cell(grid, StorageModuleSide.BACK)[1].cell_idx == 0
