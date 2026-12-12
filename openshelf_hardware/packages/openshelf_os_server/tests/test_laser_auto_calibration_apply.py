@@ -9,9 +9,11 @@ item locations included.
 
 from __future__ import annotations
 
+import asyncio
 import copy
 import json
 import sys
+from contextlib import suppress
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -305,6 +307,33 @@ async def test_a_side_that_cannot_be_applied_never_discards_the_other_sides_scan
     assert after.back_module == before.back_module
     assert after.front_module != before.front_module
     assert len(machine.saved_versions) == 3
+
+
+async def test_a_failed_grip_edge_sweep_fails_the_run_before_the_next_side_is_planned(
+    machine: _Machine,
+) -> None:
+    await _taught(machine)
+    machine.config = machine.config.model_copy(deep=True)
+    machine.config.robot.grid.scan.z_stall_anchor_enabled = True
+    before = machine.grid()
+    versions_before = list(machine.saved_versions)
+    sweep = AsyncMock(side_effect=ValueError("extended y out of bounds"))
+
+    with (
+        patch.object(laser_module, "run_grip_edge_sweep", sweep),
+        patch.object(
+            laser_module, "plan_side_apply", wraps=laser_module.plan_side_apply
+        ) as plan_side_apply,
+    ):
+        await machine.run("dec10")
+
+    snapshot = machine.manager._snapshot
+    assert snapshot.state == "failed"
+    assert snapshot.error_detail.phase == "apply"
+    assert sweep.await_count == 1
+    plan_side_apply.assert_not_called()
+    assert machine.saved_versions == versions_before
+    assert machine.grid() == before
 
 
 @pytest.mark.parametrize("failing_step", ["config_save", "grid_install"])
@@ -719,6 +748,29 @@ async def test_a_failed_commit_puts_the_cleared_item_locations_and_bins_back(
         await _front_only_run(machine, _front_without_shelves(machine, 4, 5))
 
     assert machine.manager._snapshot.state == "failed"
+    assert await _front_locations() == [(1, 1), (6, 2)]
+    assert await _bin_state() == (True, ["layout-bin-item"])
+    assert [entry.barcode for entry in machine.config.storage.bins] == [BIN_BARCODE]
+    assert machine.grid().model_dump() == before
+
+
+async def test_a_cancellation_after_the_clear_committed_puts_the_inventory_back(
+    machine: _Machine, front_plates, front_bin
+) -> None:
+    """An abort landing on the clear's commit or session close leaves the deletes committed."""
+    await _taught(machine)
+    before = machine.grid().model_dump()
+    real_clear = apply_runner._clear_side_inventory
+
+    async def clear_then_cancel(side, bin_settings, cleared) -> None:
+        await real_clear(side, bin_settings, cleared)
+        assert await _front_locations() == []
+        raise asyncio.CancelledError
+
+    with patch.object(apply_runner, "_clear_side_inventory", clear_then_cancel):
+        with suppress(asyncio.CancelledError):
+            await _front_only_run(machine, _front_without_shelves(machine, 4, 5))
+
     assert await _front_locations() == [(1, 1), (6, 2)]
     assert await _bin_state() == (True, ["layout-bin-item"])
     assert [entry.barcode for entry in machine.config.storage.bins] == [BIN_BARCODE]

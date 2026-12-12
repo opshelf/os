@@ -844,7 +844,9 @@ def _side_z_model(
     A taught constant is used as carried, restamped at the live geometry when pins moved.
     An untaught side learns median(stored z - face) from the grid when enough cells are found
     again, else from its hand-set bottom-left reference cell; a learned constant must be plausible.
-    Otherwise the configured model applies as it is.
+    When its xy fell back to that reference cell the stored grid does not describe the side, so
+    the reference cell is tried first and the grid median is skipped. Otherwise the configured
+    model applies as it is.
     """
     taught = frame.taught
     stored = frame.constants.z_model
@@ -871,9 +873,13 @@ def _side_z_model(
             "taught",
         )
 
-    for source, samples, minimum in (
+    candidates = (
         ("median", depth_samples_mm, CONSENSUS_MIN_SAMPLES),
         ("manual", reference_depth_samples_mm or [], 1),
+    )
+
+    for source, samples, minimum in (
+        candidates[1:] if frame.xy_method == "manual" else candidates
     ):
         if len(samples) < minimum:
             continue

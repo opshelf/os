@@ -53,6 +53,10 @@ async def _kept_cells(side: StorageModuleSide) -> frozenset[tuple[int, int]]:
     )
 
 
+class _SideNotApplicable(Exception):
+    """Planning refused one side's scan (no opening, no tray face); never raised by tool motion."""
+
+
 @dataclasses.dataclass
 class _ClearedInventory:
     """What a changed layout took off one side, kept for a rollback and written to a record."""
@@ -62,15 +66,20 @@ class _ClearedInventory:
     bins: list[tuple[int, list[dict[str, Any]]]] = dataclasses.field(default_factory=list)
 
 
-async def _clear_side_inventory(side: StorageModuleSide, bin_settings: list[Any]) -> _ClearedInventory:
+async def _clear_side_inventory(
+    side: StorageModuleSide, bin_settings: list[Any], cleared: _ClearedInventory
+) -> None:
     """Drop every item location and multi-item bin on the side; operators restore them by hand.
+
+    `cleared` belongs to the caller and holds everything read before the deletes commit, so a
+    cancellation landing anywhere in here, commit and session close included, still leaves
+    the rollback what it needs.
 
     `bin_settings` are the side's bins already taken out of the config being saved; their
     database rows are deactivated and their members released, as for a removed bin. Everything
     is first written, with barcodes, to the calibration debug directory: a layout judged
     changed by mistake can then be put back by hand.
     """
-    cleared = _ClearedInventory()
     record: dict[str, Any] = {"side": side.value, "item_locations": [], "bins": []}
 
     async with AsyncSessionLocal() as session:
@@ -128,16 +137,30 @@ async def _clear_side_inventory(side: StorageModuleSide, bin_settings: list[Any]
 
         await session.commit()
 
-    return cleared
-
 
 async def _restore_side_inventory(cleared: _ClearedInventory) -> None:
+    """Put back what is missing: safe after a clear that committed, partly or not at all."""
     async with AsyncSessionLocal() as session:
-        session.add_all(ItemLocation(**row) for row in cleared.item_locations)
+        present_cells = {
+            (row.side, row.shelf_idx, row.cell_idx)
+            for row in (
+                await session.execute(
+                    select(ItemLocation.side, ItemLocation.shelf_idx, ItemLocation.cell_idx).where(
+                        ItemLocation.side.in_({row["side"] for row in cleared.item_locations})
+                    )
+                )
+            ).all()
+        }
+        session.add_all(
+            ItemLocation(**row)
+            for row in cleared.item_locations
+            if (row["side"], row["shelf_idx"], row["cell_idx"]) not in present_cells
+        )
+        present_items = set((await session.execute(select(StorageBinItem.item_id))).scalars().all())
 
         for bin_id, members in cleared.bins:
             await session.execute(update(StorageBin).where(StorageBin.id == bin_id).values(active=True))
-            session.add_all(StorageBinItem(**member) for member in members)
+            session.add_all(StorageBinItem(**member) for member in members if member["item_id"] not in present_items)
 
         await session.commit()
 
@@ -642,14 +665,22 @@ class ApplyRunnerMixin:
         z_source = None
 
         if _z_stall_requested(scan_config) is True:
-            frame = laser_module.resolve_side_frame(**inputs, external_z=True)
+            try:
+                frame = laser_module.resolve_side_frame(**inputs, external_z=True)
+            except ValueError as exc:
+                raise _SideNotApplicable(str(exc)) from exc
+
             z_source = await self._grip_edge_z_source(
                 worker, side, analysis, scan_config, source_grid=source_grid, frame=frame
             )
 
-        plan = laser_module.plan_side_apply(
-            **inputs, kept_cells=await _kept_cells(side), z_source=z_source, frame=frame
-        )
+        kept_cells = await _kept_cells(side)
+
+        try:
+            plan = laser_module.plan_side_apply(**inputs, kept_cells=kept_cells, z_source=z_source, frame=frame)
+        except ValueError as exc:
+            raise _SideNotApplicable(str(exc)) from exc
+
         _print_side_plan(plan)
 
         return plan
@@ -685,7 +716,7 @@ class ApplyRunnerMixin:
             filename=source_grid.filename if source_grid.filename != "" else str(grid_path),
         )
 
-        cleared: _ClearedInventory | None = None
+        cleared = _ClearedInventory()
 
         try:
             storage_grid.save(version_id=version_id)
@@ -693,7 +724,7 @@ class ApplyRunnerMixin:
             worker._robot.reload_parameters()
 
             if plan.report.layout_changed is True:
-                cleared = await _clear_side_inventory(plan.side, side_bins)
+                await _clear_side_inventory(plan.side, side_bins, cleared)
                 laser_module.print_status(
                     f"layout_changed side={plan.side.value} cleared_item_locations={len(cleared.item_locations)} "
                     f"cleared_bins={len(cleared.bins)}"
@@ -709,7 +740,7 @@ class ApplyRunnerMixin:
             except Exception:
                 logger.error("laser_auto_calibration_grid_rollback_failed", exc_info=True)
 
-            if cleared is not None:
+            if cleared.item_locations or cleared.bins:
                 try:
                     await _restore_side_inventory(cleared)
                     await _sync_reserved_bin_homes(worker)
@@ -729,8 +760,8 @@ class ApplyRunnerMixin:
             plan.report.model_copy(
                 deep=True,
                 update={
-                    "cleared_item_location_count": 0 if cleared is None else len(cleared.item_locations),
-                    "cleared_bin_count": 0 if cleared is None else len(cleared.bins),
+                    "cleared_item_location_count": len(cleared.item_locations),
+                    "cleared_bin_count": len(cleared.bins),
                 },
             ),
         ]
@@ -746,19 +777,20 @@ class ApplyRunnerMixin:
         """Plan and commit each scanned side in turn.
 
         A side whose scan cannot be applied (no opening, no tray face) is reported after the
-        others are committed: one side never discards another side's finished scan.
+        others are committed: one side never discards another side's finished scan. Anything
+        else, the grip-edge sweep's tool motion included, ends the run at once.
         """
         await self._update_snapshot(
             state="applying",
             current_stage="apply",
         )
         self._change_report_sides = []
-        failures: list[tuple[StorageModuleSide, ValueError]] = []
+        failures: list[tuple[StorageModuleSide, _SideNotApplicable]] = []
 
         for completed_result in completed_results:
             try:
                 plan = await self._plan_side(worker, completed_result.side, completed_result.analysis)
-            except ValueError as exc:
+            except _SideNotApplicable as exc:
                 logger.error(
                     "laser_auto_calibration_side_not_applied",
                     extra={"side": completed_result.side.value},

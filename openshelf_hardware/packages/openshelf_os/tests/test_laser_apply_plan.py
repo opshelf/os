@@ -603,6 +603,40 @@ def test_a_new_machine_learns_both_constants_from_its_hand_set_reference_cell() 
     assert after[(0, 0)].is_manual is False
 
 
+def test_a_grid_that_does_not_describe_the_side_teaches_depth_from_the_reference_cell() -> (
+    None
+):
+    # Cells added in the layout editor sit at unmeasured x and z: the grid consensus is
+    # inconsistent, so the reference cell is the measure of both constants, not the grid median.
+    rough = (OFFSET[0] + 3.0, OFFSET[1] - 4.0)
+    legacy_model = LaserScanZOffsetModelConfig(
+        intercept_mm=4.0,
+        wall_depth_gain=0.1,
+        reference_stage_mm=STAGE_MM,
+        reference_z_place_mm=160.5,
+    )
+    grid = rack_grid()
+
+    for shelf_idx, row in enumerate(rack()):
+        for cell_idx, (x_mm, y_mm, face_mm) in enumerate(row):
+            if (shelf_idx, cell_idx) != (0, 0):
+                grid.front_module[shelf_idx].cells[cell_idx] = stored(
+                    cell_idx,
+                    (x_mm + 6.0 * (cell_idx - 1.5), y_mm, face_mm + 5.0),
+                )
+
+    grid.front_module[0].cells[0] = stored(0, rack()[0][0], is_manual=True)
+
+    result = plan(grid, rack(), build_config(rough, legacy_model))
+
+    assert result.report.xy_method == "manual"
+    assert result.report.z_source == "manual"
+    assert (result.xy_correction.x_mm, result.xy_correction.y_mm) == pytest.approx(
+        OFFSET
+    )
+    assert result.z_model.intercept_mm == pytest.approx(CONSTANT_MM)
+
+
 def test_a_side_with_no_offset_and_no_reference_found_cannot_be_calibrated() -> None:
     # The preflight refuses this before motion; a reference cell the scan then missed is the rest.
     rough = (OFFSET[0] + 3.0, OFFSET[1] - 4.0)
