@@ -10,6 +10,7 @@ item locations included.
 from __future__ import annotations
 
 import copy
+import json
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -25,6 +26,10 @@ from openshelf_os_server.core.laser_auto_calibration import (
     LaserAutoCalibrationScope,
     _sync_patch_targets,
     apply_runner,
+)
+from openshelf_os_server.core.laser_auto_calibration.apply_runner import (
+    _kept_cells as real_kept_cells,
+    _occupied_cells as real_occupied_cells,
 )
 from openshelf_os_server.core.laser_auto_calibration.models import (
     _CompletedSideResult,
@@ -149,6 +154,9 @@ def machine(tmp_path: Path, seeded_db):
             apply_runner, "_occupied_cells", AsyncMock(return_value=frozenset())
         ),
         patch.object(apply_runner, "_kept_cells", AsyncMock(return_value=frozenset())),
+        patch.object(
+            apply_runner, "_build_default_scans_dir", return_value=str(tmp_path)
+        ),
     ):
         yield lab
 
@@ -356,11 +364,15 @@ async def test_a_cell_rescan_applies_the_stored_constants_to_a_hand_set_cell_and
     assert machine.config is config and len(machine.saved_versions) == 2
 
 
-async def test_a_shelf_rescan_stores_z_past_reach_at_the_limit(
+async def test_a_shelf_rescan_stores_z_past_reach_at_the_limit_and_keeps_sizes(
     machine: _Machine,
 ) -> None:
     await _taught(machine)
     front = laser_replay.SIDES["front"]
+    sizes_before = {
+        cell.cell_idx: cell.dimensions
+        for cell in machine.grid().get_side(front)[0].cells
+    }
     analysis = laser_replay.build_analysis(MACHINE, "front_dec10", machine.tmp_path)
     lowest = min(
         (shelf for shelf in analysis.shelves if shelf.cells),
@@ -382,6 +394,10 @@ async def test_a_shelf_rescan_stores_z_past_reach_at_the_limit(
         ].calibration_point.z_captured_at_stage_mm == pytest.approx(48.0)
     assert cells[4].calibration_point.z_offset < 18.5
     assert len(machine.saved_versions) == 2
+    # The shelf moved 2-3mm and kept its layout, so every cell keeps its size, as on a full run.
+    assert {
+        cell_idx: cell.dimensions for cell_idx, cell in cells.items()
+    } == sizes_before
 
 
 def test_the_preflight_refuses_only_a_side_with_no_way_to_set_depth(
@@ -560,6 +576,14 @@ async def test_a_changed_layout_starts_the_side_empty_and_unsized(
         report.cleared_item_location_count,
     ) == ("completed", True, 2)
     assert await _front_locations() == []
+    # The cleared mapping is on disk, so a reset judged by mistake can be put back by hand.
+    (record,) = (machine.tmp_path / "laser_auto_calibration_debug").glob(
+        "cleared-item-locations-*.json"
+    )
+    assert sorted(
+        (entry["barcode"], entry["shelf_idx"], entry["cell_idx"])
+        for entry in json.loads(record.read_text())
+    ) == [("layout-plate-a", 1, 1), ("layout-plate-b", 6, 2)]
     front = _cells(machine.grid(), laser_replay.SIDES["front"])
     assert all(
         cell.dimensions == UNSIZED and cell.item is None for cell in front.values()
@@ -599,3 +623,83 @@ async def test_one_missed_cell_keeps_the_layout_and_its_items(
     assert (report.layout_changed, report.cleared_item_location_count) == (False, 0)
     assert len(report.removed_cells) == 1
     assert await _front_locations() == [(1, 1), (6, 2)]
+
+
+async def test_cells_hidden_by_an_item_or_a_bin_home_are_kept_from_the_database(
+    machine: _Machine, front_plates
+) -> None:
+    """Runs the real occupancy and bin-home queries: the cells a scan cannot see stay, sized."""
+    from openshelf_os_server.database.models import StorageBin
+
+    await _taught(machine)
+    front = laser_replay.SIDES["front"]
+    sizes_before = {
+        key: cell.dimensions for key, cell in _cells(machine.grid(), front).items()
+    }
+    analysis = laser_replay.build_analysis(MACHINE, "front_dec10", machine.tmp_path)
+    plan = await machine.manager._plan_side(machine.worker, front, analysis)
+    by_grid_key = {
+        grid_key: analysis_key for analysis_key, grid_key in plan.match.key_map.items()
+    }
+    item_key, bin_key = (6, 2), (2, 1)
+    async with AsyncSessionLocal() as session:
+        session.add(
+            StorageBin(
+                barcode="layout-bin-a",
+                side="front_module",
+                shelf_idx=bin_key[0],
+                cell_idx=bin_key[1],
+                inner_dimensions={"width": 1.0, "height": 1.0, "length": 1.0},
+                max_items=1,
+                status="out",
+                active=True,
+            )
+        )
+        await session.commit()
+    hidden = {by_grid_key[item_key], by_grid_key[bin_key]}
+    for shelf in analysis.shelves:
+        shelf.cells = [
+            cell
+            for cell in shelf.cells
+            if (int(shelf.shelf_idx), int(cell.cell_idx)) not in hidden
+        ]
+
+    try:
+        with (
+            patch.object(apply_runner, "_occupied_cells", real_occupied_cells),
+            patch.object(apply_runner, "_kept_cells", real_kept_cells),
+        ):
+            await _front_only_run(machine, analysis)
+    finally:
+        async with AsyncSessionLocal() as session:
+            await session.execute(
+                delete(StorageBin).where(StorageBin.barcode == "layout-bin-a")
+            )
+            await session.commit()
+
+    report = machine.manager._snapshot.change_report.sides[0]
+    assert (report.layout_changed, report.removed_cells) == (False, [])
+    assert sorted(
+        (cell.shelf_idx, cell.cell_idx) for cell in report.kept_cells
+    ) == sorted([item_key, bin_key])
+    after = _cells(machine.grid(), front)
+    assert {
+        key: cell.dimensions for key, cell in after.items() if key in sizes_before
+    } == sizes_before
+    assert await _front_locations() == [(1, 1), (6, 2)]
+
+
+def test_the_preflight_refuses_a_missing_tool_parameter_before_any_motion(
+    machine: _Machine,
+) -> None:
+    _sync_patch_targets()
+    scope = LaserAutoCalibrationScope(mode="all")
+    machine.manager._validate_tool_geometry(scope)
+    del machine.config.robot.tool.parameters.ROTATION_BACK
+
+    with pytest.raises(ValueError, match="ROTATION_BACK"):
+        machine.manager._validate_tool_geometry(scope)
+    # A front-only run does not read the back's rotation.
+    machine.manager._validate_tool_geometry(
+        LaserAutoCalibrationScope(mode="side", side=laser_replay.SIDES["front"])
+    )

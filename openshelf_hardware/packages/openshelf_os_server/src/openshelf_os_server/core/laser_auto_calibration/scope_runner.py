@@ -195,6 +195,7 @@ class ScopeRunnerMixin:
             back_bounds=back_bounds,
         )
 
+        self._validate_tool_geometry(requested_scope)
         self._validate_z_offset_sources(requested_scope)
 
         if requested_scope.include_gripper_calibration is True and (
@@ -204,6 +205,32 @@ class ScopeRunnerMixin:
                 "the gripper open position is measured with the gripper's object detection, which "
                 "robot.tool.gripper.object_detection_enabled turns off on this machine"
             )
+
+    def _validate_tool_geometry(self, requested_scope: LaserAutoCalibrationScope) -> None:
+        """Fail before any motion when a side in scope lacks a tool parameter the apply reads.
+
+        Every apply resolves the side's rotation, shelf stage extension and Z_EXTENSION_PLACE
+        (plus the laser offsets and scan pose) to carry its constants; found missing only after
+        the scan, the run would be lost.
+        """
+        config = get_root_config()
+        sides: list[StorageModuleSide] = (
+            [StorageModuleSide.FRONT, StorageModuleSide.BACK]
+            if requested_scope.mode in ("all", "both")
+            else ([requested_scope.side] if requested_scope.side is not None else [])
+        )
+        problems: list[str] = []
+
+        for side in sides:
+            try:
+                laser_module.resolve_side_tool_geometry(
+                    scan_config=config.robot.grid.scan, side=side, tool_parameters=config.robot.tool.parameters
+                )
+            except ValueError as exc:
+                problems.append(str(exc).rstrip("."))
+
+        if len(problems) > 0:
+            raise ValueError(f"auto calibration cannot apply its scan: {'; '.join(dict.fromkeys(problems))}")
 
     def _validate_z_offset_sources(self, requested_scope: LaserAutoCalibrationScope) -> None:
         """Fail before any motion when a side or module run could not set its cells' depth.

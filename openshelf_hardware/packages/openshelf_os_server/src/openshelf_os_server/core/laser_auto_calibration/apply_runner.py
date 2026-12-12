@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import dataclasses
+import json
+import math
 from datetime import UTC, datetime
 from pathlib import Path
 from statistics import median
@@ -11,7 +13,7 @@ from openshelf_os.config.laser_scan import (
     LaserScanZOffsetModelConfig,
 )
 from openshelf_os_server.core.storage import StorageService
-from openshelf_os_server.database.models import ItemLocation, StorageBin
+from openshelf_os_server.database.models import Item, ItemLocation, StorageBin
 from openshelf_os_server.database.session import AsyncSessionLocal
 from sqlalchemy import delete, select
 
@@ -30,6 +32,10 @@ async def _occupied_cells(side: StorageModuleSide) -> frozenset[tuple[int, int]]
     )
 
 
+async def _hidden_cells(side: StorageModuleSide) -> set[tuple[str, int, int]]:
+    return {(side.value, shelf_idx, cell_idx) for shelf_idx, cell_idx in (await _occupied_cells(side)) | (await _kept_cells(side))}
+
+
 async def _kept_cells(side: StorageModuleSide) -> frozenset[tuple[int, int]]:
     """Every active bin's home cell: its tray may be out, but the cell must stay for its return."""
     async with AsyncSessionLocal() as session:
@@ -43,13 +49,32 @@ async def _kept_cells(side: StorageModuleSide) -> frozenset[tuple[int, int]]:
 
 
 async def _clear_item_locations(side: StorageModuleSide) -> list[dict[str, Any]]:
-    """Drop every stored item's location on the side, returning the rows for a rollback."""
+    """Drop every stored item's location on the side, returning the rows for a rollback.
+
+    The rows, with each item's barcode, are first written to the calibration debug directory:
+    a layout judged changed by mistake can then be put back by hand.
+    """
     async with AsyncSessionLocal() as session:
-        rows = (await session.execute(select(ItemLocation).where(ItemLocation.side == side.value))).scalars().all()
+        rows = (
+            await session.execute(
+                select(ItemLocation, Item.barcode).join(Item).where(ItemLocation.side == side.value)
+            )
+        ).all()
         cleared = [
             {"item_id": row.item_id, "side": row.side, "shelf_idx": row.shelf_idx, "cell_idx": row.cell_idx}
-            for row in rows
+            for row, _ in rows
         ]
+
+        if cleared:
+            timestamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
+            record = Path(_build_default_scans_dir()) / DEBUG_DIR_NAME / f"cleared-item-locations-{timestamp}.json"
+            record.parent.mkdir(parents=True, exist_ok=True)
+            record.write_text(
+                json.dumps([{**entry, "barcode": barcode} for entry, (_, barcode) in zip(cleared, rows)], indent="\t"),
+                encoding="utf-8",
+            )
+            laser_module.print_status(f"layout_changed side={side.value} item_locations_record={record}")
+
         await session.execute(delete(ItemLocation).where(ItemLocation.side == side.value))
         await session.commit()
 
@@ -163,6 +188,60 @@ def _clear_hand_set(grid: Any, side: StorageModuleSide, shelf_idx: int, cell_idx
         for cell in shelf.cells:
             if cell_idx is None or int(cell.cell_idx) == int(cell_idx):
                 cell.is_manual = False
+
+
+def _shelf_cells(grid: Any, side: StorageModuleSide, shelf_idx: int) -> list[Any]:
+    return [
+        cell
+        for shelf in grid.get_side(side)
+        if int(shelf.shelf_idx) == int(shelf_idx)
+        for cell in shelf.cells
+        if cell.calibration_point is not None
+    ]
+
+
+def _keep_rescanned_sizes(before: list[Any], after: list[Any], hidden: set[int]) -> bool:
+    """Give rescanned cells back their sizes when the rescan kept the layout, as a full run does.
+
+    Cells pair by position within LAYOUT_SAME_MAX_MOVE_MM; the layout is kept when at most
+    LAYOUT_SAME_MAX_DISTURBED_CELLS cells are new or gone (a gone cell holding an item is hidden,
+    not gone). `after` is changed in place; returns whether the layout was kept.
+    """
+    margin_mm = laser_module.LAYOUT_SAME_MAX_MOVE_MM
+    pairs: dict[int, Any] = {}
+
+    for cell in after:
+        point = cell.calibration_point
+        nearest = min(
+            (
+                old
+                for old in before
+                if all(old is not paired for paired in pairs.values())
+            ),
+            key=lambda old: math.hypot(
+                float(old.calibration_point.x) - float(point.x), float(old.calibration_point.y) - float(point.y)
+            ),
+            default=None,
+        )
+
+        if nearest is not None and math.hypot(
+            float(nearest.calibration_point.x) - float(point.x), float(nearest.calibration_point.y) - float(point.y)
+        ) <= margin_mm:
+            pairs[id(cell)] = nearest
+
+    paired_before = {id(old) for old in pairs.values()}
+    disturbed = sum(1 for cell in after if id(cell) not in pairs) + sum(
+        1 for old in before if id(old) not in paired_before and int(old.cell_idx) not in hidden
+    )
+
+    if disturbed > laser_module.LAYOUT_SAME_MAX_DISTURBED_CELLS:
+        return False
+
+    for cell in after:
+        if id(cell) in pairs:
+            cell.dimensions = pairs[id(cell)].dimensions.model_copy(deep=True)
+
+    return True
 
 
 def _shelf_cell_points(grid: Any, side: StorageModuleSide, shelf_idx: int) -> dict[int, Any]:
@@ -631,6 +710,7 @@ class ApplyRunnerMixin:
         grid_path = Path(resolve_grid_path(config))
         grid = laser_module.load_grid(grid_path)
         points_before = _shelf_cell_points(grid, side, shelf_idx)
+        cells_before = [cell.model_copy(deep=True) for cell in _shelf_cells(grid, side, shelf_idx)]
         _clear_hand_set(grid, side, shelf_idx)
         # The side's constants are applied as they are; a rescan never learns or saves them.
         apply_config = _rescan_config(
@@ -662,11 +742,19 @@ class ApplyRunnerMixin:
             z_captured_stage_mm=None if z_delta_model is None else reach_geometry.stage_extension_mm,
         )
 
+        rescanned = laser_module.load_grid(grid_path)
+        hidden = {cell_idx for _, shelf, cell_idx in await _hidden_cells(side) if shelf == int(shelf_idx)}
+        layout_kept = _keep_rescanned_sizes(cells_before, _shelf_cells(rescanned, side, shelf_idx), hidden)
+
+        if layout_kept is True:
+            rescanned.save()
+
+        laser_module.print_status(f"rescan_layout side={side.value} shelf={int(shelf_idx)} kept={layout_kept}")
         _report_rescan_deltas(
             side=side,
             shelf_idx=shelf_idx,
             before=points_before,
-            after=_shelf_cell_points(laser_module.load_grid(grid_path), side, shelf_idx),
+            after=_shelf_cell_points(rescanned, side, shelf_idx),
         )
         await _install_applied_grid(worker, grid_path)
 
@@ -695,6 +783,11 @@ class ApplyRunnerMixin:
             raise ValueError("No detected cell matched the single-cell calibration target")
 
         points_before = _shelf_cell_points(grid, side, target.shelf_idx)
+        cells_before = [
+            cell.model_copy(deep=True)
+            for cell in _shelf_cells(grid, side, target.shelf_idx)
+            if int(cell.cell_idx) == int(target.cell_idx)
+        ]
         _clear_hand_set(grid, side, target.shelf_idx, target.cell_idx)
         rescan_config = _rescan_config(
             config, side, await _live_side_constants(worker, config.robot.grid.scan, side)
@@ -706,6 +799,13 @@ class ApplyRunnerMixin:
             detected_cell=detected_cell,
             scan_config=rescan_config.robot.grid.scan,
         )
+        rescanned = [
+            cell for cell in _shelf_cells(grid, side, target.shelf_idx) if int(cell.cell_idx) == int(target.cell_idx)
+        ]
+
+        # One cell that stayed within the margin keeps its size.
+        if _keep_rescanned_sizes(cells_before, rescanned, set()) is True and rescanned:
+            grid.save()
 
         _report_rescan_deltas(
             side=side,
