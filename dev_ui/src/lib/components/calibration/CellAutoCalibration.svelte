@@ -1009,20 +1009,24 @@
 							{/each}
 						</tr>
 						{#if hasReportRow((report) => report.in_service_count > 0)}
-							<tr class:warning={hasReportRow((report) => report.reasons.includes('few_cells_matched'))}>
-								<td>{t('cells in service found')}</td>
+							<tr>
+								<td class:warning={hasReportRow((report) => report.reasons.includes('few_cells_matched'))}>
+									{t('cells in service found')}
+								</td>
 								{#each reportSides as report}
-									<td>
+									<td class:warning={report?.reasons.includes('few_cells_matched') === true}>
 										{report === null ? '-' : `${report.in_service_matched_count} / ${report.in_service_count}`}
 									</td>
 								{/each}
 							</tr>
 						{/if}
 						{#if hasReportRow((report) => report.common_shift_x_mm !== null && report.common_shift_y_mm !== null)}
-							<tr class:warning={hasReportRow((report) => report.common_shift_over_threshold)}>
-								<td>{t('common xy shift (mm)')}</td>
+							<tr>
+								<td class:warning={hasReportRow((report) => report.common_shift_over_threshold)}>
+									{t('common xy shift (mm)')}
+								</td>
 								{#each reportSides as report}
-									<td>
+									<td class:warning={report?.common_shift_over_threshold === true}>
 										{report === null || report.common_shift_x_mm === null || report.common_shift_y_mm === null
 											? '-'
 											: `${signed(report.common_shift_x_mm)}, ${signed(report.common_shift_y_mm)}`}
@@ -1063,10 +1067,10 @@
 							</tr>
 						{/if}
 						{#if hasReportRow((report) => report.manual_cells.some((cell) => cell.replaced))}
-							<tr class="warning">
-								<td>{t('hand-set cells replaced (scan - hand-set, x, y, z mm)')}</td>
+							<tr>
+								<td class="warning">{t('hand-set cells replaced (scan - hand-set, x, y, z mm)')}</td>
 								{#each reportSides as report}
-									<td>
+									<td class:warning={report?.manual_cells.some((cell) => cell.replaced) === true}>
 										{(report?.manual_cells ?? [])
 											.filter((cell) => cell.replaced)
 											.map((cell) => `${cellRef(cell)} (${signed(cell.dx_mm)}, ${signed(cell.dy_mm)}, ${signed(cell.dz_mm)})`)
@@ -1099,10 +1103,10 @@
 							</tr>
 						{/if}
 						{#if hasReportRow((report) => report.changed_pins.length > 0)}
-							<tr class="warning">
-								<td>{t('changed tool settings')}</td>
+							<tr>
+								<td class="warning">{t('changed tool settings')}</td>
 								{#each reportSides as report}
-									<td>{(report?.changed_pins ?? []).map(pinLabel).join(', ') || '-'}</td>
+									<td class:warning={(report?.changed_pins.length ?? 0) > 0}>{(report?.changed_pins ?? []).map(pinLabel).join(', ') || '-'}</td>
 								{/each}
 							</tr>
 						{/if}
