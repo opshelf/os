@@ -702,37 +702,6 @@ export interface LaserAutoCalibrationCell {
 	wall_depth_mm: number | null;
 }
 
-export interface LaserAutoCalibrationReferenceOffsetSample {
-	shelf_idx: number;
-	cell_idx: number;
-	manual_x_mm: number;
-	manual_y_mm: number;
-	detected_x_mm: number;
-	detected_y_mm: number;
-	delta_x_mm: number;
-	delta_y_mm: number;
-	wall_depth_mm: number | null;
-	derived_intercept_mm: number | null;
-}
-
-export interface LaserAutoCalibrationReferenceOffset {
-		// The side arrives in the device vocabulary; compare via sideIndex().
-		side: string;
-	offset_x_mm: number;
-	offset_y_mm: number;
-	spread_x_mm: number;
-	spread_y_mm: number;
-	sample_count: number;
-	intercept_mm: number | null;
-	slope_per_mm: number;
-	configured_offset_x_mm: number | null;
-	configured_offset_y_mm: number | null;
-	applied: boolean;
-	persisted: boolean;
-	samples: LaserAutoCalibrationReferenceOffsetSample[];
-	skipped: string[];
-}
-
 export interface GripperOpenPositionSample {
 	// The side arrives in the device vocabulary; compare via sideIndex().
 	side: string;
@@ -792,68 +761,31 @@ export function normalizeLaserAutoCalibrationSnapshot(raw: Record<string, unknow
 	return normalized as unknown as LaserAutoCalibrationSnapshot;
 }
 
-export type LaserAutoCalibrationDecision = 'apply' | 'reteach' | 'discard';
-
 export interface LaserAutoCalibrationCellRef {
 	shelf_idx: number;
 	cell_idx: number;
 }
 
-// One scanned side's apply: numbers in mm, every index a grid index.
+// What a full-side apply did on one side; informational, nothing waits on it.
 export interface LaserAutoCalibrationSideChangeReport {
 	// The side arrives in the device vocabulary; compare via sideIndex().
 	side: string;
-	mode: 'follow' | 'teach';
-	xy_method: 'stored' | 'consensus' | 'manual';
-	z_source: 'taught' | 'median' | 'datum' | 'configured' | 'external';
-	correction_x_mm: number;
-	correction_y_mm: number;
-	z_intercept_mm: number;
-	wall_depth_gain: number;
-	z_offset_max_mm: number | null;
-	matched_count: number;
-	in_service_count: number;
-	in_service_matched_count: number;
-	consensus_offset_x_mm: number | null;
-	consensus_offset_y_mm: number | null;
-	consensus_sample_count: number;
-	consensus_consistent: boolean;
-	common_shift_x_mm: number | null;
-	common_shift_y_mm: number | null;
-	common_shift_over_threshold: boolean;
-	shelf_depth_changes: { shelf_idx: number; median_mm: number; cell_count: number; over_threshold: boolean }[];
-	depth_outliers: (LaserAutoCalibrationCellRef & { change_mm: number; shelf_median_mm: number })[];
-	// accepted: already stored at the limit by an earlier apply; never forces a decision.
-	clamped_cells: (LaserAutoCalibrationCellRef & {
-		shortfall_mm: number;
-		is_new: boolean;
-		over_threshold: boolean;
-		accepted: boolean;
-	})[];
-	// Deltas are scan minus hand-set.
-	manual_cells: (LaserAutoCalibrationCellRef & { dx_mm: number; dy_mm: number; dz_mm: number; replaced: boolean })[];
-	new_cells: (LaserAutoCalibrationCellRef & { x_mm: number; y_mm: number; disabled: boolean })[];
-	new_shelves: number[];
-	missing_cells: LaserAutoCalibrationCellRef[];
-	missing_shelves: number[];
-	movers: (LaserAutoCalibrationCellRef & { dx_mm: number; dy_mm: number })[];
-	unreachable_cells: LaserAutoCalibrationCellRef[];
-	changed_pins: string[];
-	decision_required: boolean;
-	reasons: string[];
-}
-
-export interface LaserAutoCalibrationChangeReport {
-	outcome: 'pending' | 'applied' | 'retaught' | 'discarded';
-	decision_required: boolean;
-	// Non-empty only while pending.
-	offered_decisions: LaserAutoCalibrationDecision[];
-	sides: LaserAutoCalibrationSideChangeReport[];
+	cell_count: number;
+	// True when the scan added, missed or moved more than a few cells: sizes, occupancy and
+	// the side's item locations were reset.
+	layout_changed: boolean;
+	cleared_item_location_count: number;
+	new_cells: LaserAutoCalibrationCellRef[];
+	removed_cells: LaserAutoCalibrationCellRef[];
+	// Not found but kept: an item or a bin's home is there.
+	kept_cells: LaserAutoCalibrationCellRef[];
+	// Stored at the z travel limit, still in service.
+	clamped_cells: (LaserAutoCalibrationCellRef & { shortfall_mm: number })[];
+	estimated_depth_cells: LaserAutoCalibrationCellRef[];
 }
 
 export interface LaserAutoCalibrationSnapshot {
-	// awaiting_decision is terminal: the run is over and its result waits for decideLaserAutoCalibration.
-	state: 'idle' | 'starting' | 'running' | 'applying' | 'completed' | 'failed' | 'cancelled' | 'awaiting_decision';
+	state: 'idle' | 'starting' | 'running' | 'applying' | 'completed' | 'failed' | 'cancelled';
 	session_id: string | null;
 	run_id: string | null;
 	requested_scope?: LaserAutoCalibrationRequest;
@@ -875,10 +807,9 @@ export interface LaserAutoCalibrationSnapshot {
 	shelf_edges: LaserAutoCalibrationShelfEdge[];
 	shelf_candidates: LaserAutoCalibrationCandidate[];
 	detected_cells: LaserAutoCalibrationCell[];
-	reference_offset_results: LaserAutoCalibrationReferenceOffset[];
 	gripper_open_position?: GripperOpenPositionResult | null;
-	// Absent on devices without the decision flow.
-	change_report?: LaserAutoCalibrationChangeReport | null;
+	// Absent on devices that predate it.
+	change_report?: { sides: LaserAutoCalibrationSideChangeReport[] } | null;
 	error: string | null;
 	error_detail?: {
 		phase: string | null;
@@ -971,19 +902,6 @@ export async function saveLaserZStallEnabled(enabled: boolean): Promise<boolean>
 export async function abortLaserAutoCalibration(): Promise<LaserAutoCalibrationSnapshot> {
 	return normalizeLaserAutoCalibrationSnapshot(
 		await apiFetch<Record<string, unknown>>('/calibration/laser/abort', { method: 'POST' })
-	);
-}
-
-export async function decideLaserAutoCalibration(
-	sessionId: string,
-	decision: LaserAutoCalibrationDecision
-): Promise<LaserAutoCalibrationSnapshot> {
-	return normalizeLaserAutoCalibrationSnapshot(
-		await apiFetch<Record<string, unknown>>('/calibration/laser/decision', {
-			method: 'POST',
-			headers: { 'Content-Type': 'application/json' },
-			body: JSON.stringify({ session_id: sessionId, decision })
-		})
 	);
 }
 

@@ -5,14 +5,13 @@
 		abortLaserAutoCalibration,
 		buildLaserAutoCalibrationStreamUrl,
 		calibrateGripperOpenPosition,
-		decideLaserAutoCalibration,
 		getLaserAutoCalibrationStatus,
 		getLaserAutoCalibrationStreamError,
 		getLaserZStallEnabled,
 		getStorageGrid,
 		saveLaserZStallEnabled,
 		type GripperOpenPositionResult,
-		type LaserAutoCalibrationDecision,
+		type LaserAutoCalibrationCellRef,
 		type LaserAutoCalibrationRequest,
 		type LaserAutoCalibrationSideChangeReport,
 		type LaserAutoCalibrationSnapshot,
@@ -40,7 +39,6 @@
 	let isConnecting = $state<boolean>(false);
 	let isStreamOpen = $state<boolean>(false);
 	let isAborting = $state<boolean>(false);
-	let isDeciding = $state<boolean>(false);
 	let isAllSelected = $state<boolean>(true);
 	let isGripperCalibrationSelected = $state<boolean>(false);
 	let isMeasuringGripper = $state<boolean>(false);
@@ -76,27 +74,8 @@
 		return shouldAutoConnect(snapshot) === true && isStreamOpen === false && isConnecting === false;
 	});
 
-	// A held result is dropped by the next run, so nothing may start until it is decided.
-	const isDecisionPending = $derived(snapshot?.state === 'awaiting_decision');
-	const changeReport = $derived(snapshot?.change_report ?? null);
-	const reportSides = $derived.by(() => {
-		const bySide: [LaserAutoCalibrationSideChangeReport | null, LaserAutoCalibrationSideChangeReport | null] = [
-			null,
-			null
-		];
-		for (const report of changeReport?.sides ?? []) {
-			const side = sideIndex(report.side);
-			if (side !== null) {
-				bySide[side] = report;
-			}
-		}
-		return bySide;
-	});
-
 	const isSelectionDisabled = $derived.by(() => {
 		return (
-			isDecisionPending === true ||
-			isDeciding === true ||
 			isSessionActive === true ||
 			isConnecting === true ||
 			isStreamOpen === true ||
@@ -109,6 +88,13 @@
 	});
 
 	const gripperResult = $derived(measuredGripperResult ?? snapshot?.gripper_open_position ?? null);
+	// Indexed front, back; a side the run did not apply is null.
+	const sideReports = $derived(
+		[0, 1].map(
+			(index) => snapshot?.change_report?.sides.find((side) => sideIndex(side.side) === index) ?? null
+		)
+	);
+	const hasChangeReport = $derived(sideReports.some((report) => report !== null));
 	const shelvesWithoutCandidates = $derived.by(() => {
 		const bySide: [number[], number[]] = [[], []];
 		for (const edge of snapshot?.shelf_edges ?? []) {
@@ -122,10 +108,6 @@
 
 	const isStartDisabled = $derived.by(() => {
 		if (isConnecting === true || isStreamOpen === true || isStreamReconnecting === true) {
-			return true;
-		}
-
-		if (isDecisionPending === true || isDeciding === true) {
 			return true;
 		}
 
@@ -197,8 +179,7 @@
 		return (
 			currentSnapshot.state === 'completed' ||
 			currentSnapshot.state === 'cancelled' ||
-			currentSnapshot.state === 'failed' ||
-			currentSnapshot.state === 'awaiting_decision'
+			currentSnapshot.state === 'failed'
 		);
 	}
 
@@ -411,15 +392,17 @@
 
 			error = '';
 
-			if (snapshot.state === 'completed') {
-				message = t('Laser auto calibration completed.');
-				didCloseStream();
-				void refreshStorageGrid();
-				return;
+			if (snapshot.state === 'completed' || snapshot.state === 'failed') {
+				// The apply may have added, removed or kept cells: the pickers read the new grid.
+				void getStorageGrid()
+					.then((nextStorageGrid) => {
+						storageGrid = nextStorageGrid;
+					})
+					.catch(() => undefined);
 			}
 
-			if (snapshot.state === 'awaiting_decision') {
-				message = '';
+			if (snapshot.state === 'completed') {
+				message = t('Laser auto calibration completed.');
 				didCloseStream();
 				return;
 			}
@@ -533,6 +516,26 @@
 		} finally {
 			isMeasuringGripper = false;
 		}
+	}
+
+	function formatCells(cells: LaserAutoCalibrationCellRef[] | undefined): string {
+		if (cells === undefined || cells.length === 0) {
+			return '-';
+		}
+
+		return cells.map((cell) => `${cell.shelf_idx}:${cell.cell_idx}`).join(', ');
+	}
+
+	function formatLayout(report: LaserAutoCalibrationSideChangeReport | null): string {
+		if (report === null) {
+			return '-';
+		}
+
+		return report.layout_changed
+			? t('changed: sizes and stored items reset ({count} item locations cleared)', {
+					count: report.cleared_item_location_count
+				})
+			: t('unchanged: sizes, statuses and items kept');
 	}
 
 	function formatGripperResult(result: GripperOpenPositionResult | null | undefined): string {
@@ -682,88 +685,6 @@
 		});
 		stream = nextStream;
 		nextStream.connect();
-	}
-
-	async function refreshStorageGrid(): Promise<void> {
-		try {
-			storageGrid = await getStorageGrid();
-			syncScopeSelection(getSnapshotRequestedScope(snapshot));
-		} catch (err) {
-			postToast('error', err instanceof Error ? err.message : t('Failed to reload the storage grid.'));
-		}
-	}
-
-	async function didClickDecision(decision: LaserAutoCalibrationDecision): Promise<void> {
-		const sessionId = snapshot?.session_id ?? null;
-
-		if (sessionId === null) {
-			return;
-		}
-
-		isDeciding = true;
-		error = '';
-		message = '';
-
-		try {
-			snapshot = await decideLaserAutoCalibration(sessionId, decision);
-
-			if (decision === 'discard') {
-				message = 'Scan discarded. Nothing changed.';
-				return;
-			}
-
-			message =
-				decision === 'apply'
-					? 'Scan applied. The cells moved to where the scan found them.'
-					: 'Cells kept. The tool constants were re-taught.';
-			await refreshStorageGrid();
-		} catch (err) {
-			postToast('error', err instanceof Error ? err.message : t('Failed to save the calibration decision.'));
-
-			// A refusal keeps the held result, a failed commit ends the run: show whichever it is.
-			try {
-				snapshot = await getLaserAutoCalibrationStatus();
-			} catch {
-				// The toast above already reports the failure.
-			}
-		} finally {
-			isDeciding = false;
-		}
-	}
-
-	function signed(value: number): string {
-		return `${value > 0 ? '+' : ''}${value.toFixed(2)}`;
-	}
-
-	function cellRef(cell: { shelf_idx: number; cell_idx: number }): string {
-		return `${cell.shelf_idx}:${cell.cell_idx}`;
-	}
-
-	function pinLabel(pin: string): string {
-		switch (pin) {
-			case 'rotation':
-				return t('rotation');
-			case 'laser_offset_x':
-				return t('laser offset x');
-			case 'laser_offset_y':
-				return t('laser offset y');
-			case 'scan_pose_stage':
-				return t('scan pose stage');
-			case 'scan_pose_z_delta':
-				return t('scan pose z');
-			case 'z_place':
-				return t('z place');
-			default:
-				return pin;
-		}
-	}
-
-	function hasReportRow(pick: (report: LaserAutoCalibrationSideChangeReport) => boolean): boolean {
-		return reportSides.some((report) => report !== null && pick(report));
-	}
-
-	function isClampMarked(cell: LaserAutoCalibrationSideChangeReport['clamped_cells'][number]): boolean {
-		return cell.over_threshold && !cell.accepted && !cell.is_new;
 	}
 
 	async function didClickAbort(): Promise<void> {
@@ -973,170 +894,38 @@
 						<td>{snapshot?.front_detected_cell_count ?? 0}</td>
 						<td>{snapshot?.back_detected_cell_count ?? 0}</td>
 					</tr>
+					{#if hasChangeReport}
+						<tr>
+							<td>{t('cells after calibration')}</td>
+							<td>{sideReports[0]?.cell_count ?? '-'}</td>
+							<td>{sideReports[1]?.cell_count ?? '-'}</td>
+						</tr>
+						<tr>
+							<td>{t('layout')}</td>
+							<td>{formatLayout(sideReports[0])}</td>
+							<td>{formatLayout(sideReports[1])}</td>
+						</tr>
+						{#each [
+							{ label: 'new cells, to be sized', cells: (report: LaserAutoCalibrationSideChangeReport | null) => report?.new_cells },
+							{ label: 'removed cells', cells: (report: LaserAutoCalibrationSideChangeReport | null) => report?.removed_cells },
+							{ label: 'not found, kept for their item or bin', cells: (report: LaserAutoCalibrationSideChangeReport | null) => report?.kept_cells },
+							{ label: 'stored at the depth limit', cells: (report: LaserAutoCalibrationSideChangeReport | null) => report?.clamped_cells },
+							{ label: 'depth from the shelf median', cells: (report: LaserAutoCalibrationSideChangeReport | null) => report?.estimated_depth_cells }
+						] as row (row.label)}
+							{#if sideReports.some((report) => (row.cells(report)?.length ?? 0) > 0)}
+								<tr>
+									<td>{t(row.label)}</td>
+									<td>{formatCells(row.cells(sideReports[0]))}</td>
+									<td>{formatCells(row.cells(sideReports[1]))}</td>
+								</tr>
+							{/if}
+						{/each}
+					{/if}
 					{#if gripperResult !== null}
 						<tr>
 							<td>{t('gripper open position')}</td>
 							<td colspan="2">{formatGripperResult(gripperResult)}</td>
 						</tr>
-					{/if}
-					{#if changeReport !== null}
-						<tr>
-							<td>{t('scan result')}</td>
-							<td colspan="2">
-								{#if changeReport.outcome === 'pending'}
-									{t('waiting for a decision')}
-								{:else if changeReport.outcome === 'applied'}
-									{t('applied as scanned')}
-								{:else if changeReport.outcome === 'retaught'}
-									{t('cells kept, tool constants re-taught')}
-								{:else}
-									{t('discarded, nothing changed')}
-								{/if}
-							</td>
-						</tr>
-						<tr>
-							<td>{t('mode')}</td>
-							{#each reportSides as report}
-								<td>
-									{#if report === null}
-										-
-									{:else if report.mode === 'follow'}
-										{t('following the scan')}
-									{:else}
-										{t('teaching the tool constants')}
-									{/if}
-								</td>
-							{/each}
-						</tr>
-						{#if hasReportRow((report) => report.in_service_count > 0)}
-							<tr>
-								<td class:warning={hasReportRow((report) => report.reasons.includes('few_cells_matched'))}>
-									{t('cells in service found')}
-								</td>
-								{#each reportSides as report}
-									<td class:warning={report?.reasons.includes('few_cells_matched') === true}>
-										{report === null ? '-' : `${report.in_service_matched_count} / ${report.in_service_count}`}
-									</td>
-								{/each}
-							</tr>
-						{/if}
-						{#if hasReportRow((report) => report.common_shift_x_mm !== null && report.common_shift_y_mm !== null)}
-							<tr>
-								<td class:warning={hasReportRow((report) => report.common_shift_over_threshold)}>
-									{t('common xy shift (mm)')}
-								</td>
-								{#each reportSides as report}
-									<td class:warning={report?.common_shift_over_threshold === true}>
-										{report === null || report.common_shift_x_mm === null || report.common_shift_y_mm === null
-											? '-'
-											: `${signed(report.common_shift_x_mm)}, ${signed(report.common_shift_y_mm)}`}
-									</td>
-								{/each}
-							</tr>
-						{/if}
-						{#if hasReportRow((report) => report.shelf_depth_changes.length > 0)}
-							<tr>
-								<td class:warning={hasReportRow((report) => report.shelf_depth_changes.some((shelf) => shelf.over_threshold))}>
-									{t('depth change by shelf (mm)')}
-								</td>
-								{#each reportSides as report}
-									<td>
-										{#each report?.shelf_depth_changes ?? [] as shelf, index}
-											{index > 0 ? ', ' : ''}<span class:warning={shelf.over_threshold}>{shelf.shelf_idx}: {signed(shelf.median_mm)}</span>
-										{:else}
-											-
-										{/each}
-									</td>
-								{/each}
-							</tr>
-						{/if}
-						{#if hasReportRow((report) => report.clamped_cells.length > 0)}
-							<tr>
-								<td class:warning={hasReportRow((report) => report.clamped_cells.some(isClampMarked))}>
-									{t('cells at the z limit (shortfall mm)')}
-								</td>
-								{#each reportSides as report}
-									<td>
-										{#each report?.clamped_cells ?? [] as cell, index}
-											{index > 0 ? ', ' : ''}<span class:warning={isClampMarked(cell)}>{cellRef(cell)} {cell.shortfall_mm.toFixed(2)}</span>
-										{:else}
-											-
-										{/each}
-									</td>
-								{/each}
-							</tr>
-						{/if}
-						{#if hasReportRow((report) => report.manual_cells.some((cell) => cell.replaced))}
-							<tr>
-								<td class="warning">{t('hand-set cells replaced (scan - hand-set, x, y, z mm)')}</td>
-								{#each reportSides as report}
-									<td class:warning={report?.manual_cells.some((cell) => cell.replaced) === true}>
-										{(report?.manual_cells ?? [])
-											.filter((cell) => cell.replaced)
-											.map((cell) => `${cellRef(cell)} (${signed(cell.dx_mm)}, ${signed(cell.dy_mm)}, ${signed(cell.dz_mm)})`)
-											.join(', ') || '-'}
-									</td>
-								{/each}
-							</tr>
-						{/if}
-						{#if hasReportRow((report) => report.new_cells.length > 0)}
-							<tr>
-								<td>{t('new cells (x, y mm)')}</td>
-								{#each reportSides as report}
-									<td>
-										{(report?.new_cells ?? [])
-											.map(
-												(cell) =>
-													`${cellRef(cell)} (${cell.x_mm.toFixed(1)}, ${cell.y_mm.toFixed(1)})${cell.disabled ? ` ${t('disabled')}` : ''}`
-											)
-											.join(', ') || '-'}
-									</td>
-								{/each}
-							</tr>
-						{/if}
-						{#if hasReportRow((report) => report.missing_cells.length > 0)}
-							<tr>
-								<td>{t('cells the scan did not find')}</td>
-								{#each reportSides as report}
-									<td>{(report?.missing_cells ?? []).map(cellRef).join(', ') || '-'}</td>
-								{/each}
-							</tr>
-						{/if}
-						{#if hasReportRow((report) => report.changed_pins.length > 0)}
-							<tr>
-								<td class="warning">{t('changed tool settings')}</td>
-								{#each reportSides as report}
-									<td class:warning={(report?.changed_pins.length ?? 0) > 0}>{(report?.changed_pins ?? []).map(pinLabel).join(', ') || '-'}</td>
-								{/each}
-							</tr>
-						{/if}
-						{#if isDecisionPending === true}
-							<tr>
-								<td colspan="3">
-									<p>{t('The scan differs from the stored cells. Check the changes, then choose.')}</p>
-									<div class="actions">
-										<button type="button" onclick={() => didClickDecision('apply')} disabled={isDeciding === true}>
-											{t('Apply as scanned')}
-										</button>
-										{#if changeReport.offered_decisions.includes('reteach')}
-											<button type="button" onclick={() => didClickDecision('reteach')} disabled={isDeciding === true}>
-												{t('Keep cells, re-teach')}
-											</button>
-										{/if}
-										<button type="button" onclick={() => didClickDecision('discard')} disabled={isDeciding === true}>
-											{t('Discard scan')}
-										</button>
-									</div>
-									<ul class="decision-help">
-										<li>{t('Apply as scanned: the cells move to where the scan found them.')}</li>
-										{#if changeReport.offered_decisions.includes('reteach')}
-											<li>{t('Keep cells, re-teach: the cells stay where they are; the tool constants are refitted to them.')}</li>
-										{/if}
-										<li>{t('Discard scan: nothing changes. Run the calibration again to rescan.')}</li>
-									</ul>
-								</td>
-							</tr>
-						{/if}
 					{/if}
 				</tbody>
 			</table>
@@ -1157,15 +946,8 @@
 		margin-top: 1.5em;
 	}
 
-	.warning td,
-	td.warning,
-	span.warning {
+	.warning td {
 		color: #c40000;
-	}
-
-	.decision-help {
-		margin: 0.75em 0 0;
-		padding-left: 1.25em;
 	}
 
 	.actions {
