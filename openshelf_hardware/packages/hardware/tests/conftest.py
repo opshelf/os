@@ -3,6 +3,7 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
+import hardware.motion_log
 import hardware.motor
 
 
@@ -14,6 +15,14 @@ def motion_fault_dumps_stay_out_of_the_runtime_data_dir(
     # openshelf_hardware/ wrote test dumps next to a device's real ones, where the
     # newest-256 prune could evict them.
     monkeypatch.setattr(hardware.motor, "MOTION_FAULT_DUMP_DIR", tmp_path / "motion_faults")
+
+
+@pytest.fixture(autouse=True)
+def motion_log_stays_out_of_the_runtime_data_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    log = hardware.motion_log.MotionLog(tmp_path / "motion_log")
+    monkeypatch.setattr(hardware.motion_log, "MOTION_LOG", log)
+    yield log
+    log.close()
 
 
 @pytest.fixture

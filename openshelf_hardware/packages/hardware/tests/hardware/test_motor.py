@@ -1,3 +1,4 @@
+import json
 import asyncio
 import logging
 from types import SimpleNamespace
@@ -423,7 +424,7 @@ def echo_registers(mock_controller, registers: dict[int, int]) -> dict[int, int]
         lambda _unit, address: registers.get(address, 0)
     )
     mock_controller.read_holding_register_block.side_effect = (
-        lambda _unit, address, count=1: tuple(registers.get(address + i, 0) for i in range(count))
+        lambda _unit, address, count=1, **_kwargs: tuple(registers.get(address + i, 0) for i in range(count))
     )
     return registers
 
@@ -2309,3 +2310,119 @@ async def test_is_homing_is_true_during_seek_and_clears_on_exit(mock_controller)
     with pytest.raises(MotorError):
         await motor.home()
     assert motor.is_homing() is False
+
+
+def _y_diagnostic_registers(mock_controller, overrides: dict[int, int] | None = None) -> dict[int, int]:
+    # 10 mm commanded (250 pulses/mm) vs 9 mm actual (100 counts/mm) at 40 mm/rev.
+    registers = {
+        0x1012: 0, 0x1013: 2500, 0x1014: 0, 0x1015: 900,
+        0x1044: 0, 0x1045: 150, 0x1046: 0, 0x1047: 148,
+        0x0177: 481,
+        **(overrides or {}),
+    }
+    return echo_registers(mock_controller, registers)
+
+
+@pytest.mark.asyncio
+async def test_y_axis_diagnostics_scale_following_error_speed_and_bus_voltage(mock_controller):
+    _y_diagnostic_registers(mock_controller)
+    motor = Motor(mock_controller, y_axis_params(mpr=40.0))
+
+    assert await motor._read_drive_diagnostics() == {
+        "following_error_mm": 1.0,
+        "profile_rpm": 150,
+        "feedback_rpm": 148,
+        "bus_voltage_v": 48.1,
+    }
+
+
+@pytest.mark.asyncio
+async def test_a_failing_diagnostic_group_is_not_read_again(mock_controller):
+    registers = _y_diagnostic_registers(mock_controller)
+
+    async def read_block(_unit, address, count=1, **_kwargs):
+        if address == 0x1044:
+            raise ModbusError("illegal data address")
+        return tuple(registers.get(address + i, 0) for i in range(count))
+
+    mock_controller.read_holding_register_block.side_effect = read_block
+    motor = Motor(mock_controller, y_axis_params(mpr=40.0))
+
+    first = await motor._read_drive_diagnostics()
+    second = await motor._read_drive_diagnostics()
+
+    assert "profile_rpm" not in first and first["following_error_mm"] == 1.0
+    assert second == first
+    speed_reads = [c for c in mock_controller.read_holding_register_block.await_args_list if c.args[1] == 0x1044]
+    assert len(speed_reads) == 1
+    assert speed_reads[0].kwargs["attempts"] == 1 and speed_reads[0].kwargs["modbus_retries"] == 0
+
+
+@pytest.mark.asyncio
+async def test_a_zero_bus_voltage_is_dropped_not_logged(mock_controller):
+    _y_diagnostic_registers(mock_controller, {0x0177: 0})
+    motor = Motor(mock_controller, y_axis_params(mpr=40.0))
+
+    assert "bus_voltage_v" not in await motor._read_drive_diagnostics()
+    assert "bus_voltage" in motor._diagnostic_groups_failed
+
+
+@pytest.mark.asyncio
+async def test_other_axes_read_no_diagnostics(mock_controller):
+    _y_diagnostic_registers(mock_controller)
+    motor = Motor(mock_controller, make_motor_params(motor_name="x_axis"))
+
+    assert await motor._read_drive_diagnostics() is None
+    mock_controller.read_holding_register_block.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_alarm_history_is_logged_before_the_reset_erases_it(mock_controller, motion_log_stays_out_of_the_runtime_data_dir):
+    registers = {0x2221 + i: 0 for i in range(15)}
+    registers[0x2221] = 0x20
+    registers[0x2201] = 0x01
+    echo_registers(mock_controller, registers)
+    order = []
+    read_block = mock_controller.read_holding_register_block.side_effect
+    write = mock_controller.write_single_register.side_effect
+
+    async def tracked_read(unit, address, count=1, **kwargs):
+        order.append(("read", address))
+        return read_block(unit, address, count)
+
+    async def tracked_write(unit, address, value, **kwargs):
+        order.append(("write", value))
+        return await write(unit, address, value, **kwargs)
+
+    mock_controller.read_holding_register_block.side_effect = tracked_read
+    mock_controller.write_single_register.side_effect = tracked_write
+    motor = Motor(mock_controller, y_axis_params(mpr=40.0))
+
+    await motor._reset_alarm_history("home_start")
+
+    assert order.index(("read", 0x2221)) < order.index(("write", 0x1122))
+    log = motion_log_stays_out_of_the_runtime_data_dir
+    log.close()
+    records = [json.loads(line) for path in log.directory.glob("*.jsonl") for line in path.read_text().splitlines()]
+    history = [r for r in records if r["kind"] == "alarm_history"]
+    assert history[0]["alarm_history"][0] == "0x20" and len(history[0]["alarm_history"]) == 15
+    assert history[0]["context"] == "home_start" and history[0]["stop_reason"] == "0x1"
+
+
+@pytest.mark.asyncio
+async def test_unreadable_alarm_history_is_probed_once_and_never_blocks_the_reset(mock_controller):
+    echo_registers(mock_controller, {})
+
+    async def read_block(_unit, address, count=1, **_kwargs):
+        raise ModbusError("illegal data address")
+
+    mock_controller.read_holding_register_block.side_effect = read_block
+    motor = Motor(mock_controller, y_axis_params(mpr=40.0))
+
+    await motor._reset_alarm_history("configure")
+    await motor._reset_alarm_history("home_start")
+
+    history_reads = [c for c in mock_controller.read_holding_register_block.await_args_list if c.args[1] == 0x2221]
+    assert [c.kwargs["count"] for c in history_reads] == [15, 10]
+    resets = [c for c in mock_controller.write_single_register.await_args_list if c.args[2] == 0x1122]
+    assert len(resets) == 2

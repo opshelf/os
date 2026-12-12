@@ -14,7 +14,7 @@ from pathlib import Path
 from enum import Enum
 from typing import TYPE_CHECKING, Any, Optional, Callable, Awaitable, NoReturn
 
-from hardware import motor_helpers
+from hardware import motion_log, motor_helpers
 from hardware.controller import SharedModbusController, bounded_transactions, port_priority
 
 if TYPE_CHECKING:
@@ -58,6 +58,21 @@ ALARM_HISTORY_RESET = 0x1122
 # Slow replies to the frame after it landed ~0.49 s later; nothing is sent to the drive
 # before this, since a frame it drops holds the shared port for the 2 s Modbus timeout.
 ALARM_HISTORY_RESET_BUSY_S = 0.6
+# Diagnostic reads for the power-loss/belt investigation. Addresses from the CL2B-RS808AC
+# manual (5.8 status monitoring, 5.10 alarms) and the CL2B series table (Pr4.27, Pr6.15/16);
+# the RS507 is unconfirmed for some, so each group gets one bounded attempt per read and is
+# dropped for the process after its first failure. Profile/feedback position scale as in
+# y_descent_trial.peak_following_error.
+DIAGNOSTIC_MOTORS = frozenset({"y_axis"})
+DIAGNOSTIC_READ_TIMEOUT_S = 0.1
+PROFILE_FEEDBACK_POSITION_REGISTER = 0x1012
+PROFILE_FEEDBACK_SPEED_REGISTER = 0x1044
+BUS_VOLTAGE_REGISTER = 0x0177
+FIRMWARE_INFO_REGISTERS = (0x01FF, 0x0201)
+MOTOR_STOP_REASON_REGISTER = 0x2201
+ALARM_HISTORY_REGISTER = 0x2221
+# 15 in the RS808AC map; the series manual says the drive keeps 10.
+ALARM_HISTORY_COUNTS = (15, 10)
 # Y zeroes only once the homing trip is cleared and 0x6002 reads ready (0x000P):
 # a 0x21 written while it still reads 0x0040 (quick stop) is silently dropped.
 TRIGGER_READY_MASK = 0xFFF0
@@ -221,6 +236,11 @@ class MotionRecordEntry:
     correlation_id: str | None
     # Pr4.29 on axes with a drive-controlled brake: whether SO2 held the brake released.
     digital_output_state: int | None = None
+    # DIAGNOSTIC_MOTORS only: commanded minus actual position, speeds, Pr4.27 bus voltage.
+    following_error_mm: float | None = None
+    profile_rpm: int | None = None
+    feedback_rpm: int | None = None
+    bus_voltage_v: float | None = None
 
 
 @dataclass(frozen=True)
@@ -381,6 +401,10 @@ class Motor():
         self._disabled_at: float | None = None
         self._hold_enabled = False
         self._following_error_trace: FollowingErrorTrace | None = None
+        self._diagnostics_enabled = getattr(params, "motor_name", None) in DIAGNOSTIC_MOTORS
+        self._diagnostic_groups_failed: set[str] = set()
+        # None until probed; 0 when the drive answers no history read.
+        self._alarm_history_count: int | None = None
         # Set when trial settings could not be restored; refuses the next trial.
         self._trial_restore_failed = False
         # Pr5.00 a trial holds; per-move descent switching leaves it alone while set.
@@ -445,7 +469,8 @@ class Motor():
 
             # Clear any existing alarms
             await self.set_param("Control word", 0x1111)
-            await self._reset_alarm_history()
+            await self._reset_alarm_history("configure")
+            await self._probe_drive_diagnostics()
 
             # Disable auto-homing to prevent blocking motion commands
             await self._controller.write_single_register(self._motor_id, 0x6000, 0x0000)
@@ -690,34 +715,40 @@ class Motor():
         state: MotionWaitState,
         position_delta: float | None,
         digital_output_state: int | None = None,
+        diagnostics: dict[str, Any] | None = None,
     ) -> None:
         now = time.monotonic()
 
-        self._flight_recorder.append(
-            MotionRecordEntry(
-                timestamp=datetime.now(timezone.utc).isoformat(),
-                elapsed_s=now - state.start_time,
-                motor_id=self._motor_id,
-                motor_name=getattr(self._params, "motor_name", None),
-                status_word=None if snapshot is None else snapshot.status_word,
-                is_complete=None if snapshot is None else snapshot.is_complete,
-                has_fault_bit=None if snapshot is None else snapshot.has_fault_bit,
-                alarm_code=None if alarm_state is None else alarm_state.alarm_code,
-                alarm_active=None if alarm_state is None else alarm_state.is_active,
-                raw_position=self._last_raw_position,
-                logical_position_mm=self._cur_pos,
-                position_read_latency_s=self._last_position_read_latency_s,
-                position_delta_mm=position_delta,
-                seconds_since_progress=now - state.last_movement_time,
-                command_target_mm=self._move_target_position,
-                command_start_mm=self._move_start_position,
-                command_rpm=self._move_rpm,
-                command_accel=self._move_accel,
-                safety_blocked=bool(self._safety and self._safety.blocked),
-                run_id=self._diagnostic_run_id,
-                correlation_id=self._diagnostic_correlation_id,
-                digital_output_state=digital_output_state,
-            )
+        entry = MotionRecordEntry(
+            timestamp=datetime.now(timezone.utc).isoformat(),
+            elapsed_s=now - state.start_time,
+            motor_id=self._motor_id,
+            motor_name=getattr(self._params, "motor_name", None),
+            status_word=None if snapshot is None else snapshot.status_word,
+            is_complete=None if snapshot is None else snapshot.is_complete,
+            has_fault_bit=None if snapshot is None else snapshot.has_fault_bit,
+            alarm_code=None if alarm_state is None else alarm_state.alarm_code,
+            alarm_active=None if alarm_state is None else alarm_state.is_active,
+            raw_position=self._last_raw_position,
+            logical_position_mm=self._cur_pos,
+            position_read_latency_s=self._last_position_read_latency_s,
+            position_delta_mm=position_delta,
+            seconds_since_progress=now - state.last_movement_time,
+            command_target_mm=self._move_target_position,
+            command_start_mm=self._move_start_position,
+            command_rpm=self._move_rpm,
+            command_accel=self._move_accel,
+            safety_blocked=bool(self._safety and self._safety.blocked),
+            run_id=self._diagnostic_run_id,
+            correlation_id=self._diagnostic_correlation_id,
+            digital_output_state=digital_output_state,
+            **(diagnostics or {}),
+        )
+        self._flight_recorder.append(entry)
+        motion_log.MOTION_LOG.write(
+            "sample",
+            pi_undervoltage=motion_log.MOTION_LOG.pi_undervoltage(),
+            **{key: value for key, value in asdict(entry).items() if key != "timestamp"},
         )
 
     async def _read_brake_output_for_recorder(self) -> int | None:
@@ -729,6 +760,143 @@ class Motor():
             return await self.get_param("Digital output state")
         except Exception:
             return None
+
+    async def _read_diagnostic_block(self, group: str, address: int, count: int) -> tuple[int, ...] | None:
+        """One bounded attempt; the first failure drops the group for this process."""
+        if group in self._diagnostic_groups_failed:
+            return None
+        try:
+            block = tuple(
+                await self._controller.read_holding_register_block(
+                    self._motor_id,
+                    address,
+                    count=count,
+                    attempts=1,
+                    modbus_retries=0,
+                    modbus_timeout_s=DIAGNOSTIC_READ_TIMEOUT_S,
+                )
+            )
+            if len(block) != count:
+                raise MotorError(f"expected {count} registers, got {len(block)}")
+            return block
+        except Exception as exc:
+            self._diagnostic_groups_failed.add(group)
+            self._logger.warning(
+                "Drive diagnostic read failed; not read again",
+                extra={"motor_id": self._motor_id, "group": group, "register": hex(address), "error": str(exc)},
+            )
+            return None
+
+    async def _read_drive_diagnostics(self) -> dict[str, Any] | None:
+        """Following error, speeds and bus voltage for DIAGNOSTIC_MOTORS; never fails a move."""
+        if self._diagnostics_enabled is False:
+            return None
+        try:
+            return await self._read_drive_diagnostics_once()
+        except Exception as exc:
+            self._logger.warning("Drive diagnostics failed", extra={"motor_id": self._motor_id, "error": str(exc)})
+            return None
+
+    async def _read_drive_diagnostics_once(self) -> dict[str, Any]:
+        values: dict[str, Any] = {}
+        positions = await self._read_diagnostic_block("following_error", PROFILE_FEEDBACK_POSITION_REGISTER, 4)
+        if positions is not None:
+            profile = self._decode_raw_position(positions[0], positions[1])
+            feedback = self._decode_raw_position(positions[2], positions[3])
+            mpr = float(self._params.mpr)
+            profile_per_mm = int(getattr(self._params, "ppr", 10000)) / mpr
+            feedback_per_mm = int(getattr(self._params, "encoder_resolution_cpr", 4000)) / mpr
+            values["following_error_mm"] = round(profile / profile_per_mm - feedback / feedback_per_mm, 3)
+        speeds = await self._read_diagnostic_block("speed", PROFILE_FEEDBACK_SPEED_REGISTER, 4)
+        if speeds is not None:
+            values["profile_rpm"] = self._decode_raw_position(speeds[0], speeds[1])
+            values["feedback_rpm"] = self._decode_raw_position(speeds[2], speeds[3])
+        voltage = await self._read_diagnostic_block("bus_voltage", BUS_VOLTAGE_REGISTER, 1)
+        if voltage is not None:
+            if voltage[0] == 0:
+                # The CS2RS sibling marks Pr4.27 invalid; a zero is that, not a dead bus.
+                self._diagnostic_groups_failed.add("bus_voltage")
+                self._logger.warning(
+                    "Drive bus voltage reads 0; not read again", extra={"motor_id": self._motor_id}
+                )
+            else:
+                values["bus_voltage_v"] = voltage[0] / 10.0
+        return values
+
+    async def _read_alarm_history(self, context: str) -> None:
+        """Log the drive's stored alarms before 0x1122 erases them. Diagnostic only."""
+        try:
+            await self._read_alarm_history_once(context)
+        except Exception as exc:
+            self._alarm_history_count = 0
+            self._logger.warning(
+                "Drive alarm history read failed; not read again",
+                extra={"motor_id": self._motor_id, "error": str(exc)},
+            )
+
+    async def _read_alarm_history_once(self, context: str) -> None:
+        if self._alarm_history_count == 0:
+            return
+        counts = ALARM_HISTORY_COUNTS if self._alarm_history_count is None else (self._alarm_history_count,)
+        history: tuple[int, ...] | None = None
+        for count in counts:
+            try:
+                history = tuple(
+                    await self._controller.read_holding_register_block(
+                        self._motor_id,
+                        ALARM_HISTORY_REGISTER,
+                        count=count,
+                        attempts=1,
+                        modbus_retries=0,
+                        modbus_timeout_s=DIAGNOSTIC_READ_TIMEOUT_S,
+                    )
+                )
+                if len(history) != count:
+                    raise MotorError(f"expected {count} registers, got {len(history)}")
+                self._alarm_history_count = count
+                break
+            except Exception as exc:
+                error = str(exc)
+        if history is None:
+            self._alarm_history_count = 0
+            self._logger.warning(
+                "Drive alarm history unreadable; not read again",
+                extra={"motor_id": self._motor_id, "register": hex(ALARM_HISTORY_REGISTER), "error": error},
+            )
+            return
+        stop_reason = await self._read_diagnostic_block("stop_reason", MOTOR_STOP_REASON_REGISTER, 1)
+        fields = {
+            "motor_id": self._motor_id,
+            "motor_name": getattr(self._params, "motor_name", None),
+            "context": context,
+            "alarm_history": [hex(code) for code in history],
+            "stop_reason": None if stop_reason is None else hex(stop_reason[0]),
+        }
+        motion_log.MOTION_LOG.write("alarm_history", **fields)
+        level = logging.WARNING if any(history) else logging.INFO
+        self._logger.log(level, "Drive alarm history before reset", extra=fields)
+
+    async def _probe_drive_diagnostics(self) -> None:
+        """Startup record of firmware and, on DIAGNOSTIC_MOTORS, one diagnostic sample at rest."""
+        try:
+            await self._probe_drive_diagnostics_once()
+        except Exception as exc:
+            self._logger.warning("Drive diagnostics probe failed", extra={"motor_id": self._motor_id, "error": str(exc)})
+
+    async def _probe_drive_diagnostics_once(self) -> None:
+        firmware = []
+        for address in FIRMWARE_INFO_REGISTERS:
+            block = await self._read_diagnostic_block(f"firmware_{address:04x}", address, 1)
+            firmware.append(None if block is None else block[0])
+        fields = {
+            "motor_id": self._motor_id,
+            "motor_name": getattr(self._params, "motor_name", None),
+            "firmware_version": firmware[0],
+            "firmware_info": firmware[1],
+            **((await self._read_drive_diagnostics()) or {}),
+        }
+        motion_log.MOTION_LOG.write("probe", **fields)
+        self._logger.info("Drive diagnostics probe", extra=fields)
 
     def _dump_flight_recorder(
         self,
@@ -1402,7 +1570,8 @@ class Motor():
     #  Alarm / fault management
     # ------------------------------------------------------------------ #
 
-    async def _reset_alarm_history(self) -> None:
+    async def _reset_alarm_history(self, context: str) -> None:
+        await self._read_alarm_history(context)
         await self._controller.write_single_register(
             self._motor_id,
             motor_helpers.get_register_by_name("Control word"),
@@ -1929,7 +2098,10 @@ class Motor():
                     state.bus_misses = 0
                     self._bus_silent = False
                 await self._read_following_error_for_trace(state)
-                self._record_flight_snapshot(snapshot, alarm_state, state, position_delta, brake_output)
+                diagnostics = await self._read_drive_diagnostics()
+                self._record_flight_snapshot(
+                    snapshot, alarm_state, state, position_delta, brake_output, diagnostics
+                )
 
                 if self._is_homing_limit_stop(homing, alarm_state, state):
                     return await self._finish_homing_limit_stop(snapshot, alarm_state, state)
@@ -2450,10 +2622,23 @@ class Motor():
                 "elapsed": time.monotonic() - state.start_time,
                 "has_moved": state.has_moved,
                 "loop_period_ms": round((time.monotonic() - state.start_time) / max(state.iterations, 1) * 1000, 1),
+                **self._diagnostic_move_summary(),
             }
         )
 
         return MotorStatus.STOPPED
+
+    def _diagnostic_move_summary(self) -> dict[str, Any]:
+        """Peaks of this move's diagnostic samples; the recorder restarts at every move."""
+        if self._diagnostics_enabled is False:
+            return {}
+        errors = [e.following_error_mm for e in self._flight_recorder if e.following_error_mm is not None]
+        volts = [e.bus_voltage_v for e in self._flight_recorder if e.bus_voltage_v is not None]
+        return {
+            "following_error_peak_mm": max(errors, key=abs) if errors else None,
+            "bus_voltage_min_v": min(volts) if volts else None,
+            "bus_voltage_max_v": max(volts) if volts else None,
+        }
 
     async def _read_alarm_state(
         self,
@@ -2735,7 +2920,7 @@ class Motor():
 
     async def _prepare_home_motion(self, rpm: int, direction: int) -> None:
         await self.set_param("Control word", 0x1111)
-        await self._reset_alarm_history()
+        await self._reset_alarm_history("home_start")
         await self._controller.write_single_register(self._motor_id, 0x6000, 0x0000)
         self._status = MotorStatus.STOPPED
         await self.set_param("Motion of Path 0", 0x2)
@@ -3283,7 +3468,7 @@ class Motor():
             # rotate) or, zeroed after move_config, the next door open trips alarm
             # 32 at ~20 mm (lb4a-3, 2026-10-29). Homing is rare enough to pay its stall.
             await self.set_param("Control word", 0x1111)
-            await self._reset_alarm_history()
+            await self._reset_alarm_history("home_zeroed")
             await self.move_config()
 
         if provisional is False:

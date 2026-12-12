@@ -138,6 +138,8 @@ def configure_logging() -> None:
 		"pymodbus",
 		"serial",
 		"serial_asyncio",
+		# Its DEBUG chunk echoes were ~98% of the API log, rotating minutes of history away.
+		"sse_starlette",
 		"urllib3",
 	)
 	for name in third_party_warning:
