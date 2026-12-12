@@ -533,6 +533,86 @@ async def front_plates(seeded_db):
     await clear()
 
 
+BIN_BARCODE = "layout-bin-tray"
+
+
+async def _bin_state() -> tuple[bool, list[str]] | None:
+    """The front test bin's active flag and its members' barcodes, or None without its row."""
+    from openshelf_os_server.database.models import StorageBin, StorageBinItem
+
+    async with AsyncSessionLocal() as session:
+        row = (
+            await session.execute(
+                select(StorageBin).where(StorageBin.barcode == BIN_BARCODE)
+            )
+        ).scalar_one_or_none()
+        if row is None:
+            return None
+        members = (
+            (
+                await session.execute(
+                    select(Item.barcode)
+                    .join(StorageBinItem, StorageBinItem.item_id == Item.id)
+                    .where(StorageBinItem.bin_id == row.id)
+                )
+            )
+            .scalars()
+            .all()
+        )
+    return bool(row.active), sorted(members)
+
+
+@pytest.fixture
+async def front_bin(machine: _Machine, seeded_db):
+    """A multi-item bin homed at front 3:2 holding one item, in the config and the database."""
+    from openshelf_os.config.settings import StorageBinSettings
+    from openshelf_os_server.database.models import StorageBin, StorageBinItem
+
+    async def clear() -> None:
+        async with AsyncSessionLocal() as session:
+            bin_ids = select(StorageBin.id).where(StorageBin.barcode == BIN_BARCODE)
+            await session.execute(
+                delete(StorageBinItem).where(StorageBinItem.bin_id.in_(bin_ids))
+            )
+            await session.execute(
+                delete(StorageBin).where(StorageBin.barcode == BIN_BARCODE)
+            )
+            await session.execute(delete(Item).where(Item.barcode == "layout-bin-item"))
+            await session.commit()
+
+    await clear()
+    setting = StorageBinSettings.model_validate(
+        {
+            "barcode": BIN_BARCODE,
+            "home_location": {"side": "front_module", "shelf_idx": 3, "cell_idx": 2},
+            "inner_dimensions": {"width": 80.0, "height": 60.0, "length": 300.0},
+            "max_items": 4,
+        }
+    )
+    machine.config.storage = SimpleNamespace(bins=[setting])
+    async with AsyncSessionLocal() as session:
+        storage = StorageService(session)
+        item = await storage.create_item(
+            barcode="layout-bin-item", name="layout-bin-item", dimensions=None
+        )
+        row = StorageBin(
+            barcode=BIN_BARCODE,
+            side="front_module",
+            shelf_idx=3,
+            cell_idx=2,
+            inner_dimensions={"width": 80.0, "height": 60.0, "length": 300.0},
+            max_items=4,
+            status="at_home",
+            active=True,
+        )
+        session.add(row)
+        await session.flush()
+        session.add(StorageBinItem(bin_id=row.id, item_id=item.id, compartment=None))
+        await session.commit()
+    yield
+    await clear()
+
+
 def _front_without_shelves(machine: _Machine, *shelves: int):
     analysis = laser_replay.build_analysis(MACHINE, "front_dec10", machine.tmp_path)
     analysis.shelves = [
@@ -560,10 +640,11 @@ async def _front_only_run(machine: _Machine, analysis) -> None:
 
 
 async def test_a_changed_layout_starts_the_side_empty_and_unsized(
-    machine: _Machine, front_plates
+    machine: _Machine, front_plates, front_bin
 ) -> None:
     await _taught(machine)
     assert await _front_locations() == [(1, 1), (6, 2)]
+    assert await _bin_state() == (True, ["layout-bin-item"])
 
     # The operator took two shelves out of the front.
     await _front_only_run(machine, _front_without_shelves(machine, 4, 5))
@@ -574,16 +655,28 @@ async def test_a_changed_layout_starts_the_side_empty_and_unsized(
         snapshot.state,
         report.layout_changed,
         report.cleared_item_location_count,
-    ) == ("completed", True, 2)
+        report.cleared_bin_count,
+    ) == ("completed", True, 2, 1)
     assert await _front_locations() == []
-    # The cleared mapping is on disk, so a reset judged by mistake can be put back by hand.
+    # The bin is out of the config and the database, its item released: both are restored by hand.
+    assert await _bin_state() == (False, [])
+    assert machine.config.storage.bins == []
+    # The cleared mappings are on disk, so a reset judged by mistake can be put back by hand.
     (record,) = (machine.tmp_path / "laser_auto_calibration_debug").glob(
-        "cleared-item-locations-*.json"
+        "cleared-inventory-*.json"
     )
+    content = json.loads(record.read_text())
     assert sorted(
         (entry["barcode"], entry["shelf_idx"], entry["cell_idx"])
-        for entry in json.loads(record.read_text())
+        for entry in content["item_locations"]
     ) == [("layout-plate-a", 1, 1), ("layout-plate-b", 6, 2)]
+    assert [
+        (entry["barcode"], entry["config"]["home_location"]["cell_idx"])
+        for entry in content["bins"]
+    ] == [(BIN_BARCODE, 2)]
+    assert [member["barcode"] for member in content["bins"][0]["members"]] == [
+        "layout-bin-item"
+    ]
     front = _cells(machine.grid(), laser_replay.SIDES["front"])
     assert all(
         cell.dimensions == UNSIZED and cell.item is None for cell in front.values()
@@ -591,8 +684,8 @@ async def test_a_changed_layout_starts_the_side_empty_and_unsized(
     assert CellStatus.OCCUPIED not in {cell.status for cell in front.values()}
 
 
-async def test_a_failed_commit_puts_the_cleared_item_locations_back(
-    machine: _Machine, front_plates
+async def test_a_failed_commit_puts_the_cleared_item_locations_and_bins_back(
+    machine: _Machine, front_plates, front_bin
 ) -> None:
     await _taught(machine)
     before = machine.grid().model_dump()
@@ -606,6 +699,8 @@ async def test_a_failed_commit_puts_the_cleared_item_locations_back(
 
     assert machine.manager._snapshot.state == "failed"
     assert await _front_locations() == [(1, 1), (6, 2)]
+    assert await _bin_state() == (True, ["layout-bin-item"])
+    assert [entry.barcode for entry in machine.config.storage.bins] == [BIN_BARCODE]
     assert machine.grid().model_dump() == before
 
 
@@ -702,4 +797,47 @@ def test_the_preflight_refuses_a_missing_tool_parameter_before_any_motion(
     # A front-only run does not read the back's rotation.
     machine.manager._validate_tool_geometry(
         LaserAutoCalibrationScope(mode="side", side=laser_replay.SIDES["front"])
+    )
+
+
+def test_a_side_with_no_offset_needs_its_hand_set_reference_cell_before_any_motion(
+    machine: _Machine,
+) -> None:
+    _sync_patch_targets()
+    front = laser_replay.SIDES["front"]
+    scope = LaserAutoCalibrationScope(mode="all")
+    # lb4a-9 as shipped: no offset learned yet, both bottom-left cells hand-set.
+    machine.manager._validate_reference_cells(scope, machine.worker)
+
+    grid = machine.grid()
+    grid.front_module[0].cells[0].is_manual = False
+    grid.save()
+    with pytest.raises(
+        ValueError, match=r"not set on the front module.*bottom-left cell \(0:0\)"
+    ):
+        machine.manager._validate_reference_cells(scope, machine.worker)
+    # A rescan never learns the offset, so it waits for a side run.
+    with pytest.raises(ValueError, match="calibrate the whole side first"):
+        machine.manager._validate_reference_cells(
+            LaserAutoCalibrationScope(mode="shelf", side=front, shelf_idx=2),
+            machine.worker,
+        )
+
+
+async def test_a_side_that_learned_its_offset_needs_no_reference_cell(
+    machine: _Machine,
+) -> None:
+    await _taught(machine)
+    _sync_patch_targets()
+    grid = machine.grid()
+    assert not any(cell.is_manual for cell in _all_cells(grid))
+
+    machine.manager._validate_reference_cells(
+        LaserAutoCalibrationScope(mode="all"), machine.worker
+    )
+    machine.manager._validate_reference_cells(
+        LaserAutoCalibrationScope(
+            mode="cell", side=laser_replay.SIDES["back"], shelf_idx=2, cell_idx=3
+        ),
+        machine.worker,
     )

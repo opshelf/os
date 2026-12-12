@@ -1093,13 +1093,17 @@ async def stream_laser_auto_calibration(
 	(side and module runs only) first sets the gripper open position on one tray of each side,
 	before the grip-edge sweep that depends on it. `hold_y_enabled=false` parks
 	Y on its brake between moves instead of holding it energised for the session. Every run
-	applies each side's stored laser-to-gripper correction and depth constant; a side that
-	has not learned them yet learns them from its stored grid when it agrees with the scan.
-	No cell is a reference. A side or module run always ends with the scanned grid applied:
-	cells the scan did not find are removed unless an item or a tray home is there, and every
-	cell comes out unsized for the operator to size. The run returns `400` before moving only
-	when a side has no z source at all (a learned depth constant, a configured z model, or
-	the z stall probe) or an unlearned configured z model is pinned to another Z_EXTENSION_PLACE.
+	applies each side's learned laser-to-gripper offset and depth constant. A side that has not
+	learned them yet learns them on a side or module run, from its stored grid when that agrees
+	with the scan, else from its hand-calibrated bottom-left cell (0:0, keep manual), which such
+	a side must have before the run starts; a shelf or cell rescan of such a side is refused. A
+	side or module run always ends with the scanned grid applied. When the scan finds the
+	side's layout unchanged (at most 2 cells new, gone or moved more than 10mm) cells keep their
+	sizes and statuses; otherwise every cell is unsized and the side's item locations and
+	multi-item bins are cleared, recorded under the calibration debug directory, for the
+	operator to restore. The run returns `400` before moving when a side lacks that reference
+	cell, a tool parameter the apply reads, or any z source (a learned depth constant or a
+	configured z model), or when an unlearned z model is pinned to another Z_EXTENSION_PLACE.
 	"""
 	requested_scope = _build_laser_auto_calibration_scope(
 		side,

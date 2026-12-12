@@ -13,9 +13,14 @@ from openshelf_os.config.laser_scan import (
     LaserScanZOffsetModelConfig,
 )
 from openshelf_os_server.core.storage import StorageService
-from openshelf_os_server.database.models import Item, ItemLocation, StorageBin
+from openshelf_os_server.database.models import (
+    Item,
+    ItemLocation,
+    StorageBin,
+    StorageBinItem,
+)
 from openshelf_os_server.database.session import AsyncSessionLocal
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, update
 
 from .models import *
 
@@ -30,6 +35,124 @@ async def _occupied_cells(side: StorageModuleSide) -> frozenset[tuple[int, int]]
         for cell_side, shelf_idx, cell_idx, _ in occupied
         if cell_side == side.value
     )
+
+
+async def _hidden_cells(side: StorageModuleSide) -> set[tuple[str, int, int]]:
+    return {(side.value, shelf_idx, cell_idx) for shelf_idx, cell_idx in (await _occupied_cells(side)) | (await _kept_cells(side))}
+
+
+async def _kept_cells(side: StorageModuleSide) -> frozenset[tuple[int, int]]:
+    """Every active bin's home cell: its tray may be out, but the cell must stay for its return."""
+    async with AsyncSessionLocal() as session:
+        rows = await session.execute(
+            select(StorageBin.side, StorageBin.shelf_idx, StorageBin.cell_idx).where(StorageBin.active.is_(True))
+        )
+
+    return frozenset(
+        (int(shelf_idx), int(cell_idx)) for cell_side, shelf_idx, cell_idx in rows.all() if cell_side == side.value
+    )
+
+
+@dataclasses.dataclass
+class _ClearedInventory:
+    """What a changed layout took off one side, kept for a rollback and written to a record."""
+
+    item_locations: list[dict[str, Any]] = dataclasses.field(default_factory=list)
+    # (bin row id, its members) for every active bin homed on the side
+    bins: list[tuple[int, list[dict[str, Any]]]] = dataclasses.field(default_factory=list)
+
+
+async def _clear_side_inventory(side: StorageModuleSide, bin_settings: list[Any]) -> _ClearedInventory:
+    """Drop every item location and multi-item bin on the side; operators restore them by hand.
+
+    `bin_settings` are the side's bins already taken out of the config being saved; their
+    database rows are deactivated and their members released, as for a removed bin. Everything
+    is first written, with barcodes, to the calibration debug directory: a layout judged
+    changed by mistake can then be put back by hand.
+    """
+    cleared = _ClearedInventory()
+    record: dict[str, Any] = {"side": side.value, "item_locations": [], "bins": []}
+
+    async with AsyncSessionLocal() as session:
+        for row, barcode in (
+            await session.execute(select(ItemLocation, Item.barcode).join(Item).where(ItemLocation.side == side.value))
+        ).all():
+            entry = {"item_id": row.item_id, "side": row.side, "shelf_idx": row.shelf_idx, "cell_idx": row.cell_idx}
+            cleared.item_locations.append(entry)
+            record["item_locations"].append({**entry, "barcode": barcode})
+
+        settings_by_barcode = {entry.barcode: entry for entry in bin_settings}
+
+        for bin_row in (
+            await session.execute(
+                select(StorageBin).where(StorageBin.active.is_(True), StorageBin.side == side.value)
+            )
+        ).scalars().all():
+            members = [
+                {"bin_id": member.bin_id, "item_id": member.item_id, "compartment": member.compartment, "barcode": barcode}
+                for member, barcode in (
+                    await session.execute(
+                        select(StorageBinItem, Item.barcode)
+                        .join(Item, Item.id == StorageBinItem.item_id)
+                        .where(StorageBinItem.bin_id == bin_row.id)
+                    )
+                ).all()
+            ]
+            cleared.bins.append(
+                (bin_row.id, [{key: value for key, value in member.items() if key != "barcode"} for member in members])
+            )
+            setting = settings_by_barcode.get(bin_row.barcode)
+            record["bins"].append(
+                {
+                    "barcode": bin_row.barcode,
+                    "shelf_idx": bin_row.shelf_idx,
+                    "cell_idx": bin_row.cell_idx,
+                    "status": bin_row.status,
+                    "config": None if setting is None else setting.model_dump(mode="json"),
+                    "members": members,
+                }
+            )
+
+        if record["item_locations"] or record["bins"]:
+            timestamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
+            path = Path(_build_default_scans_dir()) / DEBUG_DIR_NAME / f"cleared-inventory-{timestamp}.json"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps(record, indent="\t"), encoding="utf-8")
+            laser_module.print_status(f"layout_changed side={side.value} inventory_record={path}")
+
+        await session.execute(delete(ItemLocation).where(ItemLocation.side == side.value))
+
+        for bin_id, _ in cleared.bins:
+            await session.execute(delete(StorageBinItem).where(StorageBinItem.bin_id == bin_id))
+            await session.execute(update(StorageBin).where(StorageBin.id == bin_id).values(active=False))
+
+        await session.commit()
+
+    return cleared
+
+
+async def _restore_side_inventory(cleared: _ClearedInventory) -> None:
+    async with AsyncSessionLocal() as session:
+        session.add_all(ItemLocation(**row) for row in cleared.item_locations)
+
+        for bin_id, members in cleared.bins:
+            await session.execute(update(StorageBin).where(StorageBin.id == bin_id).values(active=True))
+            session.add_all(StorageBinItem(**member) for member in members)
+
+        await session.commit()
+
+
+async def _sync_reserved_bin_homes(worker: RobotWorker) -> None:
+    """The robot keeps bin homes out of ordinary stores; a removed bin's home must be released."""
+    robot = getattr(worker, "_robot", None)
+
+    if robot is None or not hasattr(robot, "set_reserved_cell_locations"):
+        return
+
+    from openshelf_os_server.core.bin_storage import reserved_bin_locations  # noqa: PLC0415 (imports this package)
+
+    async with AsyncSessionLocal() as session:
+        robot.set_reserved_cell_locations(await reserved_bin_locations(session))
 
 
 async def _hidden_cells(side: StorageModuleSide) -> set[tuple[str, int, int]]:
@@ -599,14 +722,24 @@ class ApplyRunnerMixin:
 
         The grid is re-read and only the planned side replaced, and the constants are installed
         on the config as it is now, so nothing saved in between is reverted. A changed layout
-        also drops the side's stored item locations (operators restore the inventory by hand);
-        a failed commit puts them back.
+        also drops the side's item locations and multi-item bins (removed from the config saved
+        here, deactivated in the database); operators restore them by hand, and a failed commit
+        puts them back.
         """
         config = get_root_config()
         next_config = config.model_copy(deep=True)
         version_id = datetime.now(UTC).strftime("%Y%m%d_%H%M%S_%f")
         laser_module.install_side_plan_config(next_config.robot.grid.scan, plan)
         _stamp_taught_at(next_config.robot.grid.scan, plan, version_id, config.robot.grid.scan)
+        storage_settings = getattr(next_config, "storage", None)
+        side_bins: list[Any] = []
+
+        if plan.report.layout_changed is True and storage_settings is not None:
+            side_bins = [entry for entry in storage_settings.bins if entry.home_location.side == plan.side.value]
+            storage_settings.bins = [
+                entry for entry in storage_settings.bins if entry.home_location.side != plan.side.value
+            ]
+
         grid_path = Path(resolve_grid_path(config))
         source_grid = laser_module.load_grid(grid_path)
         storage_grid = laser_module.StorageGrid(
@@ -615,7 +748,7 @@ class ApplyRunnerMixin:
             filename=source_grid.filename if source_grid.filename != "" else str(grid_path),
         )
 
-        cleared: list[dict[str, Any]] = []
+        cleared: _ClearedInventory | None = None
 
         try:
             storage_grid.save(version_id=version_id)
@@ -623,10 +756,12 @@ class ApplyRunnerMixin:
             worker._robot.reload_parameters()
 
             if plan.report.layout_changed is True:
-                cleared = await _clear_item_locations(plan.side)
+                cleared = await _clear_side_inventory(plan.side, side_bins)
                 laser_module.print_status(
-                    f"layout_changed side={plan.side.value} cleared_item_locations={len(cleared)}"
+                    f"layout_changed side={plan.side.value} cleared_item_locations={len(cleared.item_locations)} "
+                    f"cleared_bins={len(cleared.bins)}"
                 )
+                await _sync_reserved_bin_homes(worker)
 
             # Inside the rollback, cancellation included: a robot left on the old grid over
             # committed files would store into cells the files no longer describe.
@@ -637,11 +772,12 @@ class ApplyRunnerMixin:
             except Exception:
                 logger.error("laser_auto_calibration_grid_rollback_failed", exc_info=True)
 
-            if cleared:
+            if cleared is not None:
                 try:
-                    await _restore_item_locations(cleared)
+                    await _restore_side_inventory(cleared)
+                    await _sync_reserved_bin_homes(worker)
                 except Exception:
-                    logger.error("laser_auto_calibration_item_location_rollback_failed", exc_info=True)
+                    logger.error("laser_auto_calibration_inventory_rollback_failed", exc_info=True)
 
             try:
                 save_root_config(config)
@@ -653,7 +789,13 @@ class ApplyRunnerMixin:
 
         self._change_report_sides = [
             *getattr(self, "_change_report_sides", []),
-            plan.report.model_copy(deep=True, update={"cleared_item_location_count": len(cleared)}),
+            plan.report.model_copy(
+                deep=True,
+                update={
+                    "cleared_item_location_count": 0 if cleared is None else len(cleared.item_locations),
+                    "cleared_bin_count": 0 if cleared is None else len(cleared.bins),
+                },
+            ),
         ]
         await self._update_snapshot(
             change_report=LaserAutoCalibrationChangeReport(sides=list(self._change_report_sides))

@@ -196,6 +196,7 @@ class ScopeRunnerMixin:
         )
 
         self._validate_tool_geometry(requested_scope)
+        self._validate_reference_cells(requested_scope, worker)
         self._validate_z_offset_sources(requested_scope)
 
         if requested_scope.include_gripper_calibration is True and (
@@ -204,6 +205,50 @@ class ScopeRunnerMixin:
             raise ValueError(
                 "the gripper open position is measured with the gripper's object detection, which "
                 "robot.tool.gripper.object_detection_enabled turns off on this machine"
+            )
+
+    def _validate_reference_cells(
+        self,
+        requested_scope: LaserAutoCalibrationScope,
+        worker: RobotWorker | None,
+    ) -> None:
+        """Fail before any motion when a side in scope has no laser-to-gripper offset to apply.
+
+        A side learns its offset once, on a side or module run, from its grid in service or its
+        hand-calibrated bottom-left reference cell; without a learned offset that cell must be
+        there. A shelf or cell rescan never learns, so it waits for that first run.
+        """
+        config = get_root_config()
+        grid = _get_worker_grid(worker)
+        sides: list[StorageModuleSide] = (
+            [StorageModuleSide.FRONT, StorageModuleSide.BACK]
+            if requested_scope.mode in ("all", "both")
+            else ([requested_scope.side] if requested_scope.side is not None else [])
+        )
+        missing: list[str] = []
+
+        for side in sides:
+            taught = _configured_taught_status(config.robot.grid.scan, side, config.robot.tool.parameters)
+
+            if taught.xy_taught is True:
+                continue
+
+            side_name = "front" if side == StorageModuleSide.FRONT else "back"
+
+            if requested_scope.mode in ("shelf", "cell"):
+                raise ValueError(
+                    f"the {side_name} module has no laser-to-gripper offset yet: calibrate the whole "
+                    "side first"
+                )
+
+            if grid is None or laser_module.select_reference_cell(grid=grid, side=side) is None:
+                missing.append(side_name)
+
+        if len(missing) > 0:
+            raise ValueError(
+                f"the laser-to-gripper offset is not set on the {' and '.join(missing)} module, so "
+                "its bottom-left cell (0:0) must be hand-calibrated first: jog the gripper onto it in "
+                "cell calibration and save it with keep manual ticked, then run the calibration again"
             )
 
     def _validate_tool_geometry(self, requested_scope: LaserAutoCalibrationScope) -> None:
