@@ -1300,7 +1300,12 @@ def apply_single_shelf_analysis(
 	shelf_intercepts: list[tuple[float, float]] | None = None,
 	cell_z_offsets: dict[tuple[int, int], float] | None = None,
 	wall_depth_gain: float | None = None,
+	z_offset_max_mm: float | None = None,
+	z_captured_stage_mm: float | None = None,
 	) -> None:
+	"""`z_offset_max_mm` and `z_captured_stage_mm` apply to the z the scan rewrites, as on the full-side
+	apply: a z past the reach limit is stored at it (the motor would clamp it silently anyway), and the
+	stamp says which shelf stage extension the new z was taken at."""
 	if z_delta_override_mm is not None and wall_depth_gain is None:
 		raise ValueError("a z offset model needs its wall depth gain to rebuild the shelf's z offsets")
 
@@ -1409,6 +1414,27 @@ def apply_single_shelf_analysis(
 			cell_z_offsets=cell_z_offsets,
 			**z_apply_kwargs,
 		)
+		rewritten_keys = (
+			set(z_apply_map.values())
+			if "detected_cell_key_map" in z_apply_kwargs
+			else {(0, int(cell.cell_idx)) for cell in scanned_shelf.cells if is_manual_key((0, int(cell.cell_idx))) is False}
+		)
+
+		for cell in scanned_shelf.cells:
+			point = cell.calibration_point
+
+			if point is None or (0, int(cell.cell_idx)) not in rewritten_keys:
+				continue
+
+			if z_captured_stage_mm is not None:
+				point.z_captured_at_stage_mm = float(z_captured_stage_mm)
+
+			if z_offset_max_mm is not None and float(point.z_offset) > float(z_offset_max_mm):
+				print_status(
+					f"z_reach=clamped shelf={target_shelf_idx} cell={int(cell.cell_idx)} "
+					f"target_mm={float(point.z_offset):.3f} limit_mm={float(z_offset_max_mm):.3f}"
+				)
+				point.z_offset = float(z_offset_max_mm)
 	else:
 		print_status("z_offset_inference=skipped reason=partial_rescan_preserves_existing_z_offsets")
 

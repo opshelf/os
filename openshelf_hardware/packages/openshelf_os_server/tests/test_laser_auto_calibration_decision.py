@@ -368,6 +368,36 @@ async def test_a_cell_rescan_on_a_taught_side_applies_its_constants_without_rewr
     assert machine.config is config and len(machine.saved_versions) == 1
 
 
+async def test_a_shelf_rescan_on_a_taught_side_stores_z_past_reach_at_the_limit(
+    machine: _Machine,
+) -> None:
+    await _taught(machine)
+    front = laser_replay.SIDES["front"]
+    machine.manager._snapshot.requested_scope = LaserAutoCalibrationScope(
+        mode="shelf", side=front, shelf_idx=0
+    )
+    analysis = laser_replay.build_analysis(MACHINE, "front_dec10", machine.tmp_path)
+    lowest = min(
+        (shelf for shelf in analysis.shelves if shelf.cells),
+        key=lambda shelf: shelf.center_y_mm,
+    )
+    _sync_patch_targets()
+
+    await machine.manager._persist_single_shelf_result(
+        machine.worker, front, analysis.model_copy(update={"shelves": [lowest]}), 0
+    )
+
+    # lb4a-9 front shelf 0 after transport: three cells' faces put their z 0.1-2.1mm past the
+    # 18.5mm reach, which the z motor would clamp silently on every pick.
+    cells = {cell.cell_idx: cell for cell in machine.grid().get_side(front)[0].cells}
+    for cell_idx in (1, 2, 3):
+        assert cells[cell_idx].calibration_point.z_offset == pytest.approx(18.5)
+        assert cells[
+            cell_idx
+        ].calibration_point.z_captured_at_stage_mm == pytest.approx(48.0)
+    assert cells[4].calibration_point.z_offset < 18.5
+
+
 async def test_reteach_keeps_the_grid_and_moves_the_constants(
     machine: _Machine,
 ) -> None:

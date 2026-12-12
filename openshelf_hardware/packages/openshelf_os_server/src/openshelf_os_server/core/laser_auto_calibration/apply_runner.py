@@ -1006,6 +1006,7 @@ class ApplyRunnerMixin:
             allow_probe=datum_in_scan,
         )
 
+        reach_geometry = await _live_side_geometry(worker, apply_config.robot.grid.scan, side)
         laser_module.apply_single_shelf_analysis(
             analysis=analysis,
             grid=grid,
@@ -1018,6 +1019,8 @@ class ApplyRunnerMixin:
             shelf_intercepts=None if z_delta_model is None else z_delta_model[2],
             cell_z_offsets=None if z_delta_model is None else z_delta_model[3],
             wall_depth_gain=None if z_delta_model is None else z_delta_model[4],
+            z_offset_max_mm=None if z_delta_model is None else reach_geometry.z_offset_max_mm,
+            z_captured_stage_mm=None if z_delta_model is None else reach_geometry.stage_extension_mm,
         )
 
         if apply_config is not config:
