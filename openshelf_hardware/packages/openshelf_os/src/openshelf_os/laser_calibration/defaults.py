@@ -50,9 +50,10 @@ FLYING_CAPTURE_LATENCY_MS = 42.0
 # Z_EXTENSION_PLACE may drift before the model is refused as stale (stage drift is carried).
 Z_OFFSET_MODEL_PARAM_TOLERANCE_MM = 0.2
 
-# A taught constant (laser-to-gripper xy correction, depth constant) holds for the tool geometry it
-# was taught at. These are how far a pinned value may sit from the live one before the constant
-# reads as untaught; Z_EXTENSION_PLACE keeps Z_OFFSET_MODEL_PARAM_TOLERANCE_MM and stage drift is carried.
+# A taught constant (laser-to-gripper xy correction, depth constant) is recorded with the tool
+# geometry it was taught at. A pinned value further than these from the live one is a changed pin:
+# laser offset and scan-pose stage changes are carried into the constant exactly, the others are
+# reported and the constant is applied as it is.
 TAUGHT_ROTATION_TOLERANCE_DEG = 0.05
 TAUGHT_GEOMETRY_TOLERANCE_MM = 0.01
 
@@ -62,25 +63,13 @@ TAUGHT_GEOMETRY_TOLERANCE_MM = 0.01
 GRID_MATCH_SHELF_WINDOW_MM = 60.0
 GRID_MATCH_CELL_WINDOW_MM = 25.0
 
-# A hand-set cell keeps its pose while the scan agrees with it this closely, per axis; past either
-# the scan pose replaces it and the cell stops being hand-set.
-MANUAL_CELL_KEEP_XY_MM = 1.5
-MANUAL_CELL_KEEP_Z_MM = 1.0
-
-# A z target past the reachable depth is stored at the limit (the motor clamps there anyway). A
-# shortfall above this no longer grips: an existing cell asks for the operator's decision, a new
-# cell comes in disabled.
-Z_REACH_CLAMP_MAX_MM = 1.5
-# An existing cell already stored this close to the reachable depth was accepted there by an
-# earlier apply: its shortfall is still reported but no longer asks for a decision.
-Z_REACH_ACCEPTED_MM = 0.05
-
-# A full-side apply stops for the operator's decision when the grid would move this sharply:
-# the side-wide xy shift on either axis, one shelf's median depth change, or fewer than this
-# fraction of the side's calibrated in-service cells found again.
-DECISION_COMMON_XY_SHIFT_MM = 1.0
-DECISION_SHELF_DEPTH_CHANGE_MM = 1.5
-DECISION_MIN_MATCHED_FRACTION = 0.5
+# A side keeps its layout - and with it every cell's size, status and stored item - when the scan
+# adds, misses or moves (past the margin, raw) at most this many cells; more, and the side is being
+# reconfigured: sizes, occupancy and the item locations are reset. Measured on the recorded runs:
+# lb4a-6 standing still found one phantom opening in 2 of 6 runs and moved single cells up to
+# 3.6mm; lb4a-9 after transport moved cells up to 6.0mm with one phantom.
+LAYOUT_SAME_MAX_DISTURBED_CELLS = 2
+LAYOUT_SAME_MAX_MOVE_MM = 10.0
 # A matched cell this far from the side-wide shift is listed as a mover in the change report.
 CHANGE_REPORT_MOVER_MM = 3.0
 # A matched cell whose depth change differs this much from its shelf's median is listed in the

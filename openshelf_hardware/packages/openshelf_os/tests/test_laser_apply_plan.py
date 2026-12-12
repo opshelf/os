@@ -1,4 +1,9 @@
-"""Full-side apply plan: the cases the recorded runs in test_laser_apply_replay.py cannot reach."""
+"""Full-side apply plan: the cases the recorded runs in test_laser_apply_replay.py cannot reach.
+
+The rules: no cell is a reference, the grid follows the scan, and after a scan nothing but a side
+with no opening or no tray face is refused. A side whose layout the scan finds unchanged keeps
+every cell's size, status and item; a changed one starts empty and unsized.
+"""
 
 from __future__ import annotations
 
@@ -182,7 +187,22 @@ def cells(result: laser_module.SideApplyPlan) -> dict[tuple[int, int], Cell]:
     }
 
 
-def test_a_shelf_the_scan_missed_is_kept_and_the_shelves_above_keep_their_index() -> (
+UNSIZED = Dimensions(length=0.0, width=0.0, height=0.0)
+
+
+def scan_pose(opening: Opening) -> tuple[float, float, float]:
+    x_mm, y_mm, face_mm = opening
+
+    return (x_mm + OFFSET[0], y_mm + OFFSET[1], face_mm + CONSTANT_MM)
+
+
+def pose(cell: Cell) -> tuple[float, float, float]:
+    point = cell.calibration_point
+
+    return (point.x, point.y, point.z_offset)
+
+
+def test_a_missed_shelf_is_a_new_layout_and_the_shelves_above_keep_their_index() -> (
     None
 ):
     # Inventory is stored by (shelf, cell): were shelf 2 renumbered to 1, every item on it
@@ -192,21 +212,65 @@ def test_a_shelf_the_scan_missed_is_kept_and_the_shelves_above_keep_their_index(
 
     result = plan(grid, [openings[0], openings[2]], taught_config())
 
-    assert [shelf.shelf_idx for shelf in result.shelves] == [0, 1, 2]
-    assert result.shelves[1] == grid.front_module[1]
-    assert result.report.missing_shelves == [1]
+    assert result.report.layout_changed is True
+    assert [shelf.shelf_idx for shelf in result.shelves] == [0, 2]
+    assert result.report.removed_shelves == [1]
     assert [
-        (cell.shelf_idx, cell.cell_idx) for cell in result.report.missing_cells
+        (cell.shelf_idx, cell.cell_idx) for cell in result.report.removed_cells
     ] == [(1, 0), (1, 1), (1, 2), (1, 3)]
-    for cell_idx, (x_mm, y_mm, face_mm) in enumerate(openings[2]):
-        point = cells(result)[(2, cell_idx)].calibration_point
-        assert (point.x, point.y, point.z_offset) == pytest.approx(
-            (x_mm + OFFSET[0], y_mm + OFFSET[1], face_mm + CONSTANT_MM)
-        )
+    for cell_idx, opening in enumerate(openings[2]):
+        assert pose(cells(result)[(2, cell_idx)]) == pytest.approx(scan_pose(opening))
+    assert all(cell.dimensions == UNSIZED for cell in cells(result).values())
     assert grid == rack_grid()
 
 
-def test_one_cell_reading_apart_from_its_shelf_is_listed_without_a_decision() -> None:
+def test_cells_hidden_by_what_is_stored_there_do_not_change_the_layout() -> None:
+    grid = rack_grid()
+    grid.front_module[1].cells[1] = stored(
+        1,
+        rack()[1][1],
+        status=CellStatus.OCCUPIED,
+        item=CellItem(dimensions=TRAY, barcode="plate"),
+    )
+    openings = rack()
+    # The scan misses (1, 1), under an item, and (1, 3), a bin's home.
+
+    # The rest of the shelf is found: the layout stays.
+    result = plan(
+        grid,
+        [openings[0], [openings[1][0], openings[1][2]], openings[2]],
+        taught_config(),
+        occupied_cells=frozenset({(1, 1)}),
+        kept_cells=frozenset({(1, 3)}),
+    )
+    after = cells(result)
+    assert result.report.layout_changed is False
+    assert result.report.removed_cells == []
+    assert [(cell.shelf_idx, cell.cell_idx) for cell in result.report.kept_cells] == [
+        (1, 1),
+        (1, 3),
+    ]
+    assert after[(1, 1)] == grid.front_module[1].cells[1]
+    assert all(cell.dimensions == TRAY for cell in after.values())
+
+    # Shelves 1 and 2 gone is a new layout: the item's cell goes too, only the bin's home stays.
+    result = plan(
+        grid,
+        [openings[0]],
+        taught_config(),
+        occupied_cells=frozenset({(1, 1)}),
+        kept_cells=frozenset({(1, 3)}),
+    )
+    after = cells(result)
+    assert result.report.layout_changed is True
+    assert sorted(key for key in after if key[0] == 1) == [(1, 3)]
+    assert (after[(1, 3)].dimensions, after[(1, 3)].status) == (
+        UNSIZED,
+        CellStatus.AVAILABLE,
+    )
+
+
+def test_one_cell_reading_apart_from_its_shelf_is_listed() -> None:
     # One tray face 2.5mm deeper than the rest of its shelf: the shelf median holds, so only
     # the report can show that this cell's z jumps.
     rows = rack()
@@ -219,7 +283,6 @@ def test_one_cell_reading_apart_from_its_shelf_is_listed_without_a_decision() ->
         (cell.shelf_idx, cell.cell_idx, cell.change_mm)
         for cell in result.report.depth_outliers
     ] == [(1, 2, pytest.approx(2.5))]
-    assert result.decision_required is False
 
 
 def new_hole_scan() -> tuple[StorageGrid, list[list[Opening]]]:
@@ -240,7 +303,7 @@ def new_hole_scan() -> tuple[StorageGrid, list[list[Opening]]]:
     return grid, rows
 
 
-def test_a_new_hole_between_two_cells_renumbers_no_cell_and_comes_in_disabled() -> None:
+def test_a_new_hole_between_two_cells_renumbers_no_cell_and_keeps_the_layout() -> None:
     grid, rows = new_hole_scan()
     # The x axis stops short of the two right-hand columns.
     short_x = laser_module.SideToolGeometry(
@@ -251,33 +314,76 @@ def test_a_new_hole_between_two_cells_renumbers_no_cell_and_comes_in_disabled() 
     after = cells(result)
 
     assert result.mode == "follow"
-    for cell_idx, (x_mm, _, face_mm) in enumerate(rack()[0]):
+    for cell_idx, opening in enumerate(rack()[0]):
         # Each cell keeps its own opening and takes its depth from that opening's face.
-        assert after[(0, cell_idx)].calibration_point.x == pytest.approx(
-            x_mm + OFFSET[0]
-        )
-        assert after[(0, cell_idx)].calibration_point.z_offset == pytest.approx(
-            face_mm + CONSTANT_MM
-        )
-        assert after[(0, cell_idx)].dimensions == TRAY
-    # Occupancy is the database's to mark; an operator's out-of-service mark stays.
-    assert (after[(0, 1)].status, after[(0, 1)].item) == (CellStatus.AVAILABLE, None)
+        assert pose(after[(0, cell_idx)]) == pytest.approx(scan_pose(opening))
+    # One added opening keeps the layout: sizes, the stored item and the out-of-service mark stay.
+    assert result.report.layout_changed is False
+    assert all(cell.dimensions == TRAY for key, cell in after.items() if key != (0, 4))
+    assert after[(0, 1)].status == CellStatus.OCCUPIED
+    assert after[(0, 1)].item == grid.front_module[0].cells[1].item
     assert after[(0, 2)].status == CellStatus.MAINTENANCE
     # A cell the tool cannot reach goes out of service; the maintenance mark is not overwritten.
     assert after[(0, 3)].status == CellStatus.DISABLED
     assert [
         (cell.shelf_idx, cell.cell_idx) for cell in result.report.unreachable_cells
     ] == [(0, 3), (1, 2), (1, 3), (2, 2), (2, 3)]
-    assert after[(0, 4)].calibration_point.x == pytest.approx(257.0 + OFFSET[0])
-    assert after[(0, 4)].calibration_point.z_offset == pytest.approx(
-        106.0 + CONSTANT_MM
+    # A new opening is a cell like any other; being unsized keeps anything from being stored in it.
+    assert pose(after[(0, 4)]) == pytest.approx(scan_pose((257.0, 100.0, 106.0)))
+    assert (after[(0, 4)].status, after[(0, 4)].dimensions) == (
+        CellStatus.AVAILABLE,
+        UNSIZED,
     )
-    assert after[(0, 4)].status == CellStatus.DISABLED
-    assert after[(0, 4)].dimensions == Dimensions(length=0.0, width=0.0, height=0.0)
     assert [(cell.shelf_idx, cell.cell_idx) for cell in result.report.new_cells] == [
         (0, 4)
     ]
-    assert result.decision_required is False
+
+
+def test_hand_set_cells_are_ordinary_cells_the_scan_rewrites() -> None:
+    grid = rack_grid()
+    grid.front_module[0].cells[0] = stored(0, (103.0, 98.5, 102.0), is_manual=True)
+    grid.front_module[1].cells[2] = stored(2, rack()[1][2], is_manual=True)
+
+    result = plan(grid, rack(), taught_config())
+    after = cells(result)
+
+    for key in ((0, 0), (1, 2)):
+        assert pose(after[key]) == pytest.approx(scan_pose(rack()[key[0]][key[1]]))
+        assert after[key].is_manual is False
+    assert result.config_changed is False
+
+
+def test_an_opening_without_a_face_reading_takes_its_shelf_median_and_no_face_at_all_refuses() -> (
+    None
+):
+    analysis = build_analysis(rack())
+    del analysis.wall_depths_by_cell[(1, 2)]
+
+    result = laser_module.plan_side_apply(
+        grid=rack_grid(),
+        analysis=analysis,
+        side=SIDE,
+        scan_config=taught_config(),
+        geometry=GEOMETRY,
+    )
+
+    faces = [face for _, _, face in rack()[1] if face != rack()[1][2][2]]
+    assert cells(result)[(1, 2)].calibration_point.z_offset == pytest.approx(
+        sorted(faces)[1] + CONSTANT_MM
+    )
+    assert [
+        (cell.shelf_idx, cell.cell_idx) for cell in result.report.estimated_depth_cells
+    ] == [(1, 2)]
+
+    analysis.wall_depths_by_cell = {}
+    with pytest.raises(ValueError, match="no tray face"):
+        laser_module.plan_side_apply(
+            grid=rack_grid(),
+            analysis=analysis,
+            side=SIDE,
+            scan_config=taught_config(),
+            geometry=GEOMETRY,
+        )
 
 
 def test_depth_measured_on_the_cells_lands_on_the_right_cell_and_teaches_no_constant() -> (
@@ -306,48 +412,88 @@ def test_depth_measured_on_the_cells_lands_on_the_right_cell_and_teaches_no_cons
     )
     # A depth that was measured, not taught, must not make the next run follow the model 1:1.
     assert scan_config.front_wall_depth_to_gripper_z_model.taught is not None
-    assert result.z_model.taught is None and result.xy_correction.taught is not None
-    # The datum that anchors the measured depth is never replaced, however far the scan reads it.
-    assert after[(1, 0)] == grid.front_module[1].cells[0]
-    assert [cell.replaced for cell in result.report.manual_cells] == [False]
+    assert result.z_model.taught is None
+    # The stored xy correction is applied as it is, to the hand-set cell like any other.
+    assert result.xy_correction == scan_config.front_gripper_xy_correction_mm
+    assert (after[(1, 0)].calibration_point.x, after[(1, 0)].is_manual) == (
+        pytest.approx(rack()[1][0][0] + OFFSET[0]),
+        False,
+    )
 
 
-def test_a_moved_geometry_pin_or_a_rewritten_constant_leaves_the_side_untaught() -> (
-    None
-):
+def test_a_moved_pin_never_unteaches_a_side() -> None:
     scan_config = taught_config()
+
+    # A tool angle change is reported and the constants are applied as they are, restamped.
     turned = laser_module.SideToolGeometry(
         **{**GEOMETRY.__dict__, "rotation_deg": 180.1}
     )
-
-    assert plan(rack_grid(), rack(), scan_config).mode == "follow"
-
-    # The constants were taught at another tool angle: re-teaching could hide a real change.
     result = plan(rack_grid(), rack(), scan_config, geometry=turned)
-    assert result.mode == "teach"
-    assert result.report.changed_pins == ["rotation"]
-    assert result.decision_required is True
-    assert result.reasons == (laser_module.REASON_GEOMETRY_PINS_CHANGED,)
+    assert (result.mode, result.report.changed_pins) == ("follow", ["rotation"])
+    assert {pose(cell) for cell in cells(result).values()} == {
+        pose(cell) for cell in cells(plan(rack_grid(), rack(), scan_config)).values()
+    }
     assert result.xy_correction.taught.reference_rotation_deg == 180.1
+    assert result.z_model.taught.reference_rotation_deg == 180.1
+    laser_module.install_side_plan_config(scan_config, result)
+    assert (
+        laser_module.check_side_taught(
+            scan_config=scan_config, side=SIDE, geometry=turned
+        ).changed_pins
+        == ()
+    )
 
-    # A build that does not know the marker rewrote the value and left the marker behind.
+
+def test_a_laser_offset_or_scan_stage_change_is_carried_into_the_constants_exactly() -> (
+    None
+):
+    scan_config = taught_config()
+    # The laser offset is configured 2mm longer and the scan pose sits 3mm deeper: detections read
+    # 2mm further in x and every tray face 3mm nearer, yet the cells have not moved.
+    moved = laser_module.SideToolGeometry(
+        **{
+            **GEOMETRY.__dict__,
+            "laser_offset_x_mm": 53.0,
+            "scan_pose_stage_mm": GEOMETRY.scan_pose_stage_mm + 3.0,
+        }
+    )
+    scan_config.laser_offset_x_mm = 53.0
+    rows = [
+        [(x_mm + 2.0, y_mm, face_mm - 3.0) for x_mm, y_mm, face_mm in row]
+        for row in rack()
+    ]
+
+    result = plan(rack_grid(), rows, scan_config, geometry=moved)
+
+    assert result.mode == "follow"
+    assert sorted(result.report.changed_pins) == ["laser_offset_x", "scan_pose_stage"]
+    for (shelf_idx, cell_idx), cell in cells(result).items():
+        assert pose(cell) == pytest.approx(scan_pose(rack()[shelf_idx][cell_idx]))
+    assert result.xy_correction.x_mm == pytest.approx(OFFSET[0] - 2.0)
+    assert result.z_model.intercept_mm == pytest.approx(CONSTANT_MM + 3.0)
+
+
+def test_a_constant_an_older_build_rewrote_is_learned_again_from_the_grid() -> None:
+    scan_config = taught_config()
     scan_config.front_gripper_xy_correction_mm.x_mm += 0.5
+
     status = laser_module.check_side_taught(
         scan_config=scan_config, side=SIDE, geometry=GEOMETRY
     )
     assert (status.xy_taught, status.z_taught, status.changed_pins) == (False, True, ())
+
     result = plan(rack_grid(), rack(), scan_config)
-    assert result.mode == "teach" and result.decision_required is False
+    assert (result.mode, result.report.xy_method) == ("teach", "consensus")
+    assert (result.xy_correction.x_mm, result.xy_correction.y_mm) == pytest.approx(
+        OFFSET
+    )
+    assert result.xy_correction.taught is not None
 
 
-def test_first_calibration_teaches_from_the_stamped_datum_and_brings_every_opening_into_service() -> (
-    None
-):
+def test_first_calibration_learns_both_constants_from_a_grid_that_works() -> None:
     openings = rack()
     openings[2][2] = (310.0, 400.0, 107.0)
     openings[2][3] = (415.0, 400.0, 109.0)
-    datum = stored(0, openings[0][0], is_manual=True)
-    grid = build_grid({0: [datum]})
     # Copied from another machine: a rough correction and a model fitted on 10x-small readings.
     legacy_model = LaserScanZOffsetModelConfig(
         intercept_mm=4.0,
@@ -358,14 +504,16 @@ def test_first_calibration_teaches_from_the_stamped_datum_and_brings_every_openi
     )
 
     result = plan(
-        grid, openings, build_config((OFFSET[0] + 3.0, OFFSET[1] - 4.0), legacy_model)
+        rack_grid(),
+        openings,
+        build_config((OFFSET[0] + 3.0, OFFSET[1] - 4.0), legacy_model),
     )
     after = cells(result)
 
     assert (result.mode, result.report.xy_method, result.report.z_source) == (
         "teach",
-        "manual",
-        "datum",
+        "consensus",
+        "median",
     )
     assert (result.xy_correction.x_mm, result.xy_correction.y_mm) == pytest.approx(
         OFFSET
@@ -376,21 +524,52 @@ def test_first_calibration_teaches_from_the_stamped_datum_and_brings_every_openi
         0.0,
     )
     assert result.xy_correction.taught is not None and result.z_model.taught is not None
-    assert after[(0, 0)] == datum
-    assert sorted(after) == [(shelf, cell) for shelf in range(3) for cell in range(4)]
     assert after[(1, 1)].calibration_point.z_offset == pytest.approx(
         openings[1][1][2] + CONSTANT_MM
     )
-    # 0.5mm past the z reach still grips and stays in service at the limit; 2.5mm does not.
+    # Depths past the z reach are stored at the limit and stay in service; the report lists them.
     assert (after[(2, 2)].calibration_point.z_offset, after[(2, 2)].status) == (
         18.5,
         CellStatus.AVAILABLE,
     )
     assert (after[(2, 3)].calibration_point.z_offset, after[(2, 3)].status) == (
         18.5,
-        CellStatus.DISABLED,
+        CellStatus.AVAILABLE,
     )
-    assert {cell.status for key, cell in after.items() if key != (2, 3)} == {
-        CellStatus.AVAILABLE
-    }
-    assert result.decision_required is False
+    assert [
+        (cell.shelf_idx, cell.cell_idx, round(cell.shortfall_mm, 3))
+        for cell in result.report.clamped_cells
+    ] == [(2, 2, 0.5), (2, 3, 2.5)]
+
+
+def test_a_side_with_no_usable_grid_applies_the_configured_values_and_stays_unlearned() -> (
+    None
+):
+    # A new machine, or a layout rebuilt from scratch: nothing to learn from, nothing refused.
+    rough = (OFFSET[0] + 3.0, OFFSET[1] - 4.0)
+    model = LaserScanZOffsetModelConfig(
+        intercept_mm=CONSTANT_MM,
+        wall_depth_gain=1.0,
+        reference_stage_mm=STAGE_MM,
+        reference_z_place_mm=160.5,
+    )
+
+    result = plan(build_grid({}), rack(), build_config(rough, model))
+    after = cells(result)
+
+    assert result.report.layout_changed is True
+    assert (result.mode, result.report.xy_method, result.report.z_source) == (
+        "teach",
+        "configured",
+        "configured",
+    )
+    assert result.config_changed is False and result.xy_correction.taught is None
+    assert sorted(after) == [(shelf, cell) for shelf in range(3) for cell in range(4)]
+    assert pose(after[(1, 1)]) == pytest.approx(
+        (
+            rack()[1][1][0] + rough[0],
+            rack()[1][1][1] + rough[1],
+            rack()[1][1][2] + CONSTANT_MM,
+        )
+    )
+    assert {cell.status for cell in after.values()} == {CellStatus.AVAILABLE}

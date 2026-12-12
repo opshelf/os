@@ -1,3 +1,5 @@
+"""The grid consensus that teaches an unlearned side its laser-to-gripper correction."""
+
 from __future__ import annotations
 
 from types import SimpleNamespace
@@ -5,9 +7,8 @@ from types import SimpleNamespace
 import pytest
 
 from openshelf_os.laser_calibration.reference_offsets import (
-	check_datum_stage_carry,
-	derive_reference_offsets,
-	stamped_datum_intercept_mm,
+	_require_configured_offset,
+	derive_consensus_offset,
 )
 from openshelf_os.laser_calibration.scan import ScanDetectedCell, ScanDetectedShelf
 from openshelf_os.storage import (
@@ -28,7 +29,7 @@ def build_cell(
 	x: float,
 	y: float,
 	z_offset: float = 6.5,
-	is_manual: bool = True,
+	is_manual: bool = False,
 ) -> Cell:
 	return Cell(
 		cell_idx=cell_idx,
@@ -86,103 +87,22 @@ def build_scan_config(xy_offset: tuple[float, float] | None = None) -> LaserScan
 	return config
 
 
-def derive(grid: StorageGrid, analysis: SimpleNamespace, scan_config: LaserScanConfig, occupied_cells=frozenset()):
-	return derive_reference_offsets(
+def consensus(grid: StorageGrid, analysis: SimpleNamespace, correction: tuple[float, float], occupied_cells=frozenset()):
+	return derive_consensus_offset(
 		grid=grid,
-		analysis=analysis,
 		side=StorageModuleSide.FRONT,
-		scan_config=scan_config,
-		candidates=[],
+		detected_cells=[cell for shelf in analysis.shelves for cell in shelf.cells],
+		configured_offset_x_mm=correction[0],
+		configured_offset_y_mm=correction[1],
 		occupied_cells=occupied_cells,
 	)
 
 
-def test_refuses_when_reference_cells_disagree() -> None:
-	grid = build_grid(
-		[
-			build_cell(cell_idx=0, x=354.0, y=41.0),
-			build_cell(cell_idx=1, x=500.0, y=41.0),
-		]
-	)
-	analysis = build_analysis(
-		[
-			build_detected_cell(cell_idx=0, tool_x=358.0, tool_y=44.0),
-			build_detected_cell(cell_idx=1, tool_x=523.4, tool_y=44.0),
-		]
-	)
-
-	with pytest.raises(ValueError, match="disagree"):
-		derive(grid, analysis, build_scan_config(xy_offset=(-1.0, 1.0)))
-
-
-def test_refuses_to_predict_from_zero_when_no_offset_is_configured() -> None:
-	"""With no configured offset the old code predicted from zero and matched by proximity.
-
-	The manual point's own opening sits a full ~105mm pitch away (the true offset is near
-	-98), but the neighbouring opening is only ~7mm from the manual point itself: a zero
-	prediction would match the neighbour and persist +7 instead of -98, so the derivation
-	refuses instead.
-	"""
-	grid = build_grid([build_cell(cell_idx=0, x=354.0, y=41.0)])
-	analysis = build_analysis(
-		[
-			build_detected_cell(cell_idx=0, tool_x=452.0, tool_y=44.0),
-			build_detected_cell(cell_idx=1, tool_x=347.0, tool_y=44.0),
-		]
-	)
-
-	with pytest.raises(
-		ValueError,
-		match=r"no robot\.grid\.scan\.front_gripper_xy_correction_mm is configured.*set a rough one first",
-	):
-		derive(grid, analysis, build_scan_config(xy_offset=None))
-
-
-def test_datum_stamped_at_another_stage_extension_is_refused() -> None:
-	# lb4a-3: the datum kept a 47.875mm stamp after the shelf extension moved to 46mm and its z was
-	# re-validated there; carrying it put every derived cell 1.9mm too deep.
-	cells = [build_cell(cell_idx=0, x=354.0, y=41.0, z_offset=10.0)]
-	analysis = build_analysis([build_detected_cell(cell_idx=0, tool_x=358.0, tool_y=44.0)])
-	analysis.wall_depths_by_cell = {(0, 0): 96.0}
-	derive_args = dict(
-		grid=build_grid(cells),
-		analysis=analysis,
-		side=StorageModuleSide.FRONT,
-		scan_config=build_scan_config(xy_offset=(-1.0, 1.0)),
-		candidates=[],
-		stage_extension_mm=46.0,
-	)
-
-	cells[0].calibration_point.z_captured_at_stage_mm = 47.875
-	result = derive_reference_offsets(**derive_args)
-	with pytest.raises(ValueError, match=r"0:0 had its z saved at stage extension 47\.88mm.*46\.00mm.*shelf extension"):
-		stamped_datum_intercept_mm(result)
-	with pytest.raises(ValueError, match="cannot be carried"):
-		check_datum_stage_carry(result)
-
-	cells[0].calibration_point.z_captured_at_stage_mm = 46.5
-	result = derive_reference_offsets(**derive_args)
-	check_datum_stage_carry(result)
-	assert stamped_datum_intercept_mm(result) == pytest.approx(10.0 + 0.5 - 96.0)
-
-
-def test_datum_intercept_beyond_the_plausible_z_delta_is_refused() -> None:
-	cells = [build_cell(cell_idx=0, x=354.0, y=41.0, z_offset=40.0)]
-	cells[0].calibration_point.z_captured_at_stage_mm = 46.0
-	analysis = build_analysis([build_detected_cell(cell_idx=0, tool_x=358.0, tool_y=44.0)])
-	analysis.wall_depths_by_cell = {(0, 0): 96.0}
-
-	result = derive_reference_offsets(
-		grid=build_grid(cells),
-		analysis=analysis,
-		side=StorageModuleSide.FRONT,
-		scan_config=build_scan_config(xy_offset=(-1.0, 1.0)),
-		candidates=[],
-		stage_extension_mm=46.0,
-	)
-
-	with pytest.raises(ValueError, match="implausible z intercept -56.0mm"):
-		stamped_datum_intercept_mm(result)
+def test_refuses_to_predict_from_zero_when_no_correction_is_configured() -> None:
+	"""At a ~105mm pitch a zero prediction matches the neighbouring opening, so a side with no
+	configured correction has nothing to predict its openings from."""
+	with pytest.raises(ValueError, match=r"no robot\.grid\.scan\.front_gripper_xy_correction_mm is configured"):
+		_require_configured_offset(scan_config=build_scan_config(xy_offset=None), side=StorageModuleSide.FRONT)
 
 
 TRUE_OFFSET = (-0.4, -3.2)
@@ -191,9 +111,7 @@ TRUE_OFFSET = (-0.4, -3.2)
 def build_side(*, datum_shift_x_mm: float = 0.0, cell_noise_x_mm: list[float] | None = None) -> tuple[StorageGrid, SimpleNamespace]:
 	"""A stored row whose points the gripper works at, and a scan of it with the true offset."""
 	noise = cell_noise_x_mm or [0.0] * 8
-	cells = [build_cell(cell_idx=0, x=327.5, y=39.0)] + [
-		build_cell(cell_idx=index, x=327.5 + 105.0 * index, y=39.0, is_manual=False) for index in range(1, 8)
-	]
+	cells = [build_cell(cell_idx=index, x=327.5 + 105.0 * index, y=39.0) for index in range(8)]
 	detected = [
 		build_detected_cell(
 			cell_idx=index,
@@ -205,30 +123,26 @@ def build_side(*, datum_shift_x_mm: float = 0.0, cell_noise_x_mm: list[float] | 
 	return build_grid(cells), build_analysis(detected)
 
 
-def test_consensus_outvotes_a_datum_whose_hole_reads_off() -> None:
-	# lb4a-4 2026-11-22: the datum's hole read 2.3mm off the rest, and framing on it alone moved
-	# every front cell by that much. The stored grid outvotes it and the datum is reported.
+def test_the_median_outvotes_one_hole_that_reads_off() -> None:
+	# lb4a-4 2026-11-22: the bottom-left hole read 2.3mm off the rest, and framing on it alone
+	# moved every front cell by that much. The stored grid outvotes it and reports it.
 	grid, analysis = build_side(datum_shift_x_mm=-2.3)
 
-	result = derive(grid, analysis, build_scan_config((0.705, -4.587)))
+	result = consensus(grid, analysis, (0.705, -4.587))
 
-	assert result.method == "consensus"
-	assert result.offset_x_mm == pytest.approx(TRUE_OFFSET[0])
-	assert result.offset_y_mm == pytest.approx(TRUE_OFFSET[1])
-	assert any(mover.startswith("reference F0:0") for mover in result.movers)
+	assert result.is_consistent is True
+	assert (result.offset_x_mm, result.offset_y_mm) == pytest.approx(TRUE_OFFSET)
+	assert any(mover.startswith("F0:0") for mover in result.movers)
 
 
-def test_covered_datum_frames_no_xy() -> None:
-	# lb4a-4 2026-11-23: a plate over the datum's hole was measured as the hole.
+def test_a_cell_holding_an_item_is_left_out() -> None:
+	# lb4a-4 2026-11-23: a plate over a hole was measured as the hole.
 	grid, analysis = build_side(datum_shift_x_mm=-1.8)
-	covered = frozenset({(0, 0)})
 
-	result = derive(grid, analysis, build_scan_config((1.784, -3.325)), occupied_cells=covered)
-	assert result.offset_x_mm == pytest.approx(TRUE_OFFSET[0])
+	result = consensus(grid, analysis, (1.784, -3.325), occupied_cells=frozenset({(0, 0)}))
 
-	datum_only = build_grid([grid.front_module[0].cells[0]])
-	with pytest.raises(ValueError, match="covered by an item"):
-		derive(datum_only, analysis, build_scan_config((1.784, -3.325)), occupied_cells=covered)
+	assert result.sample_count == 7
+	assert result.movers == []
 
 
 def test_grid_status_alone_does_not_mark_a_cell_covered() -> None:
@@ -238,16 +152,12 @@ def test_grid_status_alone_does_not_mark_a_cell_covered() -> None:
 		for cell in shelf.cells:
 			cell.status = CellStatus.OCCUPIED
 
-	result = derive(grid, analysis, build_scan_config((1.784, -3.325)))
-	assert result.method == "consensus"
+	assert consensus(grid, analysis, (1.784, -3.325)).sample_count == 8
 
 
-def test_stored_grid_that_no_longer_matches_falls_back_to_the_hand_set_cells() -> None:
-	# A side rebuilt since the last calibration is no reference; the hand-set datum frames it.
+def test_a_grid_that_no_longer_matches_the_scan_is_inconsistent() -> None:
+	# A side rebuilt since the last calibration teaches nothing; the run applies the configured value.
 	grid, analysis = build_side(cell_noise_x_mm=[0.0, 3.0, -3.0, 2.5, -2.5, 3.5, -3.5, 2.0])
 
-	result = derive(grid, analysis, build_scan_config((0.0, -3.0)))
-
-	assert result.method == "manual"
-	assert result.offset_x_mm == pytest.approx(TRUE_OFFSET[0])
-	assert any("consensus" in skipped for skipped in result.skipped)
+	assert consensus(grid, analysis, (0.0, -3.0)).is_consistent is False
+	assert consensus(build_grid(grid.front_module[0].cells[:5]), analysis, (0.0, -3.0)) is None

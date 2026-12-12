@@ -1053,9 +1053,10 @@ def apply_wall_depth_z_offsets(
 				raise ValueError(f"Multiple detected cells mapped to scanned cell {output_key[0]}:{output_key[1]}")
 			output_to_analysis_key[output_key] = analysis_key
 
-	# wall_depth is the sole per-cell z source. A cell without one used to be skipped silently,
-	# which left it at the z_offset=0 default from build_shelves_from_scan.
-	missing_cells: list[str] = []
+	# wall_depth is the per-cell z source. A cell without one takes the median face of the cells
+	# rewritten here (one shelf repeats to under a millimetre); it is never left at z_offset=0.
+	missing_cells: list[tuple[str, Any, tuple[int, int]]] = []
+	faces_mm: list[float] = []
 
 	for shelf in scanned_shelves:
 		for cell in shelf.cells:
@@ -1076,9 +1077,10 @@ def apply_wall_depth_z_offsets(
 			candidate = candidate_lookup.get(analysis_key)
 
 			if candidate is None or candidate.wall_depth_mm is None:
-				missing_cells.append(f"{output_key[0]}:{output_key[1]}")
+				missing_cells.append((f"{output_key[0]}:{output_key[1]}", cell, analysis_key))
 				continue
 
+			faces_mm.append(float(candidate.wall_depth_mm))
 			cell.calibration_point.z_offset = wall_depth_z_offset_mm(
 				wall_depth_mm=float(candidate.wall_depth_mm),
 				wall_depth_gain=wall_depth_gain,
@@ -1096,10 +1098,33 @@ def apply_wall_depth_z_offsets(
 			updated_cell_count += 1
 
 	if len(missing_cells) > 0:
-		raise ValueError(
-			f"z offset inference: no laser wall depth for {len(missing_cells)} scanned cell(s) "
-			f"({', '.join(missing_cells[:8])}{'...' if len(missing_cells) > 8 else ''}). "
-			"Those cells would keep z_offset=0; refusing to persist a partially blank grid."
+		if len(faces_mm) == 0:
+			raise ValueError(
+				f"z offset inference: no laser wall depth for any of the {len(missing_cells)} scanned cell(s); "
+				"check the laser"
+			)
+
+		face_mm = float(np.median(faces_mm))
+
+		for _, cell, analysis_key in missing_cells:
+			cell.calibration_point.z_offset = wall_depth_z_offset_mm(
+				wall_depth_mm=face_mm,
+				wall_depth_gain=wall_depth_gain,
+				intercept_mm=z_delta_mm,
+				slope_per_mm=z_delta_slope_per_mm,
+				shelf_intercepts=shelf_intercepts,
+				x_mm=float(cell.calibration_point.x),
+				y_mm=float(cell.calibration_point.y),
+			)
+
+			if cell_z_offsets is not None and analysis_key in cell_z_offsets:
+				cell.calibration_point.z_offset = float(cell_z_offsets[analysis_key])
+
+			updated_cell_count += 1
+
+		print_status(
+			f"z_offset_inference=estimated_depth cells={','.join(label for label, _, _ in missing_cells)} "
+			f"face_mm={face_mm:.3f}"
 		)
 
 	print_status(

@@ -20,10 +20,8 @@ from hardware.laser import LaserSensor
 from openshelf_os.config.root import RootConfig
 from openshelf_os.config_migrations import runner
 from openshelf_os.laser_calibration.core import get_wall_depth_to_gripper_z_model
-from openshelf_os.laser_calibration.reference_offsets import derive_reference_offsets, stamped_datum_intercept_mm
-from openshelf_os.laser_calibration.scan import ScanDetectedCell, ScanDetectedShelf
 from openshelf_os.laser_calibration.staged_scan import apply_wall_depth_z_offsets
-from openshelf_os.storage import CalibrationCoordinate, Cell, CellStatus, Dimensions, Shelf, StorageGrid, StorageModuleSide
+from openshelf_os.storage import StorageModuleSide
 
 FIXTURES = Path(__file__).parent / "fixtures"
 SIDES = {StorageModuleSide.FRONT: "front", StorageModuleSide.BACK: "back"}
@@ -100,45 +98,6 @@ def test_lb4a4_keeps_every_cell_z_through_the_configured_model(lb4a4, tmp_path) 
 		for cell, (x_mm, legacy_wall) in zip(shelf.cells, cells):
 			legacy_z = legacy_wall + legacy_model["intercept_mm"] + legacy_model["x_slope_mm_per_mm"] * x_mm
 			assert cell.calibration_point.z_offset == pytest.approx(legacy_z, abs=0.05)
-
-
-def _detected(tool_x: float, tool_y: float) -> ScanDetectedCell:
-	return ScanDetectedCell(
-		shelf_idx=0, cell_idx=0, center_x_mm=tool_x - 51.0, center_y_mm=tool_y, tool_x_mm=tool_x, tool_y_mm=tool_y,
-		width_mm=26.0, height_mm=30.0, point_count=20,
-		bbox_x_min=tool_x - 64.0, bbox_x_max=tool_x - 38.0, bbox_y_min=tool_y - 15.0, bbox_y_max=tool_y + 15.0,
-	)
-
-
-def test_lb4a4_datum_rederives_the_same_intercept(lb4a4) -> None:
-	"""lb4a-4 recalibrates from its hand-set F0:0 datum, which re-derives the intercept from the live
-	wall reading; that must give the legacy intercept, or every cell moves on the next recalibration."""
-	legacy, config, recorded = lb4a4
-	scan = config.robot.grid.scan
-	legacy_model = legacy["robot"]["grid"]["scan"]["front_wall_depth_to_gripper_z_model"]
-	# F0:0 as stored on lb4a-4 (storage.json, 2026-11-22) and its hole's wall reading in that run.
-	datum = Cell(
-		cell_idx=0, status=CellStatus.AVAILABLE, item=None, is_manual=True,
-		calibration_point=CalibrationCoordinate(x=327.5, y=39.0, s=0, z_offset=13.0, z_captured_at_stage_mm=46.905),
-		dimensions=Dimensions(length=145.0, width=85.0, height=135.0),
-	)
-	grid = StorageGrid(filename="storage.json")
-	grid.front_module = [Shelf(shelf_idx=0, cells=[datum])]
-	datum_x_mm, legacy_wall = recorded["front_module"][0]
-	correction = scan.front_gripper_xy_correction_mm
-	detected = _detected(327.5 - correction.x_mm, 39.0 - correction.y_mm)
-	analysis = SimpleNamespace(
-		shelves=[ScanDetectedShelf(shelf_idx=0, center_y_mm=detected.tool_y_mm, shelf_width_mm=200.0, cells=[detected])],
-		metadata_path=None,
-		wall_depths_by_cell={(0, 0): decode(round(legacy_wall / 0.001), config.robot.tool.laser)},
-	)
-
-	result = derive_reference_offsets(
-		grid=grid, analysis=analysis, side=StorageModuleSide.FRONT, scan_config=scan, candidates=[], stage_extension_mm=47.0,
-	)
-
-	legacy_intercept = 13.0 + 46.905 - 47.0 - legacy_wall - legacy_model["x_slope_mm_per_mm"] * 327.5
-	assert stamped_datum_intercept_mm(result) == pytest.approx(legacy_intercept, abs=0.05)
 
 
 @pytest.mark.parametrize(

@@ -40,6 +40,8 @@ class LaserScanTaughtGeometryConfig(BaseModel):
     The constant it blessed is recorded beside the pins, so a build that rewrites the value
     without knowing this block leaves a marker that no longer matches and reads as untaught.
     There is deliberately no cross-field validator: a mismatch must read as untaught, not fail boot.
+    Deleting the block is how a constant is learned again (a remounted laser): the next full run
+    learns it from the grid in service.
     """
 
     taught_at: str

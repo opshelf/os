@@ -118,9 +118,9 @@ def test_require_z_offset_model_matches_z_place_rejects_a_moved_place_height() -
 		)
 
 
-def test_apply_wall_depth_z_offsets_refuses_cells_without_wall_depth(tmp_path: Path) -> None:
-	# A cell with no laser wall depth used to be skipped silently, leaving it at the
-	# z_offset=0.0 default -- a blank cell in an otherwise applied grid.
+def test_apply_wall_depth_z_offsets_gives_a_cell_without_wall_depth_the_median_face(tmp_path: Path) -> None:
+	# A cell with no laser wall depth used to be skipped silently (z_offset=0.0), then refused the
+	# whole rescan; it now takes the median face of the cells rewritten with it.
 	metadata_path = tmp_path / 'metadata.json'
 	metadata_path.write_text(
 		json.dumps(
@@ -155,7 +155,21 @@ def test_apply_wall_depth_z_offsets_refuses_cells_without_wall_depth(tmp_path: P
 	partial_lookup = {(0, 0): SimpleNamespace(wall_depth_mm=99.0)}
 
 	with patch('openshelf_os.laser_calibration.staged_scan.build_candidate_lookup_by_cell', return_value=partial_lookup):
-		with pytest.raises(ValueError, match='no laser wall depth'):
+		apply_wall_depth_z_offsets(
+			analysis=analysis,
+			scanned_shelves=scanned_shelves,
+			metadata_path=str(metadata_path),
+			z_delta_mm=4.85,
+			wall_depth_gain=0.1,
+			z_delta_slope_per_mm=-0.00285,
+		)
+
+	assert scanned_shelves[0].cells[0].calibration_point.z_offset == pytest.approx(0.1 * 99.0 + 4.85 - 0.00285 * 340.0)
+	assert scanned_shelves[0].cells[1].calibration_point.z_offset == pytest.approx(0.1 * 99.0 + 4.85 - 0.00285 * 474.0)
+
+	# With no face anywhere there is nothing to estimate from.
+	with patch('openshelf_os.laser_calibration.staged_scan.build_candidate_lookup_by_cell', return_value={(5, 5): SimpleNamespace(wall_depth_mm=None)}):
+		with pytest.raises(ValueError, match='no laser wall depth for any'):
 			apply_wall_depth_z_offsets(
 				analysis=analysis,
 				scanned_shelves=scanned_shelves,
@@ -164,9 +178,6 @@ def test_apply_wall_depth_z_offsets_refuses_cells_without_wall_depth(tmp_path: P
 				wall_depth_gain=0.1,
 				z_delta_slope_per_mm=-0.00285,
 			)
-
-	# the cell that did have a wall depth was still computed, not left blank
-	assert scanned_shelves[0].cells[0].calibration_point.z_offset == pytest.approx(0.1 * 99.0 + 4.85 - 0.00285 * 340.0)
 
 
 def test_build_detected_cell_from_segments_rejects_a_plate_joint_gap() -> None:
