@@ -10,7 +10,15 @@ from typing import Any, AsyncIterator, Awaitable, Callable, Dict, Iterable, Lite
 from hardware.controller import SharedModbusController as Controller
 from hardware.curtain import MotionSafetyInterlock
 from hardware.motor import MotorStatus
+from hardware.scale.scale_configs import (
+    ScaleCalibrationParams,
+    ScaleCalibrationResult,
+    ScaleCalibrationState,
+    ScaleDivision,
+    ScaleReading,
+)
 from openshelf_os.cabinet import Cabinet
+from openshelf_os.scale_manager import SCALE_OCCUPIED_THRESHOLD_GRAMS, DisabledScaleManager, ScaleManager
 from openshelf_os.common import AxisCoordinate, ConfigError, load_config_file, CONFIG_PATH, resolve_grid_path
 from openshelf_os.demo_side_rename import migrate_demo_side_rename
 from openshelf_os.config.models import compare_gpio_pins_to_defaults
@@ -34,7 +42,6 @@ from openshelf_os.exceptions import (
     ToolError, TrayOnToolError, TRAY_LEFT_ON_TOOL_CODE,
 )
 from openshelf_os.motion_invariants import (
-    IO_BOX_OCCUPIED_THRESHOLD_GRAMS,
     IO_BOX_UNEXPECTED_CHANGE_CODE,
     IO_DOOR_READ_FAILURE_STREAK,
     report_invariant,
@@ -296,8 +303,7 @@ class Robot:
     def get_init_component_names(self) -> List[str]:
         names: List[str] = ["motor_bus"]
 
-        io_scale_config = self._config.get("robot.io.scale", None)
-        scale_enabled = getattr(io_scale_config, "enabled", True) if io_scale_config is not None else True
+        scale_enabled = self._config.get("robot.io.scale").enabled
         if scale_enabled is True and self._scalebus is not self._motorbus:
             names.append("scale_bus")
 
@@ -319,7 +325,7 @@ class Robot:
             names.append("laser")
         for motor in info.get("io", []):
             names.append(str(motor["name"]))
-        if getattr(self._io, "_scale_enabled", False) is True:
+        if self._io.scale_enabled is True:
             names.append("scale")
         if self._is_curtain_enabled() is True:
             names.append("light_curtain")
@@ -344,8 +350,7 @@ class Robot:
         self._failed_init_components = set()
         await self._connect_motor_bus()
 
-        io_scale_config = self._config.get("robot.io.scale", None)
-        scale_enabled = getattr(io_scale_config, "enabled", True) if io_scale_config is not None else True
+        scale_enabled = self._config.get("robot.io.scale").enabled
         laser_config = self._config.get("robot.tool.laser", None)
         laser_enabled = getattr(laser_config, "enabled", False) if laser_config is not None else False
 
@@ -1472,7 +1477,7 @@ class Robot:
         if weight is None:
             self._logger.info("io_box_check unavailable: no scale", extra={"check": check, "mode": mode})
             return "skipped"
-        occupied = weight > IO_BOX_OCCUPIED_THRESHOLD_GRAMS
+        occupied = weight > SCALE_OCCUPIED_THRESHOLD_GRAMS
         self._logger.info(
             "io_box_check",
             extra={"check": check, "mode": mode, "weight_grams": weight, "settle_s": round(waited_s, 3), "occupied": occupied},
@@ -1672,12 +1677,32 @@ class Robot:
             self._io.release_door_hold()
         await self._close_io_box_and_return(coord, expect_occupied=False, phase="io_pick.close_door")
         self.set_operation_context(phase="io_pick.place_back_at_shelf_coordinate")
+        # The robot has just emptied the IO box, so the scale is zeroed here, before the next
+        # item goes in. It runs alongside the place and never fails the store.
         await run_together(
             self._access_storage_cell("place", coord, location, loaded=True),
             self._io.home_door_after_cycle(),
+            self._zero_scale_after_pick(),
         )
         self.set_operation_context(phase="io_pick.clear_alarms")
         await self._tool.clear_alarms()
+
+    async def _zero_scale_after_pick(self) -> None:
+        """Zero the scale on the box io_pick just emptied, if it settles reading empty.
+
+        A box that still reads a load is left alone (the outcome check reports it), and a
+        failed or unsettled zero is only logged: the next store's weight is then read against
+        the previous zero.
+        """
+        try:
+            timeout_s = self._tool.motion_invariants.io_box_settle_timeout_s
+            outcome = await self._io.zero_scale_if_empty(timeout_s)
+        except Exception as exc:
+            self._logger.warning("Scale zero after io_pick failed", exc_info=exc)
+            return
+        # The robot just emptied the box: a load or a failed zero here is worth a look.
+        level = logging.WARNING if outcome in ("occupied", "failed") else logging.INFO
+        self._logger.log(level, "Scale zero after io_pick", extra={"outcome": outcome})
 
     async def _close_io_box_and_return(self, coord: AxisCoordinate, *, expect_occupied: bool, phase: str) -> None:
         """Close the door while the gantry returns, with the outcome check in front (enforce: no
@@ -2181,42 +2206,50 @@ class Robot:
     #  Scale API
     # ------------------------------------------------------------------ #
 
-    def _require_scale(self):
-        if self._io._scale is None:
+    @property
+    def scale(self) -> ScaleManager:
+        """The IO box scale; raises `ConfigError` when the scale is disabled on this machine."""
+        scale = self._io.scale
+        if not isinstance(scale, ScaleManager):
             raise ConfigError("The scale is not available on this machine.")
-        return self._io._scale
+        return scale
 
-    async def get_scale_data(self) -> Dict[str, Any]:
-        return await self._require_scale().read_weight_data()
+    @property
+    def scale_manager(self) -> ScaleManager | DisabledScaleManager:
+        """The IO box scale, enabled or not; for polling, status and weighing on any machine."""
+        return self._io.scale
 
-    async def get_scale_calibration_status(self) -> Dict[str, Any]:
-        return await self._require_scale().get_calibration_status()
+    async def get_scale_data(self) -> ScaleReading:
+        return await self.scale.read()
 
-    async def get_scale_calibration_params(self) -> Dict[str, Any]:
-        return await self._require_scale().get_calibration_params()
+    async def get_scale_calibration_status(self) -> ScaleCalibrationState:
+        return await self.scale.calibration_status()
+
+    async def get_scale_calibration_params(self) -> ScaleCalibrationParams:
+        return await self.scale.calibration_params()
 
     async def set_scale_calibration_params(
         self,
         full_scale: int,
         calibration_weight: int,
         precision: int = 1,
-        division: int = 1,
+        division: ScaleDivision = ScaleDivision.ONE,
     ) -> bool:
-        return await self._require_scale().set_calibration_params(
+        return await self.scale.set_calibration_params(
             full_scale=full_scale,
             calibration_weight=calibration_weight,
             precision=precision,
             division=division,
         )
 
-    async def calibrate_scale_zero(self, timeout: float = 5.0) -> Dict[str, Any]:
-        return await self._require_scale().calibrate_zero(timeout=timeout)
+    async def calibrate_scale_zero(self, timeout: float = 5.0) -> ScaleCalibrationResult:
+        return await self.scale.calibrate_zero(timeout=timeout)
 
-    async def calibrate_scale_weight(self, timeout: float = 5.0) -> Dict[str, Any]:
-        return await self._require_scale().calibrate_weight(timeout=timeout)
+    async def calibrate_scale_weight(self, timeout: float = 5.0) -> ScaleCalibrationResult:
+        return await self.scale.calibrate_weight(timeout=timeout)
 
     async def scale_tare(self) -> bool:
-        return await self._require_scale().tare()
+        return await self.scale.zero()
 
     # ------------------------------------------------------------------ #
     #  Laser API

@@ -22,6 +22,7 @@ from openshelf_os.robot.core import Robot
 from openshelf_os.robot.status import RobotCommandSuccessful
 from openshelf_os.robot.worker import RobotWorker
 from openshelf_os.tool import Tool
+from openshelf_os.scale_manager import DisabledScaleManager
 
 
 def _axis(position: float, *, homed: bool = True, motor_id: int = 9) -> SimpleNamespace:
@@ -208,6 +209,8 @@ async def test_failed_rotation_home_retracts_the_stage_it_extended() -> None:
 
 
 class _FailingRobot:
+    scale_manager = DisabledScaleManager()
+
     def __init__(self, tool: Tool, fault: Exception) -> None:
         self._tool = tool
         self._io = None

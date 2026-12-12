@@ -1165,7 +1165,8 @@ async def store_returned_tray(workflow_id: str, request: BinWorkflowReturn,
                         raise BinWorkflowConflict("robot_not_running")
                     ensure_worker_homed_for_bin_motion(worker)
                     await ensure_worker_queue_empty_for_bin_start(worker)
-                    if not await is_io_box_occupied(worker):
+                    # A machine without a scale (None) leaves it to the operator's confirmation in the UI.
+                    if await is_io_box_occupied(worker) is False:
                         raise BinWorkflowConflict("bin_place_for_return")
             if await service.prepare_return(workflow, request.confirmed_item_ids):
                 if mocking:

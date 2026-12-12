@@ -1,23 +1,19 @@
 import asyncio
 import contextlib
-from typing import AsyncIterator, Awaitable, Callable, Optional
+import logging
+import time
+from collections.abc import AsyncIterator, Awaitable, Callable
+from enum import Enum
+from typing import Optional
 
+import openshelf_os.common as c
 from hardware.controller import SharedModbusController as Controller
+from hardware.curtain import CurtainMonitor, CurtainSensor
 from hardware.exceptions import MotorError as HardwareMotorError
 from hardware.motor import Motor
-from hardware.curtain import CurtainSensor, CurtainMonitor
-from openshelf_os.exceptions import (
-    IOBoxError, IODoorClearanceError, MotorError, ConfigError
-)
-import openshelf_os.common as c
 from openshelf_os.common import load_config_file
-
-from hardware.scale import Scale
-from enum import Enum
-import logging
-import sentry_sdk
-import time
-
+from openshelf_os.exceptions import ConfigError, IOBoxError, IODoorClearanceError, MotorError
+from openshelf_os.scale_manager import DisabledScaleManager, ScaleManager
 
 DOOR_LIMIT_ALARM_CODE = 32
 DOOR_HOME_VERIFY_TOLERANCE_MM = 1.0
@@ -35,9 +31,9 @@ def _create_motor_if_enabled(
     safety,
     logger: logging.Logger,
     gpio=None,
-    home_limit_pin: Optional[str] = None,
-    home_trip_hold_s: Optional[float] = None,
-) -> Optional[Motor]:
+    home_limit_pin: str | None = None,
+    home_trip_hold_s: float | None = None,
+) -> Motor | None:
     try:
         cfg = motors.by_name(name)
     except KeyError:
@@ -84,30 +80,28 @@ class IOBox:
         self._params = params
         self._logger = logging.getLogger(__name__).getChild("IOBox")
         self._gpio = gpio
-        self._init_reporter: Optional[Callable[[str, str, str, Optional[str]], None]] = None
+        self._init_reporter: Callable[[str, str, str, str | None], None] | None = None
 
-        self._md: Optional[Motor] = _create_motor_if_enabled(
+        self._md: Motor | None = _create_motor_if_enabled(
             motorcontroller, self._params.motors, "door", safety, self._logger, self._gpio,
             home_limit_pin="io_lim_min", home_trip_hold_s=DOOR_HOME_TRIP_HOLD_S,
         )
-        scale_cfg = getattr(self._params, "scale", None)
-        self._scale_enabled = scale_cfg is None or getattr(scale_cfg, "enabled", True)
-        self._scale = Scale(scalecontroller) if self._scale_enabled is True else None
-        self._scale_bus_ready = True
-        self._scale_ready = False
+        self._scale: ScaleManager | DisabledScaleManager = (
+            ScaleManager(scalecontroller) if self._params.scale.enabled is True else DisabledScaleManager()
+        )
         self._curtain_monitors: list[CurtainMonitor] = []
-        self._curtain_state: Optional[bool] = None
+        self._curtain_state: bool | None = None
         self._curtain_listener = None
-        self._door_open: Optional[bool] = None
-        self._door_last_read_at: Optional[float] = None
+        self._door_open: bool | None = None
+        self._door_last_read_at: float | None = None
         self._door_min_refresh_s = 0.2
         curtain_cfg = getattr(self._params, "curtain", None)
         self._door_open_threshold_mm: float = getattr(
             curtain_cfg, "door_open_threshold_mm", 5.0
         )
         self._door_debounce_s: float = getattr(curtain_cfg, "door_debounce_s", 0.0)
-        self._door_candidate_state: Optional[bool] = None
-        self._door_candidate_since: Optional[float] = None
+        self._door_candidate_state: bool | None = None
+        self._door_candidate_since: float | None = None
         self._door_force_refresh_on_block: bool = False
         self._safety_guard_bypassed: bool = False
         self._light_curtain_bypassed: bool = False
@@ -146,9 +140,9 @@ class IOBox:
         component: str,
         phase: str,
         detail: str = "",
-        reason: Optional[str] = None,
-        code: Optional[str] = None,
-        params: Optional[dict[str, object]] = None,
+        reason: str | None = None,
+        code: str | None = None,
+        params: dict[str, object] | None = None,
     ) -> None:
         reporter = getattr(self, "_init_reporter", None)
         if reporter is None:
@@ -175,8 +169,6 @@ class IOBox:
                 self._logger.warning("init iobox %s failed: %s", label, e, exc_info=e)
 
     async def configure(self, isolate: bool = False, scale_bus_ready: bool = True, home_on_init: bool = True):
-        self._scale_bus_ready = scale_bus_ready
-
         if self._md is not None:
             try:
                 await self._md.configure()
@@ -185,17 +177,16 @@ class IOBox:
             except Exception as e:
                 self._status = IOBoxStatus.ERROR
                 if isolate is False:
-                    raise IOBoxError(f"IOBox configuration failed: {str(e)}") from e
+                    raise IOBoxError(f"IOBox configuration failed: {e!s}") from e
                 self._logger.warning("init door config failed: %s", e, exc_info=e)
         else:
             self._logger.info("Door motor disabled via config")
 
-        if self._scale_enabled is True:
-            if self._scale_bus_ready is True:
-                self._scale_ready = True
+        if isinstance(self._scale, ScaleManager):
+            self._scale.set_bus_ready(scale_bus_ready)
+            if self._scale.ready is True:
                 self._emit_init("scale", "ready")
             else:
-                self._scale_ready = False
                 self._emit_init("scale", "failed", code="scale_bus_disconnected")
         else:
             self._logger.info("Scale disabled via config")
@@ -254,47 +245,22 @@ class IOBox:
             self._emit_init("light_curtain", "failed", code="light_curtain_start_failed")
             raise
 
-    async def _ensure_scale_ready(self) -> None:
-        if self._scale_enabled is False:
-            return
+    @property
+    def scale(self) -> ScaleManager | DisabledScaleManager:
+        """The IO box scale, or a `DisabledScaleManager` when it is disabled in config."""
+        return self._scale
 
-        if self._scale_ready is True:
-            return
+    @property
+    def scale_enabled(self) -> bool:
+        """Whether the IO box has a scale (`robot.io.scale.enabled`)."""
+        return self._scale.enabled
 
-        if self._scale_bus_ready is False:
-            raise IOBoxError("Scale bus is not available")
+    async def get_weight(self) -> float | None:
+        """Weigh the IO box load once it settles; None when disabled, empty or unreadable.
 
-        self._scale_ready = True
-
-    async def get_weight(self) -> Optional[float]:
-        if self._scale_enabled is False or self._scale is None:
-            return None
-
-        start_time = time.monotonic()
-
-        try:
-            await self._ensure_scale_ready()
-            weight = await self._scale.wait_for_stable_weight(timeout=15.0, poll_interval=0.1)
-            elapsed = time.monotonic() - start_time
-
-            if weight is None:
-                self._logger.info(
-                    "Scale returned no measurement",
-                    extra={"elapsed_s": round(elapsed, 3), "timeout_s": 15.0},
-                )
-            else:
-                self._logger.info(
-                    "Scale stabilized",
-                    extra={"elapsed_s": round(elapsed, 3), "weight_grams": weight},
-                )
-
-            return weight
-        except Exception as e:
-            elapsed = time.monotonic() - start_time
-            self._logger.error(
-                "Scale read failed after %.3fs: %s", elapsed, e, extra={"elapsed_s": round(elapsed, 3)}, exc_info=e)
-            sentry_sdk.capture_exception(e)
-            return None
+        Never raises: see `ScaleManager.weigh_load`.
+        """
+        return await self._scale.weigh_load()
 
     def set_safety_guard_bypassed(self, enabled: bool) -> None:
         self._safety_guard_bypassed = enabled
@@ -360,18 +326,11 @@ class IOBox:
         """(grams, seconds waited) once the scale reports a stable reading, read the way the IO box
         guards read it. (None, waited) when the machine has no scale. Raises on a failed read or
         no stable reading within timeout_s: an unread box is not an empty one."""
-        started = time.monotonic()
-        if self._scale_enabled is False or self._scale is None:
-            return None, 0.0
-        await self._ensure_scale_ready()
-        while True:
-            data = await self._scale.read_weight_data()
-            waited = time.monotonic() - started
-            if data["status"]["stable"] is True:
-                return abs(float(data["weight"])), waited
-            if waited >= timeout_s:
-                raise IOBoxError(f"Scale did not settle within {timeout_s:.1f}s")
-            await asyncio.sleep(0.1)
+        return await self._scale.read_settled(timeout_s)
+
+    async def zero_scale_if_empty(self, timeout_s: float) -> str:
+        """Zero the scale if it settles reading empty; see `ScaleManager.zero_if_empty`. Never raises."""
+        return await self._scale.zero_if_empty(timeout_s)
 
     def _is_door_motion_safety_explicitly_clear(self) -> bool:
         if self._curtain_state is not False or self._md is None:
@@ -442,7 +401,7 @@ class IOBox:
         target_mm: float,
         *,
         operation: str,
-        rpm: Optional[int] = None,
+        rpm: int | None = None,
     ) -> None:
         if self._md is None:
             raise IOBoxError("Door motor not configured or disabled")
@@ -511,7 +470,7 @@ class IOBox:
             if isinstance(e, IOBoxError):
                 raise
 
-            raise MotorError(f"Failed to open door{self._door_motor_ref()}: {str(e)}") from e
+            raise MotorError(f"Failed to open door{self._door_motor_ref()}: {e!s}") from e
 
     def release_door_hold(self) -> None:
         """Release the lock open_door(hold_for_tool=True) left held; a no-op when it is not held."""
@@ -539,7 +498,7 @@ class IOBox:
             if isinstance(e, IOBoxError):
                 raise
 
-            raise MotorError(f"Failed to close door{self._door_motor_ref()}: {str(e)}") from e
+            raise MotorError(f"Failed to close door{self._door_motor_ref()}: {e!s}") from e
 
     def _door_motor_ref(self) -> str:
         """" (motor <id>)" for a failure message: the worker marks the axis a fault names
@@ -589,7 +548,7 @@ class IOBox:
             if isinstance(e, IOBoxError):
                 raise
 
-            raise MotorError(f"Failed to home door{self._door_motor_ref()}: {str(e)}") from e
+            raise MotorError(f"Failed to home door{self._door_motor_ref()}: {e!s}") from e
 
     async def home_door_after_cycle(self) -> bool:
         """Re-home the closed door at the end of an IO cycle without failing the cycle.
@@ -634,7 +593,7 @@ class IOBox:
         self._cache_door_closed_after_home()
 
 
-    def _handle_curtain_change(self, state: Optional[bool]) -> None:
+    def _handle_curtain_change(self, state: bool | None) -> None:
         previous = self._curtain_state
         self._curtain_state = state
 
@@ -656,10 +615,10 @@ class IOBox:
             except Exception as exc:
                 self._logger.warning("Curtain listener failed: %s", exc, exc_info=exc)
 
-    def get_curtain_state(self) -> Optional[bool]:
+    def get_curtain_state(self) -> bool | None:
         return self._curtain_state
 
-    def get_door_state(self) -> Optional[bool]:
+    def get_door_state(self) -> bool | None:
         return self._door_open
 
     async def stop_door(self) -> None:
@@ -708,7 +667,7 @@ class IOBox:
 
     async def _handle_bad_door_reading(
         self, position_mm: float, door_limit: float, now: float
-    ) -> Optional[float]:
+    ) -> float | None:
         """Count an out-of-range reading; return a valid recovered position, else None."""
         is_homing = getattr(self._md, "is_homing", None)
         if callable(is_homing) and not asyncio.iscoroutinefunction(is_homing) and is_homing() is True:
@@ -785,7 +744,7 @@ class IOBox:
 
         return None
 
-    async def refresh_door_state(self, *, force: bool = False) -> Optional[bool]:
+    async def refresh_door_state(self, *, force: bool = False) -> bool | None:
         if self._md is None:
             return self._door_open
 
@@ -908,13 +867,13 @@ class IOBox:
             try:
                 await self._md.stop()
             except Exception as e:
-                errors.append(f"Door motor stop failed: {str(e)}")
+                errors.append(f"Door motor stop failed: {e!s}")
 
         for curtain_monitor in list(self._curtain_monitors):
             try:
                 await curtain_monitor.stop()
             except Exception as e:
-                errors.append(f"Curtain monitor stop failed: {str(e)}")
+                errors.append(f"Curtain monitor stop failed: {e!s}")
 
         self._curtain_monitors = []
 

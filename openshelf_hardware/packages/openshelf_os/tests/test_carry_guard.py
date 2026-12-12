@@ -19,6 +19,7 @@ from openshelf_os.motion_invariants import MOTION_BUS_UNRESPONSIVE_CODE, CarryGu
 from openshelf_os.robot.commands import RetrieveItemCommand
 from openshelf_os.robot.status import RobotCommandSuccessful
 from openshelf_os.robot.worker import RESET_REQUIRED_CODE, RobotWorker
+from openshelf_os.scale_manager import DisabledScaleManager
 
 HELD = GripState(0x71, 0, 0x20, 0x40, open_position=0x20)
 EMPTY = GripState(0xF1, 0, 0xFD, 0x00, open_position=0x20)
@@ -111,6 +112,8 @@ async def test_shadow_mode_logs_the_trip_and_never_stops_motion(caplog) -> None:
 class _GripLostInTransit:
     """handle_command fails the way a tripped gantry move reaches the worker: the grip fault
     wrapped by Tool.move as a MovementError."""
+
+    scale_manager = DisabledScaleManager()
 
     def __init__(self) -> None:
         self.handled: list[str] = []

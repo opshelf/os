@@ -109,7 +109,7 @@ def test_only_the_io_door_holds_its_drive_through_the_homing_trip() -> None:
 
     motors = c.Motors.model_validate([motor_entry("door", 31), motor_entry("stage", 3)])
     gpio = FakeGpio()
-    iobox = IOBox(AsyncMock(), AsyncMock(), SimpleNamespace(motors=motors, scale=None, curtain=None), gpio=gpio)
+    iobox = IOBox(AsyncMock(), AsyncMock(), SimpleNamespace(motors=motors, scale=SimpleNamespace(enabled=False), curtain=None), gpio=gpio)
     stage = create_tool_motor(
         AsyncMock(), motors, "stage", None, logging.getLogger("test"), gpio, home_limit_pin="s_lim_min"
     )

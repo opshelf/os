@@ -24,12 +24,15 @@ from openshelf_os.robot.commands import HomeCommand, RecoverCommand, RetrieveIte
 from openshelf_os.robot.core import Robot
 from openshelf_os.robot.status import RobotCommandSuccessful
 from openshelf_os.robot.worker import PHYSICAL_ESTOP_REASON, TRAY_ON_TOOL_CODE, RobotWorker
+from openshelf_os.scale_manager import DisabledScaleManager
 
 LOCATION = {"side": "front_module", "shelf_idx": 0, "cell_idx": 0}
 COMMAND_ID = "00000000-0000-4000-8000-000000000001"
 
 
 class PickRobot:
+    scale_manager = DisabledScaleManager()
+
     def __init__(self, fault: Exception | None) -> None:
         self.fault = fault
 

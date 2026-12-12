@@ -21,6 +21,7 @@ from openshelf_os_server.core.command_lifecycle import COMMAND_LIMIT, admit, rec
 from openshelf_os_server.database.models import Item, RobotCommand
 from openshelf_os_server.database.session import AsyncSessionLocal
 from openshelf_os_server.routers import robot as robot_router
+from openshelf_os.scale_manager import DisabledScaleManager
 
 
 class RecordingWorker:
@@ -569,6 +570,8 @@ async def test_production_replay_precedes_worker_and_laser_preconditions(
 
 class _BlockingRobot:
 	"""A robot whose retrieve never finishes on its own, so the worker shutdown cancels it mid-run."""
+
+	scale_manager = DisabledScaleManager()
 
 	def __init__(self) -> None:
 		self.started = asyncio.Event()

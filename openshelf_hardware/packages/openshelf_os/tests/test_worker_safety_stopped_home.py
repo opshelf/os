@@ -13,6 +13,7 @@ from openshelf_os.faults import FAULT_MESSAGES
 from openshelf_os.robot.commands import DeliverTrayCommand, HomeCommand
 from openshelf_os.robot.status import RobotCommandSuccessful
 from openshelf_os.robot.worker import RobotWorker
+from openshelf_os.scale_manager import DisabledScaleManager
 
 COMMAND_ID = "00000000-0000-4000-8000-000000000003"
 
@@ -29,6 +30,8 @@ def tool_home_error(cause: Exception) -> MotorError:
 
 
 class HomeRobot:
+    scale_manager = DisabledScaleManager()
+
     def __init__(self, fault: Exception) -> None:
         self.fault = fault
 

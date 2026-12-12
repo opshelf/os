@@ -16,6 +16,7 @@ from openshelf_os.robot.core import STARTUP_HOME_SKIPPED_TRAY_ON_TOOL, Robot
 from openshelf_os.robot.status import RobotCommandSuccessful
 from openshelf_os.robot.worker import RESET_REQUIRED_CODE, TRAY_ON_TOOL_CODE, RobotWorker
 from openshelf_os.tool import Tool
+from openshelf_os.scale_manager import DisabledScaleManager
 
 LOCATION = {"side": "front_module", "shelf_idx": 0, "cell_idx": 0}
 # Gripper status byte: activation bit 5, gOBJ in bits 6-7.
@@ -51,6 +52,7 @@ def make_tool(bus: GripperBus) -> Tool:
 
 class ToolRobot:
     """Runs commands against a real Tool's gripper; the first faults with the tray gripped."""
+    scale_manager = DisabledScaleManager()
 
     def __init__(self, tool: Tool, bus: GripperBus) -> None:
         self._tool = tool

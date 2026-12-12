@@ -544,7 +544,8 @@ async def return_import_tray(
                 async with robot_command_enqueue_guard():
                     ensure_worker_homed_for_bin_motion(worker)
                     await ensure_worker_queue_empty_for_bin_start(worker)
-                    if not await is_io_box_occupied(worker):
+                    # A machine without a scale (None) leaves it to the operator's confirmation in the UI.
+                    if await is_io_box_occupied(worker) is False:
                         raise BinWorkflowConflict("bin_place_for_return")
                     returning = await service.begin_tray_return(job)
                     if returning is not None:
