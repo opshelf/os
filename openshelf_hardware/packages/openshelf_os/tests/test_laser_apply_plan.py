@@ -270,6 +270,72 @@ def test_cells_hidden_by_what_is_stored_there_do_not_change_the_layout() -> None
     assert result.report.kept_cells == []
 
 
+def test_a_cell_the_scan_misses_moves_with_its_shelf() -> None:
+    # The frame moved 3mm in x and -2mm in y and shelf 1's trays sit 2mm deeper, shelf 2's 1mm
+    # deeper. The item at (1, 1) hides its hole, so the scan cannot say where it went.
+    grid = rack_grid()
+    grid.front_module[1].cells[1] = stored(
+        1,
+        rack()[1][1],
+        status=CellStatus.OCCUPIED,
+        item=CellItem(dimensions=TRAY, barcode="plate"),
+    )
+    depth_mm = {0: 0.0, 1: 2.0, 2: 1.0}
+    rows = [
+        [
+            (x_mm + 3.0, y_mm - 2.0, face_mm + depth_mm[shelf_idx])
+            for x_mm, y_mm, face_mm in row
+        ]
+        for shelf_idx, row in enumerate(rack())
+    ]
+    rows[1] = [rows[1][0], rows[1][2], rows[1][3]]
+
+    result = plan(grid, rows, taught_config(), occupied_cells=frozenset({(1, 1)}))
+    after = cells(result)
+    x_mm, y_mm, z_mm = pose(grid.front_module[1].cells[1])
+
+    assert result.report.layout_changed is False
+    assert [(cell.shelf_idx, cell.cell_idx) for cell in result.report.kept_cells] == [
+        (1, 1)
+    ]
+    assert pose(after[(1, 1)]) == pytest.approx((x_mm + 3.0, y_mm - 2.0, z_mm + 2.0))
+    assert after[(1, 1)].calibration_point.z_captured_at_stage_mm == STAGE_MM
+    assert after[(1, 1)].calibration_point.s == 0
+    assert (after[(1, 1)].status, after[(1, 1)].item) == (CellStatus.AVAILABLE, None)
+    # Its neighbours moved the same way.
+    assert pose(after[(1, 0)]) == pytest.approx(
+        (x_mm - 105.0 + 3.0, y_mm - 2.0, z_mm - 0.5 + 2.0)
+    )
+
+    # With no cell of its shelf found the kept cell takes the side's median shift instead.
+    rows[1] = []
+    rows = [rows[0], rows[2]]
+    result = plan(
+        grid,
+        rows,
+        taught_config(),
+        occupied_cells=frozenset({(1, 0), (1, 1), (1, 2), (1, 3)}),
+    )
+    assert result.report.layout_changed is False
+    assert pose(cells(result)[(1, 1)]) == pytest.approx(
+        (x_mm + 3.0, y_mm - 2.0, z_mm + 0.5)
+    )
+
+    # Nothing matched at all (the one opening found is new): nothing to follow, the pose stays.
+    result = plan(
+        grid,
+        [[(900.0, 100.0, 100.0)]],
+        taught_config(),
+        occupied_cells=frozenset(
+            (shelf_idx, cell_idx) for shelf_idx in range(3) for cell_idx in range(4)
+        ),
+    )
+    assert [(cell.shelf_idx, cell.cell_idx) for cell in result.report.new_cells] == [
+        (0, 4)
+    ]
+    assert pose(cells(result)[(1, 1)]) == pose(grid.front_module[1].cells[1])
+
+
 def test_one_cell_reading_apart_from_its_shelf_is_listed() -> None:
     # One tray face 2.5mm deeper than the rest of its shelf: the shelf median holds, so only
     # the report can show that this cell's z jumps.
@@ -690,6 +756,30 @@ def test_out_of_service_cells_the_scan_misses_neither_change_the_layout_nor_go()
     assert [key for key in after if key[0] == 2] == [(2, 0), (2, 1), (2, 2), (2, 3)]
     assert after[(2, 3)].status == CellStatus.MAINTENANCE
     assert all(cell.dimensions == TRAY for cell in after.values())
+
+
+def test_an_uncalibrated_out_of_service_cell_the_scan_misses_is_kept_unchanged() -> (
+    None
+):
+    grid = rack_grid()
+    zero = CalibrationCoordinate(x=0.0, y=0.0, z_offset=0.0, s=0)
+    grid.front_module[2].cells = [
+        stored(0, rack()[2][0], status=CellStatus.DISABLED).model_copy(
+            update={"calibration_point": None}
+        ),
+        stored(1, rack()[2][1], status=CellStatus.MAINTENANCE).model_copy(
+            update={"calibration_point": zero}
+        ),
+    ]
+
+    result = plan(grid, rack()[:2], taught_config())
+    after = cells(result)
+
+    assert result.report.layout_changed is False and result.report.removed_cells == []
+    assert after[(2, 0)].calibration_point is None
+    assert after[(2, 0)].status == CellStatus.DISABLED
+    assert after[(2, 1)].calibration_point == zero
+    assert after[(2, 1)].status == CellStatus.MAINTENANCE
 
 
 def test_only_the_bottom_left_reference_cell_teaches_an_unset_offset() -> None:

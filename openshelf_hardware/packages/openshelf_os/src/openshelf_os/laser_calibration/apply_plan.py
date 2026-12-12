@@ -1176,6 +1176,53 @@ def plan_side_apply(
             else CellStatus.AVAILABLE
         )
 
+    # A kept cell moves as the scan moved the matched cells: x/y by the side's median shift (the
+    # frame moves together; leave-one-out on the lb4a-9 front cells: 1.1 mm median error against
+    # 1.2 shelf-wise and 3.0 unshifted), z by its shelf's median depth change (the side's when
+    # none matched on its shelf). Nothing matched at all: the pose stays.
+    shifts_by_shelf: dict[int, list[tuple[float, float, float]]] = {}
+
+    for grid_key in match.matched:
+        point = existing_cells[grid_key].calibration_point
+        shifts_by_shelf.setdefault(grid_key[0], []).append(
+            (
+                poses[grid_key][0] - float(point.x),
+                poses[grid_key][1] - float(point.y),
+                poses[grid_key][2] - _carried_z_mm(point, stage_mm),
+            )
+        )
+
+    def median_shift(shifts: list[tuple[float, float, float]]) -> tuple[float, ...]:
+        return tuple(float(median(axis)) for axis in zip(*shifts, strict=True))
+
+    side_shift = median_shift(
+        [shift for shifts in shifts_by_shelf.values() for shift in shifts]
+        or [(0.0, 0.0, 0.0)]
+    )
+    shelf_dz_mm = {
+        shelf_idx: median_shift(shifts)[2]
+        for shelf_idx, shifts in shifts_by_shelf.items()
+    }
+
+    def kept_point(existing: Cell, shelf_idx: int) -> CalibrationCoordinate | None:
+        point = existing.calibration_point
+
+        if _is_placeholder(existing):
+            # Never calibrated: there is no pose to move, and a stamp would make it look taught.
+            return point
+
+        z_mm = _carried_z_mm(point, stage_mm) + shelf_dz_mm.get(
+            shelf_idx, side_shift[2]
+        )
+
+        return CalibrationCoordinate(
+            x=float(point.x) + side_shift[0],
+            y=float(point.y) + side_shift[1],
+            z_offset=z_mm if z_max_mm is None else min(z_mm, z_max_mm),
+            s=point.s,
+            z_captured_at_stage_mm=stage_mm,
+        )
+
     depth_changes: dict[int, dict[CellKey, float]] = {}
     movers: list[MovedCell] = []
     cells_by_shelf: dict[int, list[Cell]] = {}
@@ -1185,7 +1232,8 @@ def plan_side_apply(
     for grid_key, existing in existing_cells.items():
         if grid_key not in match.matched:
             if grid_key in keep_keys:
-                # Not found, most likely because what is stored there hides the hole: it stays.
+                # Not found, most likely because what is stored there hides the hole: it stays,
+                # moved as the scan moved the matched cells.
                 kept_cell_refs.append(
                     CellRef(shelf_idx=grid_key[0], cell_idx=grid_key[1])
                 )
@@ -1193,6 +1241,7 @@ def plan_side_apply(
                     existing.model_copy(
                         deep=True,
                         update={
+                            "calibration_point": kept_point(existing, grid_key[0]),
                             "is_manual": False,
                             "status": out_of_service(existing),
                             "item": None,

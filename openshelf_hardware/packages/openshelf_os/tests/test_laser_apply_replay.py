@@ -41,6 +41,7 @@ def _plan(
     grid: StorageGrid,
     scan_config: LaserScanConfig,
     run: str,
+    analysis=None,
     **options,
 ) -> laser_module.SideApplyPlan:
     side_name = run.split("_")[0]
@@ -48,7 +49,7 @@ def _plan(
 
     return laser_module.plan_side_apply(
         grid=grid,
-        analysis=laser_replay.build_analysis(machine, run, tmp_path),
+        analysis=analysis or laser_replay.build_analysis(machine, run, tmp_path),
         side=laser_replay.SIDES[side_name],
         scan_config=scan_config,
         geometry=laser_module.resolve_side_tool_geometry(
@@ -402,6 +403,46 @@ def test_a_layout_change_is_applied_like_any_other_run(tmp_path: Path) -> None:
             ), key
             continue
         assert cell.calibration_point == before[key].calibration_point, key
+
+
+def test_a_cell_the_scan_misses_follows_the_cells_the_scan_found(
+    tmp_path: Path,
+) -> None:
+    """An item hides F1:2 from the dec10 scan: it lands near where the scan puts it unhidden."""
+    grid, taught_config, _ = _teach_pre_ship(tmp_path)
+    key = (1, 2)
+    detected = _cells(
+        _plan(tmp_path, "lb4a-9", grid, taught_config, "front_dec10").shelves
+    )[key]
+    analysis = laser_replay.build_analysis("lb4a-9", "front_dec10", tmp_path)
+    for shelf in analysis.shelves:
+        if int(shelf.shelf_idx) == key[0]:
+            shelf.cells = [cell for cell in shelf.cells if int(cell.cell_idx) != key[1]]
+
+    result = _plan(
+        tmp_path,
+        "lb4a-9",
+        grid,
+        taught_config,
+        "front_dec10",
+        analysis=analysis,
+        occupied_cells=frozenset({key}),
+    )
+    kept = _cells(result.shelves)[key]
+    stored = _side(grid, "front")[key].calibration_point
+    want = detected.calibration_point
+    have = kept.calibration_point
+
+    assert result.report.layout_changed is False
+    assert [(c.shelf_idx, c.cell_idx) for c in result.report.kept_cells] == [key]
+    # Measured on the recorded scans: the hand-set pre-ship cells sat 1-3 mm off their openings,
+    # so a shifted cell cannot land closer than a few mm; unshifted it is 5 mm away.
+    miss_mm = math.hypot(have.x - want.x, have.y - want.y)
+    assert miss_mm < 3.0
+    assert miss_mm < math.hypot(stored.x - want.x, stored.y - want.y)
+    assert have.z_offset == pytest.approx(want.z_offset, abs=1.0)
+    assert have.z_captured_at_stage_mm == want.z_captured_at_stage_mm
+    assert (kept.status, kept.item) == (CellStatus.AVAILABLE, None)
 
 
 def test_teaching_the_recovered_grid_changes_little_and_a_second_run_changes_nothing(
