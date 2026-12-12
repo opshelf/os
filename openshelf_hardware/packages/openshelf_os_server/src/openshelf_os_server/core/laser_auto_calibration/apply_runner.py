@@ -298,21 +298,22 @@ def _keep_rescanned_sizes(before: list[Any], after: list[Any], hidden: set[int])
     ones that moved more than LAYOUT_SAME_MAX_MOVE_MM, after cells with no before cell, and before
     cells with no after cell that are not hidden (a gone cell holding an item is hidden, not gone).
     The layout is kept when at most LAYOUT_SAME_MAX_DISTURBED_CELLS cells are disturbed; then every
-    paired cell gets its dimensions back, moved or not. `after` is changed in place; returns
-    whether the layout was kept.
+    paired cell that moved at most GRID_MATCH_CELL_WINDOW_MM (the full run's same-cell window) gets
+    its dimensions back, moved or not; a pair displaced further is a different opening (a tray moved
+    past its neighbour) and stays unsized. `after` is changed in place; returns whether the layout
+    was kept.
     """
     before_by_idx = {int(cell.cell_idx): cell for cell in before}
     after_by_idx = {int(cell.cell_idx): cell for cell in after}
     paired = before_by_idx.keys() & after_by_idx.keys()
-    moved = sum(
-        1
-        for cell_idx in paired
-        if math.hypot(
+    distance_mm = {
+        cell_idx: math.hypot(
             float(before_by_idx[cell_idx].calibration_point.x) - float(after_by_idx[cell_idx].calibration_point.x),
             float(before_by_idx[cell_idx].calibration_point.y) - float(after_by_idx[cell_idx].calibration_point.y),
         )
-        > laser_module.LAYOUT_SAME_MAX_MOVE_MM
-    )
+        for cell_idx in paired
+    }
+    moved = sum(1 for distance in distance_mm.values() if distance > laser_module.LAYOUT_SAME_MAX_MOVE_MM)
     disturbed = (
         moved
         + len(after_by_idx.keys() - before_by_idx.keys())
@@ -322,8 +323,9 @@ def _keep_rescanned_sizes(before: list[Any], after: list[Any], hidden: set[int])
     if disturbed > laser_module.LAYOUT_SAME_MAX_DISTURBED_CELLS:
         return False
 
-    for cell_idx in paired:
-        after_by_idx[cell_idx].dimensions = before_by_idx[cell_idx].dimensions.model_copy(deep=True)
+    for cell_idx, distance in distance_mm.items():
+        if distance <= laser_module.GRID_MATCH_CELL_WINDOW_MM:
+            after_by_idx[cell_idx].dimensions = before_by_idx[cell_idx].dimensions.model_copy(deep=True)
 
     return True
 

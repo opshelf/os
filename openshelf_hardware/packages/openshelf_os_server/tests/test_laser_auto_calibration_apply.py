@@ -980,3 +980,17 @@ def test_a_hidden_gone_cell_is_not_disturbed_but_an_unhidden_one_is() -> None:
 
     before, after = _rescan({1: 12.0, 3: -12.0}, drop=(4,))
     assert _keep_rescanned_sizes(before, after, set()) is False
+
+
+def test_a_tray_moved_past_its_neighbour_leaves_the_displaced_cells_unsized() -> None:
+    sizes = (60.0, 61.0, 80.0, 40.0)
+    before = [
+        _sized_cell(idx, 100.0 * (idx + 1), size) for idx, size in enumerate(sizes)
+    ]
+    after = [
+        _sized_cell(idx, x_mm, 0.0)
+        for idx, x_mm in enumerate((100.0, 200.0, 400.0, 500.0))
+    ]
+
+    assert _keep_rescanned_sizes(before, after, set()) is True
+    assert [cell.dimensions.width for cell in after] == [60.0, 61.0, 0.0, 0.0]
