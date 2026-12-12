@@ -2316,7 +2316,6 @@ def _y_diagnostic_registers(mock_controller, overrides: dict[int, int] | None = 
     # 10 mm commanded (250 pulses/mm) vs 9 mm actual (100 counts/mm) at 40 mm/rev.
     registers = {
         0x1012: 0, 0x1013: 2500, 0x1014: 0, 0x1015: 900,
-        0x1044: 0, 0x1045: 150, 0x1046: 0, 0x1047: 148,
         0x0177: 481,
         **(overrides or {}),
     }
@@ -2324,16 +2323,17 @@ def _y_diagnostic_registers(mock_controller, overrides: dict[int, int] | None = 
 
 
 @pytest.mark.asyncio
-async def test_y_axis_diagnostics_scale_following_error_speed_and_bus_voltage(mock_controller):
+async def test_y_axis_diagnostics_scale_following_error_and_read_bus_voltage_every_other_pass(mock_controller):
     _y_diagnostic_registers(mock_controller)
     motor = Motor(mock_controller, y_axis_params(mpr=40.0))
 
-    assert await motor._read_drive_diagnostics() == {
-        "following_error_mm": 1.0,
-        "profile_rpm": 150,
-        "feedback_rpm": 148,
-        "bus_voltage_v": 48.1,
-    }
+    passes = [await motor._read_drive_diagnostics() for _ in range(3)]
+
+    assert passes == [
+        {"following_error_mm": 1.0, "bus_voltage_v": 48.1},
+        {"following_error_mm": 1.0},
+        {"following_error_mm": 1.0, "bus_voltage_v": 48.1},
+    ]
 
 
 @pytest.mark.asyncio
@@ -2341,7 +2341,7 @@ async def test_a_failing_diagnostic_group_is_not_read_again(mock_controller):
     registers = _y_diagnostic_registers(mock_controller)
 
     async def read_block(_unit, address, count=1, **_kwargs):
-        if address == 0x1044:
+        if address == 0x1012:
             raise ModbusError("illegal data address")
         return tuple(registers.get(address + i, 0) for i in range(count))
 
@@ -2351,11 +2351,11 @@ async def test_a_failing_diagnostic_group_is_not_read_again(mock_controller):
     first = await motor._read_drive_diagnostics()
     second = await motor._read_drive_diagnostics()
 
-    assert "profile_rpm" not in first and first["following_error_mm"] == 1.0
-    assert second == first
-    speed_reads = [c for c in mock_controller.read_holding_register_block.await_args_list if c.args[1] == 0x1044]
-    assert len(speed_reads) == 1
-    assert speed_reads[0].kwargs["attempts"] == 1 and speed_reads[0].kwargs["modbus_retries"] == 0
+    assert first == {"bus_voltage_v": 48.1}
+    assert second == {}
+    error_reads = [c for c in mock_controller.read_holding_register_block.await_args_list if c.args[1] == 0x1012]
+    assert len(error_reads) == 1
+    assert error_reads[0].kwargs["attempts"] == 1 and error_reads[0].kwargs["modbus_retries"] == 0
 
 
 @pytest.mark.asyncio

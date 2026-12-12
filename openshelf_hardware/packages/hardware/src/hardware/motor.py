@@ -66,8 +66,10 @@ ALARM_HISTORY_RESET_BUSY_S = 0.6
 DIAGNOSTIC_MOTORS = frozenset({"y_axis"})
 DIAGNOSTIC_READ_TIMEOUT_S = 0.1
 PROFILE_FEEDBACK_POSITION_REGISTER = 0x1012
-PROFILE_FEEDBACK_SPEED_REGISTER = 0x1044
 BUS_VOLTAGE_REGISTER = 0x0177
+# Each diagnostic read adds ~10 ms to the y poll (lb4a-9: 3 reads took it from ~48 to ~76 ms),
+# so speed is left to the position samples and bus voltage is read every other pass.
+BUS_VOLTAGE_EVERY_N_PASSES = 2
 FIRMWARE_INFO_REGISTERS = (0x01FF, 0x0201)
 MOTOR_STOP_REASON_REGISTER = 0x2201
 ALARM_HISTORY_REGISTER = 0x2221
@@ -236,10 +238,8 @@ class MotionRecordEntry:
     correlation_id: str | None
     # Pr4.29 on axes with a drive-controlled brake: whether SO2 held the brake released.
     digital_output_state: int | None = None
-    # DIAGNOSTIC_MOTORS only: commanded minus actual position, speeds, Pr4.27 bus voltage.
+    # DIAGNOSTIC_MOTORS only: commanded minus actual position and Pr4.27 bus voltage.
     following_error_mm: float | None = None
-    profile_rpm: int | None = None
-    feedback_rpm: int | None = None
     bus_voltage_v: float | None = None
 
 
@@ -405,6 +405,7 @@ class Motor():
         self._diagnostic_groups_failed: set[str] = set()
         # None until probed; 0 when the drive answers no history read.
         self._alarm_history_count: int | None = None
+        self._diagnostic_passes = 0
         # Set when trial settings could not be restored; refuses the next trial.
         self._trial_restore_failed = False
         # Pr5.00 a trial holds; per-move descent switching leaves it alone while set.
@@ -788,7 +789,7 @@ class Motor():
             return None
 
     async def _read_drive_diagnostics(self) -> dict[str, Any] | None:
-        """Following error, speeds and bus voltage for DIAGNOSTIC_MOTORS; never fails a move."""
+        """Following error and bus voltage for DIAGNOSTIC_MOTORS; never fails a move."""
         if self._diagnostics_enabled is False:
             return None
         try:
@@ -807,10 +808,9 @@ class Motor():
             profile_per_mm = int(getattr(self._params, "ppr", 10000)) / mpr
             feedback_per_mm = int(getattr(self._params, "encoder_resolution_cpr", 4000)) / mpr
             values["following_error_mm"] = round(profile / profile_per_mm - feedback / feedback_per_mm, 3)
-        speeds = await self._read_diagnostic_block("speed", PROFILE_FEEDBACK_SPEED_REGISTER, 4)
-        if speeds is not None:
-            values["profile_rpm"] = self._decode_raw_position(speeds[0], speeds[1])
-            values["feedback_rpm"] = self._decode_raw_position(speeds[2], speeds[3])
+        self._diagnostic_passes += 1
+        if self._diagnostic_passes % BUS_VOLTAGE_EVERY_N_PASSES != 1:
+            return values
         voltage = await self._read_diagnostic_block("bus_voltage", BUS_VOLTAGE_REGISTER, 1)
         if voltage is not None:
             if voltage[0] == 0:
