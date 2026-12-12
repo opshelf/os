@@ -775,6 +775,7 @@ export interface LaserAutoCalibrationSideChangeReport {
 	// the side's item locations were reset.
 	layout_changed: boolean;
 	cleared_item_location_count: number;
+	cleared_bin_count: number;
 	new_cells: LaserAutoCalibrationCellRef[];
 	removed_cells: LaserAutoCalibrationCellRef[];
 	// Not found but kept: an item or a bin's home is there.

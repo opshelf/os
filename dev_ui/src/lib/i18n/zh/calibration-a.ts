@@ -83,8 +83,8 @@ export const zhCalibrationA: Record<string, string> = {
 	kept: '未保存',
 	'cells after calibration': '校准后仓位数',
 	'unchanged: sizes, statuses and items kept': '未变：尺寸、状态和物品均保留',
-	'changed: sizes and stored items reset ({count} item locations cleared)':
-		'已变：尺寸和存放物品已重置（已清除 {count} 个物品位置）',
+	'changed: sizes, item locations ({items}) and multi-item bins ({bins}) reset':
+		'已变：尺寸、物品位置（{items}）和多物品料箱（{bins}）已重置',
 	'new cells, to be sized': '新仓位（需设置尺寸）',
 	'removed cells': '已移除仓位',
 	'not found, kept for their item or bin': '未检测到，因物品或料箱保留',

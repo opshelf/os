@@ -532,8 +532,9 @@
 		}
 
 		return report.layout_changed
-			? t('changed: sizes and stored items reset ({count} item locations cleared)', {
-					count: report.cleared_item_location_count
+			? t('changed: sizes, item locations ({items}) and multi-item bins ({bins}) reset', {
+					items: report.cleared_item_location_count,
+					bins: report.cleared_bin_count ?? 0
 				})
 			: t('unchanged: sizes, statuses and items kept');
 	}
