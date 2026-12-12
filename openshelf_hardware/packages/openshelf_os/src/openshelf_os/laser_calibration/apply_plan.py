@@ -1212,9 +1212,14 @@ def plan_side_apply(
             shortfall_mm=shortfall_mm,
             is_new=grid_key in match.new_cells,
             over_threshold=shortfall_mm > Z_REACH_CLAMP_MAX_MM,
+            # At the limit, not past it: a z stored deeper (a shelf rescan does not clamp) was
+            # never accepted at the limit by anyone.
             accepted=grid_key in existing_cells
-            and _carried_z_mm(existing_cells[grid_key].calibration_point, stage_mm)
-            >= z_max_mm - Z_REACH_ACCEPTED_MM,
+            and abs(
+                _carried_z_mm(existing_cells[grid_key].calibration_point, stage_mm)
+                - z_max_mm
+            )
+            <= Z_REACH_ACCEPTED_MM,
         )
         for grid_key, shortfall_mm in sorted(shortfalls.items())
     ]

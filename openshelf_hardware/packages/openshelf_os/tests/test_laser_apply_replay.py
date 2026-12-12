@@ -341,6 +341,11 @@ def test_following_the_dec10_scans_stops_for_a_decision_and_lands_on_the_recover
     assert set(_shortfalls(again["front"])) == at_limit
     assert all(cell.accepted for cell in again["front"].report.clamped_cells)
 
+    # A z stored past the limit (a shelf rescan writes it unclamped) was never accepted there.
+    _side(applied_grid, "front")[(0, 1)].calibration_point.z_offset += 2.0
+    past_limit = _plan(tmp_path, "lb4a-9", applied_grid, taught_config, "front_dec10")
+    assert past_limit.reasons == (laser_module.REASON_Z_REACH_SHORTFALL,)
+
 
 def test_reteaching_on_the_dec10_scans_keeps_the_grid_and_moves_the_constants(
     tmp_path: Path,
