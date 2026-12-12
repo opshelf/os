@@ -1078,13 +1078,11 @@ def plan_side_apply(
                 cells_by_shelf.setdefault(grid_key[0], []).append(
                     existing.model_copy(
                         deep=True,
-                        update={"is_manual": False}
-                        if not layout_changed
-                        else {
+                        update={
                             "is_manual": False,
-                            "dimensions": unsized,
                             "status": out_of_service(existing),
                             "item": None,
+                            **({"dimensions": unsized} if layout_changed else {}),
                         },
                     )
                 )
@@ -1113,15 +1111,17 @@ def plan_side_apply(
                 )
             )
 
+        # Occupancy is the database's: the sync after the install marks the cells that still
+        # hold items, and a stale `occupied` in the file must not outlive its item.
         update: dict[str, Any] = {
             "calibration_point": scan_point(grid_key),
             "is_manual": False,
+            "status": out_of_service(existing),
+            "item": None,
         }
 
         if layout_changed:
-            update.update(
-                status=out_of_service(existing), item=None, dimensions=unsized
-            )
+            update["dimensions"] = unsized
 
         cells_by_shelf.setdefault(grid_key[0], []).append(
             existing.model_copy(deep=True, update=update)

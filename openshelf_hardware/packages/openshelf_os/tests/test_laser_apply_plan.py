@@ -250,7 +250,9 @@ def test_cells_hidden_by_what_is_stored_there_do_not_change_the_layout() -> None
         (1, 1),
         (1, 3),
     ]
-    assert after[(1, 1)] == grid.front_module[1].cells[1]
+    # It stays where it is, sized; whether it is occupied is the database's to mark.
+    assert pose(after[(1, 1)]) == pose(grid.front_module[1].cells[1])
+    assert (after[(1, 1)].status, after[(1, 1)].item) == (CellStatus.AVAILABLE, None)
     assert all(cell.dimensions == TRAY for cell in after.values())
 
     # Shelves 1 and 2 gone is a new layout: the item's cell goes too, only the bin's home stays.
@@ -317,11 +319,11 @@ def test_a_new_hole_between_two_cells_renumbers_no_cell_and_keeps_the_layout() -
     for cell_idx, opening in enumerate(rack()[0]):
         # Each cell keeps its own opening and takes its depth from that opening's face.
         assert pose(after[(0, cell_idx)]) == pytest.approx(scan_pose(opening))
-    # One added opening keeps the layout: sizes, the stored item and the out-of-service mark stay.
+    # One added opening keeps the layout: sizes and the out-of-service mark stay. Occupancy is
+    # the database's: the sync after the install marks the cell, so a stale mark cannot outlive it.
     assert result.report.layout_changed is False
     assert all(cell.dimensions == TRAY for key, cell in after.items() if key != (0, 4))
-    assert after[(0, 1)].status == CellStatus.OCCUPIED
-    assert after[(0, 1)].item == grid.front_module[0].cells[1].item
+    assert (after[(0, 1)].status, after[(0, 1)].item) == (CellStatus.AVAILABLE, None)
     assert after[(0, 2)].status == CellStatus.MAINTENANCE
     # A cell the tool cannot reach goes out of service; the maintenance mark is not overwritten.
     assert after[(0, 3)].status == CellStatus.DISABLED
