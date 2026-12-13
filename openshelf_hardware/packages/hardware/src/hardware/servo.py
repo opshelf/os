@@ -2,7 +2,7 @@ import asyncio
 import logging
 import time
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import IntEnum
 from typing import Callable, Optional
 from hardware.controller import SharedModbusController
@@ -91,7 +91,24 @@ class GripState:
         )
 
 
+@dataclass
+class FingerTrace:
+    """Every state wait_for_servo polled for one finger command, as (t_ms since the command
+    write, gOBJ, position, current, drop)."""
+
+    command: str
+    written_at: float
+    samples: list[tuple[int, int, int, int, int]] = field(default_factory=list)
+    # Returned without ever seeing MOVING: gOBJ may still be the previous command's.
+    stale_exit: bool = False
+    state: Optional[GripState] = None
+
+
 class Servo:
+    last_trace: Optional[FingerTrace] = None
+    activation_count = 0
+    activated_at: Optional[float] = None
+
     def __init__(self, controller: SharedModbusController, params: dict | None = None):
         if params is None:
             params = {}
@@ -218,6 +235,9 @@ class Servo:
             self._motor_id, self._control_reg, 0x1
         )
         await self.wait_for_activate()
+        # Finger positions are relative to the travel each activation learns.
+        self.activation_count += 1
+        self.activated_at = time.monotonic()
         after = await self.read_state()
         logger.info(
             "gripper activated (%s): before %s act=%d, after %s act=%d",
@@ -309,13 +329,25 @@ class Servo:
         if self.on_command is not None:
             self.on_command()
 
-    async def wait_for_servo(self, timeout: float = 5.0) -> GripState:
+    async def wait_for_servo(
+        self, timeout: float = 5.0, trace: Optional[FingerTrace] = None
+    ) -> GripState:
         """Poll until gOBJ reports a result; raise on drive faults."""
         start_time = time.monotonic()
         seen_moving = False
 
         while True:
             state = await self.read_state()
+            if trace is not None:
+                trace.samples.append(
+                    (
+                        round((time.monotonic() - trace.written_at) * 1000),
+                        int(state.obj),
+                        state.position,
+                        state.current,
+                        int(state.dropped),
+                    )
+                )
 
             if state.fault & ~FAULT_COMM_LOSS:
                 raise MotorError(f"Gripper fault: {state}")
@@ -323,6 +355,9 @@ class Servo:
             if state.obj is GripObject.MOVING:
                 seen_moving = True
             elif seen_moving or time.monotonic() - start_time > STALE_OBJ_WINDOW_S:
+                if trace is not None:
+                    trace.stale_exit = not seen_moving
+                    trace.state = state
                 return state
 
             if time.monotonic() - start_time > timeout:
@@ -331,6 +366,10 @@ class Servo:
                 )
 
             await asyncio.sleep(0.01)
+
+    def _start_trace(self, command: str) -> FingerTrace:
+        self.last_trace = FingerTrace(command, time.monotonic())
+        return self.last_trace
 
     async def _ensure_configured(self) -> None:
         # The fingers may hold a tray here.
@@ -346,7 +385,7 @@ class Servo:
             await self._controller.write_single_register(
                 self._motor_id, self._control_reg, 0x080B
             )
-            return await self.wait_for_servo()
+            return await self.wait_for_servo(trace=self._start_trace("open"))
         except Exception as e:
             raise MotorError(f"Failed to open servo: {str(e)}") from e
 
@@ -357,7 +396,7 @@ class Servo:
             await self._controller.write_single_register(
                 self._motor_id, self._control_reg, 0x0A0B
             )
-            return await self.wait_for_servo()
+            return await self.wait_for_servo(trace=self._start_trace("safe_open"))
         except Exception as e:
             raise MotorError(f"Failed to safe-open servo: {str(e)}") from e
 
@@ -368,6 +407,6 @@ class Servo:
         await self._controller.write_single_register(
             self._motor_id, self._control_reg, 0x090B
         )
-        state = await self.wait_for_servo()
+        state = await self.wait_for_servo(trace=self._start_trace("close"))
         self.holding = False
         return state

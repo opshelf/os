@@ -79,6 +79,13 @@ BUS_VOLTAGE_REGISTER = 0x0177
 # Each diagnostic read adds ~10 ms to the y poll (lb4a-9: 3 reads took it from ~48 to ~76 ms),
 # so speed is left to the position samples and bus voltage is read every other pass.
 BUS_VOLTAGE_EVERY_N_PASSES = 2
+# z and stage read only the following error, and only in the cell window: z beyond
+# Z_WINDOW_MIN_MM (the pick extension is ~172 mm), the stage for its whole move (~0.5 s).
+# Their group is dropped after this many failures in a row, so one lost frame on the shared
+# bus does not end it.
+WINDOW_DIAGNOSTIC_MOTORS = frozenset({"z_axis", "stage"})
+Z_WINDOW_MIN_MM = 120.0
+WINDOW_DIAGNOSTIC_MAX_FAILURES = 3
 FIRMWARE_INFO_REGISTERS = (0x01FF, 0x0201)
 MOTOR_STOP_REASON_REGISTER = 0x2201
 ALARM_HISTORY_REGISTER = 0x2221
@@ -425,6 +432,10 @@ class Motor:
             getattr(params, "motor_name", None) in DIAGNOSTIC_MOTORS
         )
         self._diagnostic_groups_failed: set[str] = set()
+        self._window_diagnostics_enabled = (
+            getattr(params, "motor_name", None) in WINDOW_DIAGNOSTIC_MOTORS
+        )
+        self._diagnostic_failures: dict[str, int] = {}
         # None until probed; 0 when the drive answers no history read.
         self._alarm_history_count: int | None = None
         self._diagnostic_passes = 0
@@ -811,9 +822,9 @@ class Motor:
             return None
 
     async def _read_diagnostic_block(
-        self, group: str, address: int, count: int
+        self, group: str, address: int, count: int, *, max_failures: int = 1
     ) -> tuple[int, ...] | None:
-        """One bounded attempt; the first failure drops the group for this process."""
+        """One bounded attempt; max_failures in a row drop the group for this process."""
         if group in self._diagnostic_groups_failed:
             return None
         try:
@@ -829,25 +840,76 @@ class Motor:
             )
             if len(block) != count:
                 raise MotorError(f"expected {count} registers, got {len(block)}")
+            self._diagnostic_failures.pop(group, None)
             return block
         except Exception as exc:
+            failures = self._diagnostic_failures.get(group, 0) + 1
+            self._diagnostic_failures[group] = failures
+            extra = {
+                "motor_id": self._motor_id,
+                "group": group,
+                "register": hex(address),
+                "failures": failures,
+                "error": str(exc),
+            }
+            if failures < max_failures:
+                self._logger.debug("Drive diagnostic read failed", extra=extra)
+                return None
             self._diagnostic_groups_failed.add(group)
             self._logger.warning(
-                "Drive diagnostic read failed; not read again",
-                extra={
-                    "motor_id": self._motor_id,
-                    "group": group,
-                    "register": hex(address),
-                    "error": str(exc),
-                },
+                "Drive diagnostic read failed; not read again", extra=extra
             )
             return None
 
-    async def _read_drive_diagnostics(self) -> dict[str, Any] | None:
-        """Following error and bus voltage for DIAGNOSTIC_MOTORS; never fails a move."""
-        if self._diagnostics_enabled is False:
+    def _decode_following_error(self, block: tuple[int, ...]) -> tuple[float, float]:
+        """Following error and encoder feedback in mm from a 0x1012 x4 block."""
+        profile = self._decode_raw_position(block[0], block[1])
+        feedback = self._decode_raw_position(block[2], block[3])
+        mpr = float(self._params.mpr)
+        profile_per_mm = int(getattr(self._params, "ppr", 10000)) / mpr
+        feedback_per_mm = (
+            int(getattr(self._params, "encoder_resolution_cpr", 4000)) / mpr
+        )
+        return (
+            round(profile / profile_per_mm - feedback / feedback_per_mm, 3),
+            round(feedback / feedback_per_mm, 4),
+        )
+
+    def _in_diagnostic_window(self, homing: bool) -> bool:
+        if (
+            self._window_diagnostics_enabled is False
+            or homing is True
+            or self._status is not MotorStatus.MOVING
+        ):
+            return False
+        if getattr(self._params, "motor_name", None) == "z_axis":
+            return self._cur_pos is not None and self._cur_pos > Z_WINDOW_MIN_MM
+        return True
+
+    async def _read_window_following_error(self) -> float | None:
+        block = await self._read_diagnostic_block(
+            "window_following_error",
+            PROFILE_FEEDBACK_POSITION_REGISTER,
+            4,
+            max_failures=WINDOW_DIAGNOSTIC_MAX_FAILURES,
+        )
+        return None if block is None else self._decode_following_error(block)[0]
+
+    async def _read_drive_diagnostics(
+        self, homing: bool = False
+    ) -> dict[str, Any] | None:
+        """Following error and bus voltage for DIAGNOSTIC_MOTORS, following error alone for
+        WINDOW_DIAGNOSTIC_MOTORS inside their window; never fails a move."""
+        if self._diagnostics_enabled is False and not self._in_diagnostic_window(
+            homing
+        ):
             return None
         try:
+            if self._diagnostics_enabled is False:
+                following_error = await self._read_window_following_error()
+                if following_error is None:
+                    return None
+                return {"following_error_mm": following_error}
             return await self._read_drive_diagnostics_once()
         except Exception as exc:
             self._logger.warning(
@@ -862,16 +924,7 @@ class Motor:
             "following_error", PROFILE_FEEDBACK_POSITION_REGISTER, 4
         )
         if positions is not None:
-            profile = self._decode_raw_position(positions[0], positions[1])
-            feedback = self._decode_raw_position(positions[2], positions[3])
-            mpr = float(self._params.mpr)
-            profile_per_mm = int(getattr(self._params, "ppr", 10000)) / mpr
-            feedback_per_mm = (
-                int(getattr(self._params, "encoder_resolution_cpr", 4000)) / mpr
-            )
-            values["following_error_mm"] = round(
-                profile / profile_per_mm - feedback / feedback_per_mm, 3
-            )
+            values["following_error_mm"] = self._decode_following_error(positions)[0]
         self._diagnostic_passes += 1
         if self._diagnostic_passes % BUS_VOLTAGE_EVERY_N_PASSES != 1:
             return values
@@ -889,6 +942,46 @@ class Motor:
             else:
                 values["bus_voltage_v"] = voltage[0] / 10.0
         return values
+
+    async def read_hold_snapshot(
+        self, *, position: bool = True
+    ) -> dict[str, float] | None:
+        """Following error (fe), encoder feedback since the last move start (fb) and, with
+        `position`, the actual position (pos), all mm, for an axis at rest. Bounded like the
+        diagnostics, groups dropped after WINDOW_DIAGNOSTIC_MAX_FAILURES failures in a row;
+        None on any failure, never raises, never touches the cached position."""
+        try:
+            if self.is_bus_busy() is True:
+                return None
+            values: dict[str, float] = {}
+            block = await self._read_diagnostic_block(
+                "hold_following_error",
+                PROFILE_FEEDBACK_POSITION_REGISTER,
+                4,
+                max_failures=WINDOW_DIAGNOSTIC_MAX_FAILURES,
+            )
+            if block is not None:
+                values["fe"], values["fb"] = self._decode_following_error(block)
+            reg_high = getattr(self._params, "position_reg_high", 0x602C)
+            reg_low = getattr(self._params, "position_reg_low", 0x602D)
+            if position is True and abs(reg_low - reg_high) == 1:
+                registers = await self._read_diagnostic_block(
+                    "hold_position",
+                    min(reg_high, reg_low),
+                    2,
+                    max_failures=WINDOW_DIAGNOSTIC_MAX_FAILURES,
+                )
+                if registers is not None:
+                    pos_h, pos_l = registers if reg_high < reg_low else registers[::-1]
+                    raw = self._decode_raw_position(pos_h, pos_l)
+                    logical = self._params.physical_to_logical(
+                        raw / getattr(self._params, "ppr", 10000) * self._params.mpr
+                    )
+                    if abs(logical) <= self._params.lim * 2:
+                        values["pos"] = round(logical, 3)
+            return values or None
+        except Exception:
+            return None
 
     async def _read_alarm_history(self, context: str) -> None:
         """Log the drive's stored alarms before 0x1122 erases them. Diagnostic only."""
@@ -2251,7 +2344,7 @@ class Motor:
                     state.bus_misses = 0
                     self._bus_silent = False
                 await self._read_following_error_for_trace(state)
-                diagnostics = await self._read_drive_diagnostics()
+                diagnostics = await self._read_drive_diagnostics(homing)
                 self._record_flight_snapshot(
                     snapshot,
                     alarm_state,
@@ -2771,6 +2864,7 @@ class Motor:
     ) -> MotorStatus:
         await self.stop()
         self._pending_motion = None
+        settled: dict[str, Any] = {}
 
         if self._status in TERMINAL_MOTOR_STATUSES:
             self._target_pos = None
@@ -2807,6 +2901,9 @@ class Motor:
                 )
                 return MotorStatus.FAULT
 
+            if homing is False and self._window_diagnostics_enabled is True:
+                settled = await self._settled_move_diagnostics(current_pos)
+
         self._target_pos = None
         if self._status in TERMINAL_MOTOR_STATUSES:
             return self._status
@@ -2819,29 +2916,46 @@ class Motor:
         if homing is False:
             await self._park()
 
+        elapsed = time.monotonic() - state.start_time
+        loop_period_ms = round(elapsed / max(state.iterations, 1) * 1000, 1)
+        summary = self._diagnostic_move_summary()
         self._logger.debug(
             "Motion complete",
             extra={
                 "motor_id": self._motor_id,
                 "homing": homing,
-                "elapsed": time.monotonic() - state.start_time,
+                "elapsed": elapsed,
                 "has_moved": state.has_moved,
-                "loop_period_ms": round(
-                    (time.monotonic() - state.start_time)
-                    / max(state.iterations, 1)
-                    * 1000,
-                    1,
-                ),
-                **self._diagnostic_move_summary(),
+                "loop_period_ms": loop_period_ms,
+                **summary,
+                **settled,
             },
         )
+        if settled:
+            self._record_move_end(settled, summary, elapsed, loop_period_ms, state)
 
         return MotorStatus.STOPPED
 
     def _diagnostic_move_summary(self) -> dict[str, Any]:
         """Peaks of this move's diagnostic samples; the recorder restarts at every move."""
         if self._diagnostics_enabled is False:
-            return {}
+            if self._window_diagnostics_enabled is False:
+                return {}
+            samples = [
+                (e.following_error_mm, e.logical_position_mm)
+                for e in self._flight_recorder
+                if e.following_error_mm is not None
+            ]
+            if not samples:
+                return {"following_error_samples": 0}
+            peak, at = max(samples, key=lambda sample: abs(sample[0]))
+            return {
+                "following_error_peak_mm": peak,
+                "following_error_peak_position_mm": None
+                if at is None
+                else round(at, 3),
+                "following_error_samples": len(samples),
+            }
         errors = [
             e.following_error_mm
             for e in self._flight_recorder
@@ -2857,6 +2971,50 @@ class Motor:
             "bus_voltage_min_v": min(volts) if volts else None,
             "bus_voltage_max_v": max(volts) if volts else None,
         }
+
+    async def _settled_move_diagnostics(self, current_pos: float) -> dict[str, Any]:
+        """One following-error read at rest and the settled error; never fails the move."""
+        try:
+            target = self._target_pos
+            return {
+                "settled_mm": current_pos,
+                "target_mm": target,
+                "settled_error_mm": round(current_pos - target, 3),
+                "settled_following_error_mm": await self._read_window_following_error(),
+            }
+        except Exception:
+            return {}
+
+    def _record_move_end(
+        self,
+        settled: dict[str, Any],
+        summary: dict[str, Any],
+        elapsed: float,
+        loop_period_ms: float,
+        state: MotionWaitState,
+    ) -> None:
+        def mm(value: Any) -> Any:
+            return round(value, 3) if isinstance(value, (int, float)) else None
+
+        try:
+            motion_log.MOTION_LOG.write(
+                "move_end",
+                motor_id=self._motor_id,
+                motor_name=getattr(self._params, "motor_name", None),
+                start=mm(self._move_start_position),
+                target=mm(settled["target_mm"]),
+                pos=mm(settled["settled_mm"]),
+                err=settled["settled_error_mm"],
+                fe=settled["settled_following_error_mm"],
+                fe_pk=summary.get("following_error_peak_mm"),
+                fe_pk_pos=summary.get("following_error_peak_position_mm"),
+                n_fe=summary.get("following_error_samples"),
+                passes=state.iterations,
+                ms=round(elapsed * 1000),
+                loop_ms=loop_period_ms,
+            )
+        except Exception:
+            self._logger.debug("move_end record failed", exc_info=True)
 
     async def _read_alarm_state(
         self,
