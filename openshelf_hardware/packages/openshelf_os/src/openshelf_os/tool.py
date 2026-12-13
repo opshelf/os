@@ -1365,13 +1365,11 @@ class Tool:
                 )
                 or 0.0
             )
-            retracted_event.extra["sh"] = stage_hold_mm
             retracted_event.extra["ret0"] = round(time.monotonic(), 4)
             async with retracted_event.sampling_gripper(coarse=False):
-                if stage_hold_mm > 0:
-                    await self.retract_empty(stage_hold_mm=stage_hold_mm)
-                else:
-                    await self.retract_empty()
+                await self.retract_empty(
+                    stage_hold_mm=stage_hold_mm, trace=retracted_event.extra
+                )
             retracted_at = time.monotonic()
             retracted_event.extra["ret1"] = round(retracted_at, 4)
             await self._verify_tray_clear(retracted_at, retracted_event)
@@ -2608,9 +2606,12 @@ class Tool:
 
             raise MovementError(f"Tool retraction failed: {str(e)}") from e
 
-    async def retract_empty(self, *, stage_hold_mm: float = 0.0) -> None:
+    async def retract_empty(
+        self, *, stage_hold_mm: float = 0.0, trace: dict[str, Any] | None = None
+    ) -> None:
         """Withdraw the empty tool, z and stage together; with `stage_hold_mm` the stage starts
-        only once z is that far out of the cell."""
+        only once z is that far out of the cell. `trace` gets the hold applied (sh) and when
+        the stage started (ss, monotonic)."""
         if self._mg is None or self._ms is None:
             raise MotorError(
                 "Tool motors (z_axis, stage) required for empty retraction"
@@ -2618,7 +2619,7 @@ class Tool:
 
         try:
             await self._retract_to_configured_positions(
-                together=True, stage_hold_mm=stage_hold_mm
+                together=True, stage_hold_mm=stage_hold_mm, trace=trace
             )
 
         except Exception as e:
@@ -2628,7 +2629,11 @@ class Tool:
             self._clear_tray_latch()
 
     async def _retract_to_configured_positions(
-        self, *, together: bool, stage_hold_mm: float = 0.0
+        self,
+        *,
+        together: bool,
+        stage_hold_mm: float = 0.0,
+        trace: dict[str, Any] | None = None,
     ) -> None:
         if self._mg is None or self._ms is None:
             raise MotorError("Tool motors (z_axis, stage) required for retraction")
@@ -2655,6 +2660,8 @@ class Tool:
             )
 
         def stage_retract() -> Awaitable[None]:
+            if trace is not None:
+                trace["ss"] = round(time.monotonic(), 4)
             return self._move_axis_to_retracted_position(
                 self._ms,
                 axis_name="stage",
@@ -2668,7 +2675,10 @@ class Tool:
             )
 
         z_start = getattr(self._mg, "_cur_pos", None)
-        if together and stage_hold_mm > 0 and isinstance(z_start, (int, float)):
+        held = together and stage_hold_mm > 0 and isinstance(z_start, (int, float))
+        if trace is not None:
+            trace["sh"] = float(stage_hold_mm) if held else 0.0
+        if held:
             z_task = asyncio.ensure_future(z_retract())
 
             async def stage_after_hold() -> None:

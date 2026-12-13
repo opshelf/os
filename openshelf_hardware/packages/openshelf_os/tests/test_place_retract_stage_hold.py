@@ -160,9 +160,7 @@ async def test_the_ensure_retracted_path_keeps_retracting_together():
     assert stage_start(events) == 171.0
 
 
-@pytest.mark.parametrize("hold", [0.0, 12.0])
-@pytest.mark.asyncio
-async def test_a_place_passes_its_configured_hold_and_records_it(hold, monkeypatch):
+async def placed(monkeypatch, tool: Tool) -> dict:
     import hardware.motion_log
 
     records = []
@@ -171,18 +169,55 @@ async def test_a_place_passes_its_configured_hold_and_records_it(hold, monkeypat
         "MOTION_LOG",
         SimpleNamespace(write=lambda kind, **fields: records.append(fields)),
     )
-    tool = retract_tool([], hold=hold)
     tool.is_grip_detection_enabled = False
     tool._gs = SimpleNamespace(read_state=AsyncMock(), close=AsyncMock(), holding=False)
     for name in ("_rotate_before_move", "move", "rotate_to_position", "extend"):
         setattr(tool, name, AsyncMock())
-    tool.retract_empty = AsyncMock()
 
     await tool.place(AxisCoordinate(10.0, 400.0, 1, 0.0))
 
-    if hold > 0:
-        tool.retract_empty.assert_awaited_once_with(stage_hold_mm=hold)
-    else:
-        tool.retract_empty.assert_awaited_once_with()
     (retracted,) = [r for r in records if r["lbl"] == "place retracted"]
+    return retracted
+
+
+@pytest.mark.parametrize("hold", [0.0, 12.0])
+@pytest.mark.asyncio
+async def test_a_place_records_the_hold_it_applied_and_when_the_stage_started(
+    hold, monkeypatch
+):
+    events = []
+    retracted = await placed(monkeypatch, retract_tool(events, hold=hold))
+
     assert retracted["sh"] == hold
+    assert stage_start(events) == (171.0 if hold == 0 else 159.0)
+    assert retracted["ret0"] <= retracted["ss"] <= retracted["ret1"]
+    if hold > 0:
+        assert retracted["ss"] - retracted["ret0"] >= 0.05
+
+
+@pytest.mark.asyncio
+async def test_a_hold_that_falls_back_to_starting_together_records_no_hold(monkeypatch):
+    """z's cached position unknown (invalidated, faulted): the stage starts with z, the control
+    behaviour, and the record must not count it in the hold arm."""
+    events = []
+    tool = retract_tool(events, hold=15.0)
+    tool._mg._cur_pos = None
+    tool._move_axis_to_retracted_position = AsyncMock()
+
+    retracted = await placed(monkeypatch, tool)
+
+    assert retracted["sh"] == 0.0
+    assert retracted["ret0"] <= retracted["ss"] <= retracted["ret1"]
+
+
+@pytest.mark.asyncio
+async def test_a_hold_whose_z_fails_records_no_stage_start():
+    events = []
+    tool = retract_tool(events, z_fail_at=4.0)
+    tool.may_hold_tray = AsyncMock(return_value=True)
+    trace: dict = {}
+
+    with pytest.raises(MovementError, match="z stalled"):
+        await tool.retract_empty(stage_hold_mm=15.0, trace=trace)
+
+    assert trace == {"sh": 15.0}
