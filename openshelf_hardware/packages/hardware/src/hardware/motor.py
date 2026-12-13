@@ -3045,7 +3045,10 @@ class Motor:
         # Homing parks in home(), after the trip clear and zero write -- register
         # writes with no motion that want the drive enabled.
         if homing is False:
-            self._held_pulse = self._move_pulse
+            # A parked axis (y) gets no held target, even inside hold_enabled: its re-moves
+            # correct its settle error and keep running as before.
+            if self._park_when_idle is False:
+                self._held_pulse = self._move_pulse
             await self._park()
 
         elapsed = time.monotonic() - state.start_time

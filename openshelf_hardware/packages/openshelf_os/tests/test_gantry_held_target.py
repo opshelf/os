@@ -227,3 +227,19 @@ async def test_the_held_target_is_forgotten_after_any_drive_command(reset):
     await getattr(tool._mx, reset)()
 
     assert tool._mx.holds_pulse_target(900.0) is False
+
+
+@pytest.mark.asyncio
+async def test_y_held_energised_between_moves_still_gets_its_re_move():
+    bus = GantryBus()
+    tool = gantry_tool(bus)
+    cell = AxisCoordinate(900.0, 600.0, 0, 0.0)
+
+    async with tool._my.hold_enabled():
+        await tool.move(cell)
+        assert tool._my.holds_pulse_target(600.0) is False
+        await tool.move(cell)
+
+    # Inside the hold the drive kept its setpoint, so the re-move is sent and is zero pulses:
+    # exactly as before this change.
+    assert bus.drives[Y].pulses == [37500, 0]
