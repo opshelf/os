@@ -1358,7 +1358,8 @@ class Tool:
             )
             retracted_event = place_event("place retracted")
             retracted_event.extra["ret0"] = round(time.monotonic(), 4)
-            await self.retract_empty()
+            async with retracted_event.sampling_gripper(coarse=False):
+                await self.retract_empty()
             retracted_at = time.monotonic()
             retracted_event.extra["ret1"] = round(retracted_at, 4)
             await self._verify_tray_clear(retracted_at, retracted_event)

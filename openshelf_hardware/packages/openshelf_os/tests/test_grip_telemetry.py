@@ -2,6 +2,8 @@
 never able to change a verdict or fail motion."""
 
 import asyncio
+import functools
+import itertools
 import json
 import logging
 import time
@@ -499,7 +501,7 @@ async def test_retract_sampler_caps_its_samples(monkeypatch, motion_log):
     read = AsyncMock(return_value=GripState(INNER, 0, 0x13, 0x32))
     event = GripEvent(sampling_tool(read), "pick retract")
 
-    async with event.sampling_gripper():
+    async with event.sampling_gripper(dense=False):
         await asyncio.sleep(0.4)
 
     assert len(event.samples) == grip_telemetry.RETRACT_SAMPLE_MAX == read.await_count
@@ -517,7 +519,7 @@ async def test_retract_sampler_stops_promptly_and_skips_ticks_a_slow_read_covere
     read = AsyncMock(side_effect=slow_read)
     event = GripEvent(sampling_tool(read), "pick retract")
 
-    async with event.sampling_gripper():
+    async with event.sampling_gripper(dense=False):
         await asyncio.sleep(0.62)
         body_done = time.monotonic()
     stopped_in = time.monotonic() - body_done
@@ -536,7 +538,7 @@ async def test_retract_sampler_never_raises_and_a_failing_retract_keeps_its_exce
     retract_error = RuntimeError("z stalled")
 
     with pytest.raises(RuntimeError) as raised:
-        async with event.sampling_gripper():
+        async with event.sampling_gripper(dense=False):
             await asyncio.sleep(0.25)
             raise retract_error
 
@@ -559,7 +561,9 @@ async def test_retract_sampler_leaves_a_silent_gripper_alone_after_three_failure
     async with event.sampling_gripper():
         await asyncio.sleep(0.65)
 
+    # The dense and 100 ms samplers share one failure budget.
     assert read.await_count == grip_telemetry.RETRACT_SAMPLE_MAX_FAILURES == 3
+    assert event.dense.failures == 3 and event.coarse.failures == 0
 
 
 @pytest.mark.asyncio
@@ -666,3 +670,144 @@ def test_grip_baselines_key_by_target_restart_per_activation_and_stay_bounded(
     baselines.observe("B:0:0", 1, 2, keep=True)
     baselines.observe("B:0:1", 1, 2, keep=True)
     assert baselines.observe(key, 7, 2, keep=False) == {"nb": 0}
+
+
+async def withdraw_z(
+    tool, *, start: float, mm_per_10ms: float, to: float, **_kwargs
+) -> None:
+    """z leaving the cell as the motor's wait loop caches it, one position per 10 ms over the
+    first 25 mm, then the rest in 0.3 s."""
+    z = start
+    while z > start - 25.0:
+        z -= mm_per_10ms
+        tool._mg._cur_pos = z
+        await asyncio.sleep(0.01)
+    await asyncio.sleep(0.15)
+    tool._mg._cur_pos = (z + to) / 2
+    await asyncio.sleep(0.15)
+    tool._mg._cur_pos = to
+
+
+def gaps(samples: list[list]) -> list[int]:
+    return [b[0] - a[0] for a, b in itertools.pairwise(samples)]
+
+
+@pytest.mark.asyncio
+async def test_a_pick_retract_samples_every_20ms_over_the_first_20mm_then_every_100ms(
+    motion_log,
+):
+    bus = ToolBus({"safe_open": SAFE_OPEN, "open": [*CONTACT, (INNER, 0x24, 0x32)]})
+    tool = build_tool(bus)
+    tool.retract = AsyncMock(
+        side_effect=functools.partial(
+            withdraw_z, tool, start=172.0, mm_per_10ms=0.5, to=1.0
+        )
+    )
+
+    await tool.pick(COORD)
+
+    (retract,) = motion_log.grip("pick retract")
+    dense, coarse = retract["rd"], retract["rs"]
+    # 20 mm at 50 mm/s: ~0.4 s of 20 ms samples, each z still inside the window but the last.
+    assert 12 <= len(dense) <= 26
+    assert all(172.0 - s[5] < 20.0 for s in dense[:-1]) and dense[0][5] >= 169.0
+    assert sorted(gaps(dense))[len(dense) // 2] <= 30
+    assert dense[0][1:5] == [1, 0x24, 0x32, 0] and dense[0][6] == 46.0
+    # Then the 100 ms samples, from where the dense window ended.
+    assert coarse[0][0] > dense[-1][0] and all(s[5] <= 152.0 for s in coarse)
+    assert all(g >= 80 for g in gaps(coarse))
+    sampled = [kwargs for unit, _, kwargs in bus.reads if unit == GRIPPER and kwargs]
+    assert len(sampled) == len(dense) + len(coarse)
+    assert all(
+        kwargs["attempts"] == 1 and kwargs["modbus_retries"] == 0 for kwargs in sampled
+    )
+    assert [k["modbus_timeout_s"] for k in sampled[: len(dense)]] == [0.03] * len(dense)
+    assert "rd_fail" not in retract and "rd_skip" not in retract
+
+
+@pytest.mark.asyncio
+async def test_a_place_retract_samples_only_the_first_20mm(motion_log):
+    bus = ToolBus(
+        {
+            "idle": [(INNER, 0x12, 0x30)],
+            "close": [(MOVING, 0x60, 0x20), (NONE, 0xFD, 0x00)],
+        }
+    )
+    tool = build_tool(bus)
+    tool.retract_empty = AsyncMock(
+        side_effect=functools.partial(
+            withdraw_z, tool, start=171.0, mm_per_10ms=0.5, to=1.0
+        )
+    )
+
+    await tool.place(COORD, loaded=False)
+
+    (retracted,) = motion_log.grip("place retracted")
+    assert 12 <= len(retracted["rd"]) <= 26 and "rs" not in retracted
+    assert retracted["rd"][0][2] == 0xFD and retracted["rd"][0][5] >= 168.0
+    assert retracted["ret0"] <= retracted["rs_at"] <= retracted["ret1"]
+
+
+@pytest.mark.asyncio
+async def test_a_failing_place_retract_is_recorded_with_its_samples_before_it_raises(
+    motion_log,
+):
+    bus = ToolBus(
+        {
+            "idle": [(INNER, 0x12, 0x30)],
+            "close": [(MOVING, 0x60, 0x20), (NONE, 0xFD, 0x00)],
+        }
+    )
+    tool = build_tool(bus)
+
+    async def stalls(**_kwargs):
+        await asyncio.sleep(0.07)
+        raise RuntimeError("z stalled")
+
+    tool.retract_empty = AsyncMock(side_effect=stalls)
+
+    with pytest.raises(Exception, match="z stalled"):
+        await tool.place(COORD, loaded=False)
+
+    (retracted,) = motion_log.grip("place retracted")
+    assert retracted["ok"] is False and retracted["err"] == "RuntimeError"
+    assert 2 <= len(retracted["rd"]) <= 4
+
+
+@pytest.mark.asyncio
+async def test_a_z_that_never_moves_ends_the_dense_window_on_its_time_bound(
+    monkeypatch, motion_log
+):
+    monkeypatch.setattr(grip_telemetry, "RETRACT_DENSE_MAX_S", 0.15)
+    read = AsyncMock(return_value=GripState(INNER, 0, 0x13, 0x32))
+    event = GripEvent(sampling_tool(read), "pick retract")
+
+    async with event.sampling_gripper():
+        await asyncio.sleep(0.45)
+
+    assert 4 <= len(event.dense.samples) <= 8
+    assert 1 <= len(event.coarse.samples) <= 3
+    assert event.coarse.samples[0][0] >= 150
+
+
+@pytest.mark.asyncio
+async def test_the_dense_window_is_capped_and_skips_ticks_a_slow_read_covered(
+    monkeypatch, motion_log
+):
+    monkeypatch.setattr(grip_telemetry, "RETRACT_DENSE_MAX", 5)
+
+    async def slow_read(_timeout):
+        await asyncio.sleep(0.05)
+        return GripState(INNER, 0, 0x13, 0x32)
+
+    read = AsyncMock(side_effect=slow_read)
+    event = GripEvent(sampling_tool(read), "place retracted")
+
+    async with event.sampling_gripper(coarse=False):
+        await asyncio.sleep(0.6)
+        body_done = time.monotonic()
+    stopped_in = time.monotonic() - body_done
+
+    assert read.await_count == len(event.dense.samples) == 5
+    assert event.dense.skipped >= 5 and min(gaps(event.dense.samples)) >= 40
+    assert stopped_in < 0.05

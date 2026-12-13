@@ -2,7 +2,7 @@
 
 Tracking only: no verdict, motion order or failure depends on anything here, and every failure
 here is swallowed. The only bus reads are the bounded hold snapshots of a pick grip and a place
-release and the bounded gripper samples during a pick retract.
+release and the bounded gripper samples during a pick or place retract.
 """
 
 from __future__ import annotations
@@ -32,6 +32,15 @@ RETRACT_SAMPLE_MAX = 40
 RETRACT_SAMPLE_MAX_FAILURES = 3
 # A stop waits out the sample in flight (one bounded read plus a port lock wait) before cancelling.
 RETRACT_SAMPLER_STOP_TIMEOUT_S = 0.2
+# Dense samples over the first RETRACT_DENSE_WINDOW_MM of z travel, where magnet breakaway and a
+# finger catching the tray would show (the 100 ms samples come every ~13.5 mm of z). The window
+# also ends after RETRACT_DENSE_MAX samples or RETRACT_DENSE_MAX_S, so a z that never moves does
+# not keep the bus busy. Shares the failure budget with the 100 ms samples.
+RETRACT_DENSE_PERIOD_S = 0.02
+RETRACT_DENSE_TIMEOUT_S = 0.03
+RETRACT_DENSE_WINDOW_MM = 20.0
+RETRACT_DENSE_MAX = 40
+RETRACT_DENSE_MAX_S = 1.0
 Z_EXTENSION_PARAMS = {"pick": "Z_EXTENSION_PICK", "place": "Z_EXTENSION_PLACE"}
 # Per-cell pick-grip width baseline: median of the last GRIP_BASELINE_WINDOW passed grips. A grip
 # GRIP_BASELINE_WARN_COUNTS or more off it, once the cell has GRIP_BASELINE_MIN_PRIOR, is logged:
@@ -167,6 +176,24 @@ def _baseline_key(fields: dict[str, Any]) -> str | None:
     return f"{target['x']:.1f}/{target['y']:.1f}/{target.get('s')}"
 
 
+class _Series:
+    """Gripper samples [t_ms, obj, pos, cu, drop, z, stage] of one sampler phase."""
+
+    def __init__(self) -> None:
+        self.samples: list[list[Any]] = []
+        self.failures = 0
+        self.skipped = 0
+
+    def fields(self, key: str) -> dict[str, Any]:
+        if not self.samples and not self.failures:
+            return {}
+        return {
+            key: self.samples,
+            f"{key}_fail": self.failures or None,
+            f"{key}_skip": self.skipped or None,
+        }
+
+
 class GripEvent:
     """One grip record. Built before the reads it describes, so a failure still writes it."""
 
@@ -196,9 +223,9 @@ class GripEvent:
         self._hold_before: dict[str, dict[str, float] | None] = {}
         self._cached_before: dict[str, float | None] = {}
         self._hold_s = 0.0
-        self.samples: list[list[Any]] = []
-        self.sample_failures = 0
-        self.samples_skipped = 0
+        self.coarse = _Series()
+        self.dense = _Series()
+        self._failures_in_a_row = 0
 
     async def hold_before(self) -> None:
         """Following error of x and z just before the finger command (one read each)."""
@@ -352,10 +379,8 @@ class GripEvent:
             if getattr(tool, attr, None) is not None
         }
         fields["zt"], fields["st"] = self._targets()
-        if self.samples or self.sample_failures:
-            fields["rs"] = self.samples
-            fields["rs_fail"] = self.sample_failures or None
-            fields["rs_skip"] = self.samples_skipped or None
+        fields.update(self.dense.fields("rd"))
+        fields.update(self.coarse.fields("rs"))
         fields.update(self.extra)
         return fields
 
@@ -418,14 +443,32 @@ class GripEvent:
                 )
         return _num(z_target), _num(stage_target)
 
+    @property
+    def samples(self) -> list[list[Any]]:
+        return self.coarse.samples
+
+    @property
+    def sample_failures(self) -> int:
+        return self.coarse.failures
+
+    @property
+    def samples_skipped(self) -> int:
+        return self.coarse.skipped
+
     @contextlib.asynccontextmanager
-    async def sampling_gripper(self):
-        """Sample the gripper every RETRACT_SAMPLE_PERIOD_S while the body runs. A failing body
-        writes the record with its exception before it propagates."""
+    async def sampling_gripper(self, *, dense: bool = True, coarse: bool = True):
+        """Sample the gripper while the body runs: every RETRACT_DENSE_PERIOD_S over the first
+        RETRACT_DENSE_WINDOW_MM of z travel (`dense`), then every RETRACT_SAMPLE_PERIOD_S
+        (`coarse`) until the body ends. A failing body writes the record with its exception
+        before it propagates."""
         stop = asyncio.Event()
         task: asyncio.Task[None] | None = None
         with contextlib.suppress(Exception):
-            task = asyncio.ensure_future(self._sample(stop))
+            # z before the body starts it: a cached position read later may already have moved.
+            z_start = _num(_cached_position(getattr(self.tool, "_mg", None)))
+            task = asyncio.ensure_future(
+                self._sample(stop, z_start if dense else None, coarse)
+            )
         try:
             yield
         except asyncio.CancelledError:
@@ -449,20 +492,68 @@ class GripEvent:
         if not task.done():
             task.cancel()
 
-    async def _sample(self, stop: asyncio.Event) -> None:
+    async def _sample(
+        self, stop: asyncio.Event, z_start: float | None, coarse: bool
+    ) -> None:
         tool = self.tool
         read = getattr(getattr(tool, "_gs", None), "read_state_bounded", None)
         if read is None:
             return
         z = getattr(tool, "_mg", None)
-        stage = getattr(tool, "_ms", None)
         started = time.monotonic()
         self.extra["rs_at"] = round(started, 4)
-        next_at = started + RETRACT_SAMPLE_PERIOD_S
-        failures_in_a_row = 0
+        if z_start is not None:
+
+            def left_window() -> bool:
+                position = _cached_position(z)
+                return (
+                    time.monotonic() - started >= RETRACT_DENSE_MAX_S
+                    or not isinstance(position, (int, float))
+                    or abs(position - z_start) >= RETRACT_DENSE_WINDOW_MM
+                )
+
+            await self._sample_series(
+                stop,
+                read,
+                started,
+                self.dense,
+                period=RETRACT_DENSE_PERIOD_S,
+                timeout=RETRACT_DENSE_TIMEOUT_S,
+                cap=RETRACT_DENSE_MAX,
+                done=left_window,
+            )
+        if coarse:
+            await self._sample_series(
+                stop,
+                read,
+                started,
+                self.coarse,
+                period=RETRACT_SAMPLE_PERIOD_S,
+                timeout=RETRACT_SAMPLE_TIMEOUT_S,
+                cap=RETRACT_SAMPLE_MAX,
+            )
+
+    async def _sample_series(
+        self,
+        stop: asyncio.Event,
+        read: Callable[[float], Any],
+        started: float,
+        series: _Series,
+        *,
+        period: float,
+        timeout: float,
+        cap: int,
+        done: Callable[[], bool] | None = None,
+    ) -> None:
+        tool = self.tool
+        z = getattr(tool, "_mg", None)
+        stage = getattr(tool, "_ms", None)
+        next_at = time.monotonic() + period
         while (
-            len(self.samples) + self.sample_failures < RETRACT_SAMPLE_MAX
-            and failures_in_a_row < RETRACT_SAMPLE_MAX_FAILURES
+            len(series.samples) + series.failures < cap
+            and self._failures_in_a_row < RETRACT_SAMPLE_MAX_FAILURES
+            and not stop.is_set()
+            and (done is None or done() is False)
         ):
             delay = next_at - time.monotonic()
             if delay > 0:
@@ -471,8 +562,8 @@ class GripEvent:
             if stop.is_set():
                 return
             try:
-                state = await read(RETRACT_SAMPLE_TIMEOUT_S)
-                self.samples.append(
+                state = await read(timeout)
+                series.samples.append(
                     [
                         round((time.monotonic() - started) * 1000),
                         int(state.obj),
@@ -483,18 +574,18 @@ class GripEvent:
                         _num(_cached_position(stage)),
                     ]
                 )
-                failures_in_a_row = 0
+                self._failures_in_a_row = 0
             except Exception:
                 logger.debug("retract gripper sample failed", exc_info=True)
-                self.sample_failures += 1
-                failures_in_a_row += 1
-            next_at += RETRACT_SAMPLE_PERIOD_S
+                series.failures += 1
+                self._failures_in_a_row += 1
+            next_at += period
             overrun = time.monotonic() - next_at
             if overrun > 0:
                 # A slow read covered the next tick(s): skip them instead of reading back to back.
-                skipped = int(overrun / RETRACT_SAMPLE_PERIOD_S) + 1
-                self.samples_skipped += skipped
-                next_at += skipped * RETRACT_SAMPLE_PERIOD_S
+                skipped = int(overrun / period) + 1
+                series.skipped += skipped
+                next_at += skipped * period
 
 
 def _cached_position(motor: Any) -> Any:
