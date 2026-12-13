@@ -330,3 +330,57 @@ async def test_place_checks_that_hang_past_the_budget_count_toward_the_inactive_
 
     assert health(camera) == ("failed", "tray_clear_inactive")
     assert camera.errors == ["tray_clear_check_inactive"]
+
+
+def shelf_view(seed: int, proud: bool = False) -> np.ndarray:
+    """A post-place frame with the shelf's bright front lip above the platform edge; `proud`
+    stands the placed tray partway out of its cell, its face over the lip, short of the platform."""
+    frame = empty_tool().astype(np.float64)
+    lip = int(0.69 * HEIGHT)
+    frame[int(0.15 * HEIGHT) : lip - 4, :] = 40.0
+    frame[int(0.20 * HEIGHT) : lip - 4, int(0.36 * WIDTH) : int(0.64 * WIDTH)] = 115.0
+    frame[lip - 4 : lip + 5, :] = 175.0
+    frame[lip + 5 : int(0.80 * HEIGHT), :] = 30.0
+    if proud:
+        frame[int(0.20 * HEIGHT) : lip + 40, int(0.38 * WIDTH) : int(0.66 * WIDTH)] = (
+            120.0
+        )
+    rng = np.random.default_rng(seed)
+    return np.clip(frame + rng.normal(0, 4, frame.shape), 0, 255).astype(np.uint8)
+
+
+@pytest.mark.asyncio
+async def test_a_calibrated_machine_learns_the_shelf_lip_and_stops_on_it_only_when_enforced(
+    camera, monkeypatch
+):
+    """LB4a-9 runs with its edge already learned: after an upgrade it must learn the lip from its
+    next clear places while the edge keeps protecting, then stop for a tray standing proud of its
+    cell only once the lip is enforced."""
+    monkeypatch.setattr(
+        tray_clear, "_lip_learning", deque(maxlen=tray_clear.LEARN_FRAMES)
+    )
+    camera.cfg = TrayClearCheck(mode="enforce")
+    tray_clear.register_health()
+    for seed in range(tray_clear.LEARN_FRAMES):
+        await place(camera, shelf_view(seed))
+    # The edge alone: an older calibration without the lip, as on a machine before the upgrade.
+    camera.cfg = camera.cfg.model_copy(
+        update={key: [] for key in tray_clear.tray_clear.LIP_FIELDS}
+    )
+
+    for seed in range(tray_clear.LEARN_FRAMES):
+        assert (await place(camera, shelf_view(100 + seed))).verdict == "clear"
+    assert tray_clear.tray_clear.lip_calibrated(camera.cfg)
+
+    camera.frames = [shelf_view(200, proud=True), shelf_view(201, proud=True)]
+    shadow = await tray_clear.check_after_place(0.0, "place")
+    assert (shadow.verdict, shadow.details["reason"], shadow.enforce) == (
+        "blocked",
+        "lip_interrupted",
+        False,
+    )
+
+    camera.cfg = camera.cfg.model_copy(update={"shelf_lip_check": "enforce"})
+    camera.frames = [shelf_view(202, proud=True), shelf_view(203, proud=True)]
+    enforced = await tray_clear.check_after_place(0.0, "place")
+    assert (enforced.verdict, enforced.enforce) == ("blocked", True)

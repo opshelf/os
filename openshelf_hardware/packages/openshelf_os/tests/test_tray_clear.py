@@ -70,3 +70,54 @@ def test_blind_or_uncalibrated_camera_is_unknown_not_clear(calibrated):
 def test_confirm_delay_must_be_positive():
     with pytest.raises(ValueError):
         TrayClearCheck(confirm_delay_s=0)
+
+
+def shelf_frame(lip_y: float = 0.69, seed: int = 2) -> np.ndarray:
+    """A post-place view: trays standing on the shelf, the shelf's bright front lip, its dark front
+    below and the platform edge at the bottom."""
+    frame = empty_tool_frame().astype(np.float64)
+    rng = np.random.default_rng(seed)
+    lip = int(lip_y * HEIGHT)
+    frame[int(0.15 * HEIGHT) : lip - 4, :] = 40.0
+    for x0 in (0.05, 0.36, 0.67):
+        a, b = int(x0 * WIDTH), int((x0 + 0.28) * WIDTH)
+        frame[int(0.20 * HEIGHT) : lip - 4, a:b] = 115.0
+    frame[lip - 4 : lip + 5, :] = 175.0
+    frame[lip + 5 : int(0.80 * HEIGHT), :] = 30.0
+    return np.clip(frame + rng.normal(0, 4, frame.shape), 0, 255).astype(np.uint8)
+
+
+@pytest.fixture
+def shelf():
+    frames = [shelf_frame(seed=s) for s in range(9)]
+    cfg = TrayClearCheck()
+    rows, contrast = tray_clear.calibrate(frames, cfg)
+    cfg = cfg.model_copy(update={"edge_rows": rows, "edge_contrast": contrast})
+    lip = tray_clear.calibrate_lip(frames, cfg)
+    assert lip is not None
+    return cfg.model_copy(update=lip)
+
+
+def test_a_tray_standing_proud_of_its_cell_blocks_on_the_lip_alone(shelf):
+    """LB4a-9 B7:0: the tray came partway out of its cell, short of the platform, and the next
+    gantry move hit it. Its face hangs over the shelf lip while the platform edge stays clear."""
+    frame = shelf_frame(seed=20)
+    lip = int(0.69 * HEIGHT)
+    frame[int(0.20 * HEIGHT) : lip + 40, int(0.38 * WIDTH) : int(0.66 * WIDTH)] = 120
+
+    assert tray_clear.score(frame, shelf).verdict == "clear"
+    result = tray_clear.judge(frame, shelf, lip="enforce")
+    assert result.verdict == "blocked"
+    assert result.reason == "lip_interrupted"
+
+
+def test_the_lip_passes_on_a_shelf_lower_in_the_picture_with_a_label_and_an_empty_cell(
+    shelf,
+):
+    frame = shelf_frame(lip_y=0.69 + 12 / HEIGHT, seed=21)
+    lip = int(0.69 * HEIGHT) + 12
+    # A cell label on the lip hides its bottom edge; an empty cell behind it hides the top edge.
+    frame[lip - 4 : lip + 14, int(0.72 * WIDTH) : int(0.76 * WIDTH)] = 200
+    frame[int(0.20 * HEIGHT) : lip - 4, int(0.22 * WIDTH) : int(0.33 * WIDTH)] = 150
+
+    assert tray_clear.judge(frame, shelf, lip="enforce").verdict == "clear"

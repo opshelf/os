@@ -5,6 +5,14 @@ camera's frame: dark gap above, lit platform below. A tray dragged back onto the
 that edge. The check splits the edge into column bins and requires each bin to show a
 dark-to-bright step on its calibrated row; the verdict is `blocked` when too many bins, or a long
 enough run of them, lose it.
+
+A tray can also come partway out of its cell without reaching the platform: it stands proud of the
+shelf, past the shelf's front lip, where the next gantry move hits it. The lip is a thin bright line
+across the frame above the platform edge, and a tray standing past it hangs its face over it. The
+lip check learns the lip's shape across the frame and finds its height in each frame (shelves sit
+at slightly different heights in the picture), then requires each bin to show the lip's top or
+bottom edge there: an empty shelf behind the lip hides the top edge, a cell label on it the bottom
+one, a tray face both.
 """
 
 from __future__ import annotations
@@ -24,6 +32,15 @@ _STEP_HALF = 3
 # Calibration search band for the platform edge, as fractions of the frame height. The shelf lip
 # higher up gives a stronger step that moves with every cell.
 CALIBRATION_SEARCH = (0.75, 0.97)
+# Shelf lip geometry, as fractions of the frame: the band it is searched in, the columns judged
+# (inside the tool's side rails) and its bins.
+LIP_SEARCH = (0.55, 0.82)
+LIP_ROI = (0.22, 0.84)
+LIP_BINS = 16
+# How far the lip may sit from its learned row (cells differ by about 15 px of 576 on LB4a-9), and
+# the row tolerance per bin once the frame's own lip height is known.
+LIP_FIND = 0.035
+LIP_TOLERANCE = 0.007
 
 
 @dataclass
@@ -36,9 +53,11 @@ class TrayClearScore:
     bins_used: list[bool] = field(default_factory=list)
     bin_rows: list[float] = field(default_factory=list)
     bin_contrast: list[float] = field(default_factory=list)
+    # The shelf lip's own score, when the lip was judged.
+    lip: "TrayClearScore | None" = None
 
     def summary(self) -> dict[str, Any]:
-        return {
+        summary = {
             "verdict": self.verdict,
             "reason": self.reason,
             "coverage": round(self.coverage, 3),
@@ -50,17 +69,29 @@ class TrayClearScore:
             ],
             "bin_contrast": self.bin_contrast,
         }
+        if self.lip is not None:
+            summary["lip"] = {
+                key: value
+                for key, value in self.lip.summary().items()
+                if key != "bin_contrast"
+            }
+        return summary
 
 
 def _step_profile(gray: np.ndarray, top: int, bottom: int, cfg: Any) -> np.ndarray:
+    return _bin_steps(gray, top, bottom, cfg.roi_x0, cfg.roi_x1, int(cfg.bins))
+
+
+def _bin_steps(
+    gray: np.ndarray, top: int, bottom: int, x0: float, x1: float, bins: int
+) -> np.ndarray:
     """Per row and column bin of rows [top, bottom): mean of the 3 rows below minus the 3 above.
 
     Each bin's columns are averaged first, so a bin's step survives noise and dust a single column
     would not. Row i of the result is image row top + _STEP_HALF + i."""
     width = gray.shape[1]
-    left = max(0, int(round(cfg.roi_x0 * width)))
-    right = min(width, int(round(cfg.roi_x1 * width)))
-    bins = int(cfg.bins)
+    left = max(0, int(round(x0 * width)))
+    right = min(width, int(round(x1 * width)))
     roi = gray[top:bottom, left:right].astype(np.float32)
     edges = np.linspace(0, roi.shape[1], bins + 1).astype(int)
     profile = np.stack(
@@ -129,15 +160,7 @@ def score(gray: np.ndarray, cfg: Any) -> TrayClearScore:
         )
     )
 
-    coverage = int(bins_ok.sum()) / used_count
-    longest = run = 0
-    for ok, is_used in zip(bins_ok, used):
-        if not is_used:
-            continue
-        run = 0 if ok else run + 1
-        longest = max(longest, run)
-    longest_gap = longest / used_count
-
+    coverage, longest_gap = _coverage(bins_ok, used)
     blocked = coverage < cfg.min_coverage or longest_gap > cfg.max_gap
     return TrayClearScore(
         verdict="blocked" if blocked else "clear",
@@ -149,6 +172,178 @@ def score(gray: np.ndarray, cfg: Any) -> TrayClearScore:
         bin_rows=bin_rows.tolist(),
         bin_contrast=[round(float(v), 1) for v in peak],
     )
+
+
+def _coverage(bins_ok: np.ndarray, used: np.ndarray) -> tuple[float, float]:
+    """Share of used bins that pass, and the longest run of failing used bins as a share."""
+    used_count = int(used.sum())
+    longest = run = 0
+    for ok, is_used in zip(bins_ok, used):
+        if not is_used:
+            continue
+        run = 0 if ok else run + 1
+        longest = max(longest, run)
+    return int((bins_ok & used).sum()) / used_count, longest / used_count
+
+
+def _lip_edges(gray: np.ndarray) -> tuple[dict[str, np.ndarray], int]:
+    """The lip band's step profile both ways: `top` (dark above, bright lip below) and `bottom`
+    (bright lip above, dark shelf front below). Row i is image row base + i."""
+    height = gray.shape[0]
+    top = int(LIP_SEARCH[0] * height)
+    up = _bin_steps(gray, top, int(LIP_SEARCH[1] * height), *LIP_ROI, LIP_BINS)
+    return {"top": up, "bottom": -up}, top + _STEP_HALF
+
+
+LIP_FIELDS = (
+    "lip_top_rows",
+    "lip_top_contrast",
+    "lip_bottom_rows",
+    "lip_bottom_contrast",
+)
+
+
+def lip_calibrated(cfg: Any) -> bool:
+    return all(len(getattr(cfg, key)) == LIP_BINS for key in LIP_FIELDS)
+
+
+def calibrate_lip(frames: list[np.ndarray], cfg: Any) -> dict[str, list[float]] | None:
+    """The lip's per-bin rows (fractions of the frame height) and step strengths for both edges,
+    from post-place frames. Each frame's rows are taken relative to that frame's median row, so
+    cells at different heights agree on the lip's shape. None when the frames show no lip."""
+    result: dict[str, list[float]] = {}
+    for edge in ("top", "bottom"):
+        shapes, strengths, heights = [], [], []
+        for gray in frames:
+            if gray.ndim != 2 or float(gray.std()) < _MIN_FRAME_STD:
+                return None
+            steps, base = _lip_edges(gray)
+            rows = steps[edge].argmax(axis=0) + base
+            heights.append(float(np.median(rows)))
+            shapes.append(rows - np.median(rows))
+            strengths.append(steps[edge].max(axis=0))
+        if not shapes:
+            return None
+        height = frames[0].shape[0]
+        rows = (
+            float(np.median(heights)) + np.median(np.stack(shapes), axis=0)
+        ) / height
+        result[f"lip_{edge}_rows"] = [round(float(r), 5) for r in rows]
+        result[f"lip_{edge}_contrast"] = [
+            round(float(v), 1) for v in np.median(np.stack(strengths), axis=0)
+        ]
+    bottom = np.asarray(result["lip_bottom_contrast"])
+    if int((bottom >= 2 * cfg.min_contrast).sum()) < LIP_BINS // 2:
+        return None
+    return result
+
+
+def _judge_lip_edge(
+    steps: np.ndarray,
+    base: int,
+    rows: np.ndarray,
+    calibrated: np.ndarray,
+    cfg: Any,
+    height: int,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray] | None:
+    """Pass/used per bin for one lip edge and the rows judged, or None when the frame shows the
+    edge in too few bins to place it."""
+    used = calibrated >= 2 * cfg.min_contrast
+    if int(used.sum()) < 4:
+        return None
+    image_rows = np.arange(steps.shape[0])[:, None] + base
+    expected = rows * height
+    window = np.where(
+        np.abs(image_rows - expected[None, :]) <= LIP_FIND * height, steps, -np.inf
+    )
+    found = window.argmax(axis=0) + base
+    strength = window.max(axis=0) / np.maximum(calibrated, 1e-6)
+    # The lip's height in this frame, from the bins that show it best relative to this frame's
+    # light: a tray covers some bins, never the lip's height.
+    strong = used & (strength >= 0.5 * float(np.percentile(strength[used], 90)))
+    if int(strong.sum()) < max(3, int(used.sum()) // 4):
+        return None
+    judged = expected + float(np.median((found - expected)[strong]))
+    near = np.abs(image_rows - judged[None, :]) <= max(2.0, LIP_TOLERANCE * height)
+    peak = np.where(near, steps, -np.inf).max(axis=0)
+    ratio = peak / np.maximum(calibrated, 1e-6)
+    light = float(np.percentile(ratio[used], 90))
+    ok = (
+        used
+        & (peak >= cfg.min_contrast)
+        & (
+            ratio
+            >= max(cfg.calibrated_contrast_fraction, cfg.relative_contrast * light)
+        )
+    )
+    return ok, used, judged / height
+
+
+def score_lip(gray: np.ndarray, cfg: Any) -> TrayClearScore:
+    """Score the shelf lip in one post-place frame: blocked when a tray face hangs over it."""
+    if gray.ndim != 2 or gray.size == 0:
+        return TrayClearScore("unknown", "no_frame")
+    if lip_calibrated(cfg) is False:
+        return TrayClearScore("unknown", "lip_not_calibrated")
+    if float(gray.mean()) < _MIN_FRAME_MEAN or float(gray.std()) < _MIN_FRAME_STD:
+        return TrayClearScore("unknown", "camera_blind")
+    height = gray.shape[0]
+    steps, base = _lip_edges(gray)
+    judged = [
+        _judge_lip_edge(
+            steps[edge],
+            base,
+            np.asarray(getattr(cfg, f"lip_{edge}_rows"), dtype=np.float64),
+            np.asarray(getattr(cfg, f"lip_{edge}_contrast"), dtype=np.float64),
+            cfg,
+            height,
+        )
+        for edge in ("top", "bottom")
+    ]
+    judged = [j for j in judged if j is not None]
+    if not judged:
+        return TrayClearScore("unknown", "lip_not_found")
+    ok = np.logical_or.reduce([j[0] for j in judged])
+    used = np.logical_or.reduce([j[1] for j in judged])
+    coverage, longest_gap = _coverage(ok, used)
+    blocked = coverage < cfg.min_coverage or longest_gap > cfg.max_gap
+    return TrayClearScore(
+        verdict="blocked" if blocked else "clear",
+        reason="lip_interrupted" if blocked else "lip_continuous",
+        coverage=coverage,
+        longest_gap=longest_gap,
+        bins_ok=ok.tolist(),
+        bins_used=used.tolist(),
+        bin_rows=judged[-1][2].tolist(),
+    )
+
+
+def judge(
+    gray: np.ndarray, cfg: Any, *, lip: Literal["off", "shadow", "enforce"]
+) -> TrayClearScore:
+    """The platform edge's score, and unless `lip` is off the shelf lip's too: blocked when either
+    is. A lip that cannot be judged makes a clear platform unknown only when the lip is enforced;
+    in shadow it is reported in `lip` and changes nothing."""
+    platform = score(gray, cfg)
+    if lip == "off" or platform.verdict == "blocked":
+        return platform
+    shelf = score_lip(gray, cfg)
+    if shelf.verdict == "blocked":
+        return TrayClearScore(
+            "blocked",
+            "lip_interrupted",
+            platform.coverage,
+            platform.longest_gap,
+            platform.bins_ok,
+            platform.bins_used,
+            platform.bin_rows,
+            platform.bin_contrast,
+            lip=shelf,
+        )
+    platform.lip = shelf
+    if lip == "enforce" and platform.verdict == "clear" and shelf.verdict == "unknown":
+        platform.verdict, platform.reason = "unknown", shelf.reason
+    return platform
 
 
 def calibrate(
@@ -193,6 +388,20 @@ def annotate(gray: np.ndarray, cfg: Any, result: TrayClearScore) -> np.ndarray:
         y = int(round(row * height))
         color = (128, 128, 128) if not used else (0, 220, 0) if ok else (0, 0, 255)
         cv2.line(image, (int(a), y), (int(b) - 1, y), color, 2)
+    if result.lip is not None and result.lip.bins_used:
+        lip_edges = np.linspace(
+            LIP_ROI[0] * width, LIP_ROI[1] * width, LIP_BINS + 1
+        ).astype(int)
+        for a, b, ok, used, row in zip(
+            lip_edges[:-1],
+            lip_edges[1:],
+            result.lip.bins_ok,
+            result.lip.bins_used,
+            result.lip.bin_rows,
+        ):
+            y = int(round(row * height))
+            color = (128, 128, 128) if not used else (0, 220, 0) if ok else (0, 0, 255)
+            cv2.line(image, (int(a), y), (int(b) - 1, y), color, 2)
     color = {"clear": (0, 220, 0), "blocked": (0, 0, 255)}.get(
         result.verdict, (0, 200, 255)
     )
