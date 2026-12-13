@@ -2125,23 +2125,20 @@ class Motor:
     def holds_pulse_target(self, value: float) -> bool:
         """Whether a move to `value` would send the drive zero pulses: its last move to the same
         pulse target completed, nothing since moved its command frame, and the axis reads within
-        HELD_PULSE_MAX_OFFSET_MM of the target. Never raises."""
-        try:
-            if (
-                self._held_pulse is None
-                or self._is_homed is not True
-                or self._hard_stopped is True
-                or self._status is not MotorStatus.STOPPED
-                or not isinstance(self._cur_pos, (int, float))
-            ):
-                return False
-            value = self._clamp_target(value)
-            if abs(self._cur_pos - value) > HELD_PULSE_MAX_OFFSET_MM:
-                return False
-            high, low = self._pulse_words(value)
-            return (high << 16) | low == self._held_pulse
-        except Exception:
+        HELD_PULSE_MAX_OFFSET_MM of the target."""
+        if (
+            self._held_pulse is None
+            or self._is_homed is not True
+            or self._hard_stopped is True
+            or self._status is not MotorStatus.STOPPED
+            or not isinstance(self._cur_pos, (int, float))
+        ):
             return False
+        value = self._clamp_target(value)
+        if abs(self._cur_pos - value) > HELD_PULSE_MAX_OFFSET_MM:
+            return False
+        high, low = self._pulse_words(value)
+        return (high << 16) | low == self._held_pulse
 
     # ------------------------------------------------------------------ #
     #  Public movement API
