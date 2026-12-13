@@ -5,7 +5,20 @@ import logging
 import sentry_sdk
 
 from pathlib import Path as _Path
-from typing import Any, AsyncIterator, Awaitable, Callable, Dict, Iterable, Literal, NamedTuple, Optional, List, TYPE_CHECKING, Union
+from typing import (
+    Any,
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Dict,
+    Iterable,
+    Literal,
+    NamedTuple,
+    Optional,
+    List,
+    TYPE_CHECKING,
+    Union,
+)
 
 from hardware.controller import SharedModbusController as Controller
 from hardware.curtain import MotionSafetyInterlock
@@ -18,8 +31,18 @@ from hardware.scale.scale_configs import (
     ScaleReading,
 )
 from openshelf_os.cabinet import Cabinet
-from openshelf_os.scale_manager import SCALE_OCCUPIED_THRESHOLD_GRAMS, DisabledScaleManager, ScaleManager
-from openshelf_os.common import AxisCoordinate, ConfigError, load_config_file, CONFIG_PATH, resolve_grid_path
+from openshelf_os.scale_manager import (
+    SCALE_OCCUPIED_THRESHOLD_GRAMS,
+    DisabledScaleManager,
+    ScaleManager,
+)
+from openshelf_os.common import (
+    AxisCoordinate,
+    ConfigError,
+    load_config_file,
+    CONFIG_PATH,
+    resolve_grid_path,
+)
 from openshelf_os.demo_side_rename import migrate_demo_side_rename
 from openshelf_os.config.models import compare_gpio_pins_to_defaults
 from openshelf_os.serial_ports import (
@@ -37,9 +60,19 @@ from openshelf_os.faults import (
     fault_failure,
 )
 from openshelf_os.exceptions import (
-    ConfigError as CabinetConfigError, FridgeSafetyError, GRIP_DROPPED_CODE, GRIP_IO_BOX_FAILED_CODE,
-    GripVerificationError, IOBoxNotClearError, IOBoxUnreadableError, MotionInvariantError, MotorError, MovementError,
-    ToolError, TrayOnToolError, TRAY_LEFT_ON_TOOL_CODE,
+    ConfigError as CabinetConfigError,
+    FridgeSafetyError,
+    GRIP_DROPPED_CODE,
+    GRIP_IO_BOX_FAILED_CODE,
+    GripVerificationError,
+    IOBoxNotClearError,
+    IOBoxUnreadableError,
+    MotionInvariantError,
+    MotorError,
+    MovementError,
+    ToolError,
+    TrayOnToolError,
+    TRAY_LEFT_ON_TOOL_CODE,
 )
 from openshelf_os.motion_invariants import (
     IO_BOX_UNEXPECTED_CHANGE_CODE,
@@ -50,18 +83,46 @@ from openshelf_os.fridge import DemoFridge
 from openshelf_os.iobox import IOBox
 from openshelf_os.operating_mode import should_enable_demo_features
 from openshelf_os.robot.commands import (
-    RobotCommands, StopCommand, InitializeCommand, IdleCommand, HomeCommand, RecoverCommand,
-    MoveCommand, RetrieveItemCommand, StoreItemCommand, DeliverTrayCommand, ReturnTrayCommand,
+    RobotCommands,
+    StopCommand,
+    InitializeCommand,
+    IdleCommand,
+    HomeCommand,
+    RecoverCommand,
+    MoveCommand,
+    RetrieveItemCommand,
+    StoreItemCommand,
+    DeliverTrayCommand,
+    ReturnTrayCommand,
 )
 from openshelf_os.robot.status import (
-    RobotResponse, RobotCommandSuccessful, RobotCommandError,
-    RobotStatus, GantryStatus, ToolAxisStatus, RobotState, AxisTelemetry, CabinetDoorState,
+    RobotResponse,
+    RobotCommandSuccessful,
+    RobotCommandError,
+    RobotStatus,
+    GantryStatus,
+    ToolAxisStatus,
+    RobotState,
+    AxisTelemetry,
+    CabinetDoorState,
 )
 from openshelf_os.storage import (
-    StorageGrid, Dimensions, StorageModuleSide, CellItem, StorageModuleCellLocation, CellStatus,
+    StorageGrid,
+    Dimensions,
+    StorageModuleSide,
+    CellItem,
+    StorageModuleCellLocation,
+    CellStatus,
     StorageValidationError,
 )
-from openshelf_os.tool import TOOL_AXES, Tool, gather_settled, require_grip, rewrap_gripper_fault, run_together
+from openshelf_os.tool import (
+    TOOL_AXES,
+    Tool,
+    gather_settled,
+    require_grip,
+    rewrap_gripper_fault,
+    run_together,
+)
 
 _GpioManager: Any
 try:
@@ -77,7 +138,7 @@ logger = logging.getLogger(__name__)
 
 # (component, phase, detail, reason)
 InitProgressReporter = Callable[
-	[str, str, str, Optional[str], Optional[str], Optional[dict[str, object]]], None
+    [str, str, str, Optional[str], Optional[str], Optional[dict[str, object]]], None
 ]
 
 _INIT_MOTOR_COMPONENTS = [
@@ -89,6 +150,7 @@ _INIT_MOTOR_COMPONENTS = [
     "door",
     "fridge_door",
 ]
+
 
 class PowerRail(NamedTuple):
     supplies: str
@@ -138,9 +200,13 @@ POWER_CYCLE_BOOT_POLL_S = 0.25
 
 
 STARTUP_HAZARD_CABINET_OPEN = "the cabinet doors were open"
-STARTUP_HOME_SKIPPED_CABINET_OPEN = f"Startup homing skipped because {STARTUP_HAZARD_CABINET_OPEN}"
+STARTUP_HOME_SKIPPED_CABINET_OPEN = (
+    f"Startup homing skipped because {STARTUP_HAZARD_CABINET_OPEN}"
+)
 STARTUP_SAFETY_POLL_S = 0.05
-STARTUP_HOME_SKIPPED_TRAY_ON_TOOL = "Startup homing skipped because the gripper holds a tray"
+STARTUP_HOME_SKIPPED_TRAY_ON_TOOL = (
+    "Startup homing skipped because the gripper holds a tray"
+)
 # Tail of the refusal for a barcode missing from the demo cell map; callers match on it, so edit it here only.
 DEMO_MAP_MISSING_SUFFIX = " is not in the demo cell map."
 
@@ -162,7 +228,9 @@ class Robot:
         tool_params = self._config.get("robot.tool", {})
         io_params = self._config.get("robot.io", {})
         gpio_config = getattr(self._config.robot, "gpio", None)
-        self._gpio = _GpioManager.from_config(gpio_config) if _GpioManager is not None else None
+        self._gpio = (
+            _GpioManager.from_config(gpio_config) if _GpioManager is not None else None
+        )
         self._warn_on_gpio_pin_drift(gpio_config)
 
         self._motion_safety = MotionSafetyInterlock()
@@ -203,14 +271,20 @@ class Robot:
 
         self._grid_path = resolve_grid_path(self._config, CONFIG_PATH)
         self._reserved_cell_locations: set[tuple[str, int, int]] = {
-            (entry.home_location.side, entry.home_location.shelf_idx, entry.home_location.cell_idx)
+            (
+                entry.home_location.side,
+                entry.home_location.shelf_idx,
+                entry.home_location.cell_idx,
+            )
             for entry in self._config.storage.bins
         }
 
         try:
             self._grid = StorageGrid.load_from_file(self._grid_path)
         except StorageValidationError as e:
-            self._logger.warning("storage_load_failed: %s - %s", self._grid_path, str(e), exc_info=e)
+            self._logger.warning(
+                "storage_load_failed: %s - %s", self._grid_path, str(e), exc_info=e
+            )
             self._grid = StorageGrid()
 
         self._init_reporter: Optional[InitProgressReporter] = None
@@ -218,14 +292,18 @@ class Robot:
 
         self._state: RobotState = RobotState(current_cell=None)
         self._operation_context: dict[str, Any] = {}
-        self._operation_context_listener: Callable[[dict[str, Any] | None], None] | None = None
+        self._operation_context_listener: (
+            Callable[[dict[str, Any] | None], None] | None
+        ) = None
         self._last_fault_context: dict[str, Any] | None = None
         self._motor_time_accumulator: float = 0.0
 
         self._demo_cell_map: dict[str, StorageModuleCellLocation] | None = None
         self._demo_nudge_map: dict[tuple[str, int, int], float] = {}
         if should_enable_demo_features() is True:
-            self._demo_cell_map = self._load_demo_cell_map(self._config.demo.cell_map_path)
+            self._demo_cell_map = self._load_demo_cell_map(
+                self._config.demo.cell_map_path
+            )
 
     def _warn_on_gpio_pin_drift(self, gpio_config: Any) -> None:
         """Flag pins the defaults define but this config lacks, and vice versa.
@@ -272,7 +350,9 @@ class Robot:
         except Exception:
             pass
 
-    def set_init_progress_reporter(self, reporter: Optional[InitProgressReporter]) -> None:
+    def set_init_progress_reporter(
+        self, reporter: Optional[InitProgressReporter]
+    ) -> None:
         self._init_reporter = reporter
         self._tool._init_reporter = self._emit_init
         self._io._init_reporter = reporter
@@ -280,7 +360,9 @@ class Robot:
         if fridge is not None:
             fridge._init_reporter = reporter
 
-        def _bind(component: str) -> Callable[[str, str, Optional[str], Optional[str]], None]:
+        def _bind(
+            component: str,
+        ) -> Callable[[str, str, Optional[str], Optional[str]], None]:
             def _emit(
                 phase: str,
                 detail: str = "",
@@ -289,6 +371,7 @@ class Robot:
                 params: Optional[dict[str, object]] = None,
             ) -> None:
                 self._emit_init(component, phase, detail, reason, code, params)
+
             return _emit
 
         for name in _INIT_MOTOR_COMPONENTS:
@@ -308,7 +391,11 @@ class Robot:
             names.append("scale_bus")
 
         laser_config = self._config.get("robot.tool.laser", None)
-        laser_enabled = getattr(laser_config, "enabled", False) if laser_config is not None else False
+        laser_enabled = (
+            getattr(laser_config, "enabled", False)
+            if laser_config is not None
+            else False
+        )
         if (
             laser_enabled is True
             and self._laserbus is not self._motorbus
@@ -342,7 +429,11 @@ class Robot:
         return bool(getattr(curtain_cfg, "enabled", False))
 
     async def configure(
-        self, isolate: bool = False, home_on_init: bool = True, *, tray_may_be_on_tool: bool = False
+        self,
+        isolate: bool = False,
+        home_on_init: bool = True,
+        *,
+        tray_may_be_on_tool: bool = False,
     ) -> Optional[str]:
         """Connect and configure the hardware, homing it if asked.
 
@@ -355,20 +446,28 @@ class Robot:
 
         scale_enabled = self._config.get("robot.io.scale").enabled
         laser_config = self._config.get("robot.tool.laser", None)
-        laser_enabled = getattr(laser_config, "enabled", False) if laser_config is not None else False
+        laser_enabled = (
+            getattr(laser_config, "enabled", False)
+            if laser_config is not None
+            else False
+        )
 
         scale_bus_ready = True
         if scale_enabled is True:
             if self._scalebus is self._motorbus:
                 self._logger.info("scale_bus_shared_with_motor")
             else:
-                scale_bus_ready = await self._connect_optional_bus("scale", self._scalebus, isolate)
+                scale_bus_ready = await self._connect_optional_bus(
+                    "scale", self._scalebus, isolate
+                )
         else:
             self._logger.info("scale_bus_skipped: scale is disabled in config")
 
         if laser_enabled is True:
             if self._config.robot.bus is None or self._config.robot.bus.laser is None:
-                raise ConfigError("Laser bus configuration is required when laser is enabled")
+                raise ConfigError(
+                    "Laser bus configuration is required when laser is enabled"
+                )
             if self._laserbus is self._motorbus:
                 self._logger.info("laser_bus_shared_with_motor")
             elif self._laserbus is self._scalebus:
@@ -387,13 +486,21 @@ class Robot:
         # the same inputs that guard motion once the worker runs. Configure subsystems
         # concurrently so drives overlap their per-unit 0x1122 EEPROM busy windows.
         configure_tasks = [
-            self._tool.configure(isolate=isolate, home_on_init=False, tray_may_be_on_tool=tray_may_be_on_tool),
-            self._io.configure(isolate=isolate, scale_bus_ready=scale_bus_ready, home_on_init=False),
+            self._tool.configure(
+                isolate=isolate,
+                home_on_init=False,
+                tray_may_be_on_tool=tray_may_be_on_tool,
+            ),
+            self._io.configure(
+                isolate=isolate, scale_bus_ready=scale_bus_ready, home_on_init=False
+            ),
             self._configure_cabinet(isolate),
         ]
         fridge = getattr(self, "_fridge", None)
         if fridge is not None:
-            configure_tasks.append(fridge.configure(isolate=isolate, home_on_init=False))
+            configure_tasks.append(
+                fridge.configure(isolate=isolate, home_on_init=False)
+            )
         await gather_settled(*configure_tasks)
 
         if home_on_init is True:
@@ -413,7 +520,9 @@ class Robot:
     async def _connect_motor_bus(self) -> None:
         self._emit_init("motor_bus", "connecting")
         try:
-            await self._connect_controller("motor", self._motorbus, self._bus_settings["motor"])
+            await self._connect_controller(
+                "motor", self._motorbus, self._bus_settings["motor"]
+            )
         except Exception:
             self._emit_init("motor_bus", "failed", code="motor_bus_connect_failed")
             for name in _INIT_MOTOR_COMPONENTS:
@@ -451,8 +560,12 @@ class Robot:
             self._logger.warning("Startup homing skipped: %s", hazard)
             return f"Startup homing skipped because {hazard}"
 
-        home = asyncio.create_task(self._startup_home_sequence(isolate), name="startup-home")
-        watch = asyncio.create_task(self._watch_startup_hazards(), name="startup-safety-watch")
+        home = asyncio.create_task(
+            self._startup_home_sequence(isolate), name="startup-home"
+        )
+        watch = asyncio.create_task(
+            self._watch_startup_hazards(), name="startup-safety-watch"
+        )
         try:
             await asyncio.wait({home, watch}, return_when=asyncio.FIRST_COMPLETED)
         finally:
@@ -475,7 +588,9 @@ class Robot:
             try:
                 await stop()
             except Exception as exc:
-                self._logger.warning("Stop after a startup safety trip failed", exc_info=exc)
+                self._logger.warning(
+                    "Stop after a startup safety trip failed", exc_info=exc
+                )
         self._tool.mark_configured_motors_ready(self._failed_init_components)
         self._io.mark_door_ready()
         self._logger.warning("Startup homing stopped: %s", hazard)
@@ -517,7 +632,9 @@ class Robot:
             if self._is_emergency_stop_pressed() is True:
                 return "the emergency stop was pressed"
         except Exception as exc:
-            self._logger.warning("Emergency stop read failed before startup homing", exc_info=exc)
+            self._logger.warning(
+                "Emergency stop read failed before startup homing", exc_info=exc
+            )
             return "the emergency stop could not be read"
 
         if self._are_cabinet_doors_open_at_startup() is True:
@@ -547,17 +664,26 @@ class Robot:
         try:
             return cabinet.get_door_state()["open"] is True
         except Exception:
-            self._logger.warning("Cabinet door read failed before startup homing", exc_info=True)
+            self._logger.warning(
+                "Cabinet door read failed before startup homing", exc_info=True
+            )
             return True
 
-    async def _connect_optional_bus(self, label: str, controller: Controller, isolate: bool) -> bool:
+    async def _connect_optional_bus(
+        self, label: str, controller: Controller, isolate: bool
+    ) -> bool:
         self._emit_init(f"{label}_bus", "connecting")
         try:
             await self._connect_controller(label, controller, self._bus_settings[label])
             self._emit_init(f"{label}_bus", "ready")
             return True
         except Exception as exc:
-            self._emit_init(f"{label}_bus", "failed", code="bus_connect_failed", params={"name": label})
+            self._emit_init(
+                f"{label}_bus",
+                "failed",
+                code="bus_connect_failed",
+                params={"name": label},
+            )
             if isolate is False:
                 raise
             self._logger.warning("%s bus connect failed", label, exc_info=exc)
@@ -676,11 +802,15 @@ class Robot:
             except Exception as e:
                 self._logger.error(
                     "failed to reconfigure after power cycle",
-                    extra={"motor_name": name, "error": str(e)}, exc_info=e)
+                    extra={"motor_name": name, "error": str(e)},
+                    exc_info=e,
+                )
                 failed_axes.append(name)
 
         if failed_axes:
-            raise MotorError(f"Power cycle reconfigure failed for axes: {', '.join(failed_axes)}")
+            raise MotorError(
+                f"Power cycle reconfigure failed for axes: {', '.join(failed_axes)}"
+            )
 
     async def _reactivate_gripper_after_power_cycle(self, tool: Tool) -> None:
         deadline = asyncio.get_running_loop().time() + POWER_CYCLE_BOOT_TIMEOUT_S
@@ -694,12 +824,16 @@ class Robot:
                         "gripper did not answer after power cycle; not re-activated",
                         extra={"timeout_s": POWER_CYCLE_BOOT_TIMEOUT_S},
                     )
-                    raise MotorError("Power cycle reconfigure failed for the gripper") from None
+                    raise MotorError(
+                        "Power cycle reconfigure failed for the gripper"
+                    ) from None
                 await asyncio.sleep(POWER_CYCLE_BOOT_POLL_S)
         try:
             await tool.reactivate_gripper("rail cycle")
         except Exception as e:
-            self._logger.error("failed to re-activate the gripper after power cycle", exc_info=e)
+            self._logger.error(
+                "failed to re-activate the gripper after power cycle", exc_info=e
+            )
             raise MotorError("Power cycle reconfigure failed for the gripper") from e
 
     async def power_cycle_rail(
@@ -731,7 +865,9 @@ class Robot:
         for name in axes:
             motor = self._get_motor_by_name(name)
             if motor is not None and motor._status is MotorStatus.MOVING:
-                raise MotorError(f"Refusing to power cycle {rail} while {name} is moving")
+                raise MotorError(
+                    f"Refusing to power cycle {rail} while {name} is moving"
+                )
 
         gpio = getattr(self, "_gpio", None)
         if gpio is None or gpio.has_pin(rail) is False:
@@ -748,7 +884,12 @@ class Robot:
 
         tool = getattr(self, "_tool", None)
         gripper_params = getattr(getattr(tool, "_params", None), "gripper", None)
-        gripper = tool._gs if spec.gripper is True and getattr(gripper_params, "enabled", False) is True else None
+        gripper = (
+            tool._gs
+            if spec.gripper is True
+            and getattr(gripper_params, "enabled", False) is True
+            else None
+        )
         # Asked before the cut: an unpowered gripper reads as possibly holding a tray. The latch also
         # covers fingers released but still in a tray window, e.g. a place whose retract failed.
         gripper_may_hold_tray = gripper is not None and (
@@ -761,7 +902,11 @@ class Robot:
         output = gpio.output(rail)
         self._logger.warning(
             "Power cycling rail",
-            extra={"pin": rail, "supplies": spec.supplies, "hold_s": POWER_CYCLE_HOLD_S},
+            extra={
+                "pin": rail,
+                "supplies": spec.supplies,
+                "hold_s": POWER_CYCLE_HOLD_S,
+            },
         )
 
         output.write(True)  # asserted cuts power
@@ -798,7 +943,11 @@ class Robot:
 
     def power_rail_axes(self, rail: str) -> tuple[str, ...]:
         """The rail's axes that this machine has; a cut only owes a home for a fitted motor."""
-        return tuple(name for name in self.power_rails()[rail].axes if self._get_motor_by_name(name) is not None)
+        return tuple(
+            name
+            for name in self.power_rails()[rail].axes
+            if self._get_motor_by_name(name) is not None
+        )
 
     async def idle(self) -> None:
         idle_position = await self._tool.get_param("IDLE_POSITION")
@@ -808,7 +957,9 @@ class Robot:
         try:
             ix, iy = idle_position
         except (TypeError, ValueError) as exc:
-            raise ConfigError("IDLE_POSITION must be a 2-element iterable [x, y]") from exc
+            raise ConfigError(
+                "IDLE_POSITION must be a 2-element iterable [x, y]"
+            ) from exc
 
         await self._tool.move(AxisCoordinate(ix, iy))
 
@@ -851,7 +1002,11 @@ class Robot:
             if cfg is not None:
                 port = cfg.port
                 default_fallback_ports = list(defaults[name]["fallback_ports"])
-                fallback_candidates = [port, *default_fallback_ports] if port in default_fallback_ports else [port]
+                fallback_candidates = (
+                    [port, *default_fallback_ports]
+                    if port in default_fallback_ports
+                    else [port]
+                )
                 fallback_ports = list(dict.fromkeys(fallback_candidates))
                 settings.update(
                     {
@@ -909,7 +1064,9 @@ class Robot:
                 ports.append(port)
         return ports
 
-    async def _connect_controller(self, label: str, controller: Controller, settings: Dict[str, Any]) -> None:
+    async def _connect_controller(
+        self, label: str, controller: Controller, settings: Dict[str, Any]
+    ) -> None:
         errors: List[str] = []
         for port in Robot._connection_ports(settings):
             controller.port = port
@@ -963,7 +1120,10 @@ class Robot:
         if isinstance(value, (list, tuple)):
             return [Robot._safe_model_dump(item) for item in value]
         if hasattr(value, "__dataclass_fields__"):
-            return {key: Robot._safe_model_dump(getattr(value, key)) for key in value.__dataclass_fields__}
+            return {
+                key: Robot._safe_model_dump(getattr(value, key))
+                for key in value.__dataclass_fields__
+            }
         return value
 
     def set_operation_context(
@@ -1020,14 +1180,18 @@ class Robot:
             "message": str(err),
         }
         if isinstance(fault_context, dict):
-            self._last_fault_context["tool_fault"] = self._safe_model_dump(fault_context)
+            self._last_fault_context["tool_fault"] = self._safe_model_dump(
+                fault_context
+            )
 
     def get_last_fault_context(self) -> dict[str, Any] | None:
         if self._last_fault_context is None:
             return None
         return self._safe_model_dump(self._last_fault_context)
 
-    def _motor_diagnostic_snapshot(self, axis: str, motor: Optional["Motor"]) -> dict[str, Any]:
+    def _motor_diagnostic_snapshot(
+        self, axis: str, motor: Optional["Motor"]
+    ) -> dict[str, Any]:
         snapshot: dict[str, Any] = {"axis": axis, "configured": motor is not None}
         if motor is None:
             return snapshot
@@ -1078,7 +1242,9 @@ class Robot:
             axes.append("fridge_door")
         for axis in axes:
             try:
-                motors[axis] = self._motor_diagnostic_snapshot(axis, self._get_motor_by_name(axis))
+                motors[axis] = self._motor_diagnostic_snapshot(
+                    axis, self._get_motor_by_name(axis)
+                )
             except Exception as exc:
                 motors[axis] = {"axis": axis, "snapshot_error": str(exc)}
 
@@ -1133,7 +1299,9 @@ class Robot:
             cell_idx=int(parts[2]),
         )
 
-    def _load_demo_cell_map(self, path: str) -> dict[str, StorageModuleCellLocation] | None:
+    def _load_demo_cell_map(
+        self, path: str
+    ) -> dict[str, StorageModuleCellLocation] | None:
         file_path = _Path(path)
         if file_path.exists() is False:
             self._logger.warning("demo_cell_map_missing: %s", path)
@@ -1155,7 +1323,9 @@ class Robot:
         if isinstance(legacy_mapping, dict):
             for barcode, loc_str in legacy_mapping.items():
                 if isinstance(loc_str, str) is False:
-                    raise ValueError(f"invalid legacy demo cell mapping for {barcode!r}")
+                    raise ValueError(
+                        f"invalid legacy demo cell mapping for {barcode!r}"
+                    )
                 cell_map[str(barcode)] = self._parse_demo_location(loc_str)
 
             nudge_raw = raw.get("nudge_override_mm", {})
@@ -1163,9 +1333,13 @@ class Robot:
                 raise ValueError("legacy nudge_override_mm must be an object")
             for loc_str, nudge_mm in nudge_raw.items():
                 if isinstance(loc_str, str) is False:
-                    raise ValueError("legacy nudge_override_mm keys must be location strings")
+                    raise ValueError(
+                        "legacy nudge_override_mm keys must be location strings"
+                    )
                 loc = self._parse_demo_location(loc_str)
-                self._demo_nudge_map[(loc.side.value, loc.shelf_idx, loc.cell_idx)] = float(nudge_mm)
+                self._demo_nudge_map[(loc.side.value, loc.shelf_idx, loc.cell_idx)] = (
+                    float(nudge_mm)
+                )
         else:
             for barcode, payload in raw.items():
                 if isinstance(payload, str):
@@ -1177,14 +1351,18 @@ class Robot:
 
                 cell_value = payload.get("cell")
                 if isinstance(cell_value, str) is False:
-                    raise ValueError(f"demo entry for {barcode!r} must include string field 'cell'")
+                    raise ValueError(
+                        f"demo entry for {barcode!r} must include string field 'cell'"
+                    )
 
                 location = self._parse_demo_location(cell_value)
                 cell_map[str(barcode)] = location
 
                 nudge_mm = payload.get("nudge_override_mm")
                 if nudge_mm is not None:
-                    self._demo_nudge_map[(location.side.value, location.shelf_idx, location.cell_idx)] = float(nudge_mm)
+                    self._demo_nudge_map[
+                        (location.side.value, location.shelf_idx, location.cell_idx)
+                    ] = float(nudge_mm)
 
         self._logger.info(
             "demo_cell_map_loaded: %d entries, %d nudge overrides from %s",
@@ -1203,7 +1381,10 @@ class Robot:
             return None
         cells = config.demo.fridge.cells
         key = (location.side.value, location.shelf_idx, location.cell_idx)
-        if any((c.location.side, c.location.shelf_idx, c.location.cell_idx) == key for c in cells):
+        if any(
+            (c.location.side, c.location.shelf_idx, c.location.cell_idx) == key
+            for c in cells
+        ):
             return RobotCommandError(
                 command=command_name,
                 error="This cell is behind the demo fridge door, and the fridge is disabled",
@@ -1229,21 +1410,29 @@ class Robot:
         for side, shelf_idx, cell_idx in occupied_set:
             try:
                 side_enum = StorageModuleSide(side)
-                location = StorageModuleCellLocation(side=side_enum, shelf_idx=shelf_idx, cell_idx=cell_idx)
+                location = StorageModuleCellLocation(
+                    side=side_enum, shelf_idx=shelf_idx, cell_idx=cell_idx
+                )
                 self._grid.store_item(location, None)
             except (ValueError, IndexError) as e:
                 self._logger.warning(
                     "sync_occupied_cells_skip: side=%s shelf=%d cell=%d error=%s",
-                    side, shelf_idx, cell_idx, str(e), exc_info=e)
+                    side,
+                    shelf_idx,
+                    cell_idx,
+                    str(e),
+                    exc_info=e,
+                )
 
-    def set_reserved_cell_locations(self, locations: Iterable[tuple[str, int, int]]) -> None:
+    def set_reserved_cell_locations(
+        self, locations: Iterable[tuple[str, int, int]]
+    ) -> None:
         """Replace the bin homes that ordinary stores and allocation must avoid.
 
         The caller passes the complete set; the robot's own config is the startup copy and
         would keep a since-removed bin's home reserved.
         """
         self._reserved_cell_locations = set(locations)
-
 
     # ------------------------------------------------------------------ #
     #  Status
@@ -1447,11 +1636,15 @@ class Robot:
         """The tool works inside the IO box: the door's lock is held so the poller cannot home it
         onto the tool, the door must stay open, and a grip lost here is reported as left in the
         IO box. `handoff`: the lock was left held by open_door(hold_for_tool=True)."""
-        async with self._io.door_held_for_tool(self._held_door_watch(), handoff=handoff):
+        async with self._io.door_held_for_tool(
+            self._held_door_watch(), handoff=handoff
+        ):
             with self._tool.carrying_in_io_box():
                 yield
 
-    def set_tray_clear_check(self, check: Callable[[float, Optional[str]], Awaitable[Any]]) -> None:
+    def set_tray_clear_check(
+        self, check: Callable[[float, Optional[str]], Awaitable[Any]]
+    ) -> None:
         self._tool.set_tray_clear_check(check)
 
     def set_tray_latch(self, write: Callable[[bool], None], latched: bool) -> None:
@@ -1485,7 +1678,11 @@ class Robot:
                 failures = 0
                 if abs(position_mm - target_mm) <= tolerance_mm:
                     return
-                details = {"door_mm": round(position_mm, 3), "open_mm": target_mm, "tolerance_mm": tolerance_mm}
+                details = {
+                    "door_mm": round(position_mm, 3),
+                    "open_mm": target_mm,
+                    "tolerance_mm": tolerance_mm,
+                }
             reported = True
             report_invariant(
                 self._tool._trip_latch,
@@ -1499,28 +1696,44 @@ class Robot:
 
         return watch
 
-    async def _read_io_box(self, check: str, mode: str) -> Union[bool, None, Literal["skipped"]]:
+    async def _read_io_box(
+        self, check: str, mode: str
+    ) -> Union[bool, None, Literal["skipped"]]:
         """Occupied (True), empty (False), None when the box could not be read, or "skipped" when
         there is nothing to read (safety bypass, no scale), for a mode that is not off. Every
         reading is logged with its settle time; a safety bypass skips it."""
         if getattr(self._io, "_safety_guard_bypassed", False) is True:
-            self._logger.warning("io_box_check skipped under safety bypass", extra={"check": check, "mode": mode})
+            self._logger.warning(
+                "io_box_check skipped under safety bypass",
+                extra={"check": check, "mode": mode},
+            )
             return "skipped"
         timeout_s = self._tool.motion_invariants.io_box_settle_timeout_s
         try:
             weight, waited_s = await self._io.read_settled_weight(timeout_s)
         except Exception as exc:
             self._logger.warning(
-                "io_box_check read failed", extra={"check": check, "mode": mode, "timeout_s": timeout_s}, exc_info=exc
+                "io_box_check read failed",
+                extra={"check": check, "mode": mode, "timeout_s": timeout_s},
+                exc_info=exc,
             )
             return None
         if weight is None:
-            self._logger.info("io_box_check unavailable: no scale", extra={"check": check, "mode": mode})
+            self._logger.info(
+                "io_box_check unavailable: no scale",
+                extra={"check": check, "mode": mode},
+            )
             return "skipped"
         occupied = weight > SCALE_OCCUPIED_THRESHOLD_GRAMS
         self._logger.info(
             "io_box_check",
-            extra={"check": check, "mode": mode, "weight_grams": weight, "settle_s": round(waited_s, 3), "occupied": occupied},
+            extra={
+                "check": check,
+                "mode": mode,
+                "weight_grams": weight,
+                "settle_s": round(waited_s, 3),
+                "occupied": occupied,
+            },
         )
         return occupied
 
@@ -1537,11 +1750,16 @@ class Robot:
             return None if occupied is None else False
         self._logger.warning(
             "io_box_not_clear_would_trip",
-            extra={"read_failed": occupied is None, "phase": self._operation_context.get("phase")},
+            extra={
+                "read_failed": occupied is None,
+                "phase": self._operation_context.get("phase"),
+            },
         )
         return True
 
-    async def _run_with_shadow_check(self, name: str, check: Awaitable[Any], *motion: Awaitable[Any]) -> None:
+    async def _run_with_shadow_check(
+        self, name: str, check: Awaitable[Any], *motion: Awaitable[Any]
+    ) -> None:
         """Run a log-only check alongside motion without making the motion wait for it: a check
         still waiting for the scale to settle when the motion ends is cancelled and logged."""
         task = asyncio.ensure_future(check)
@@ -1555,7 +1773,9 @@ class Robot:
             task.result()
             return
         task.cancel()
-        self._logger.info("io_box_check unsettled at the end of the motion", extra={"check": name})
+        self._logger.info(
+            "io_box_check unsettled at the end of the motion", extra={"check": name}
+        )
         await asyncio.gather(task, return_exceptions=True)
 
     async def _check_io_box_outcome(self, *, expect_occupied: bool) -> None:
@@ -1567,7 +1787,10 @@ class Robot:
         occupied = await self._read_io_box("outcome", mode)
         if occupied is None or occupied == "skipped" or occupied is expect_occupied:
             return
-        details = {"expected_occupied": expect_occupied, "phase": self._operation_context.get("phase")}
+        details = {
+            "expected_occupied": expect_occupied,
+            "phase": self._operation_context.get("phase"),
+        }
         if mode == "enforce":
             raise MotionInvariantError(
                 f"The IO box reads {'occupied' if occupied else 'empty'} after the transfer",
@@ -1579,22 +1802,34 @@ class Robot:
     def _io_box_y_bounds(self, ppl: Any, pph: Any) -> tuple[float, float]:
         """Validate and return the [low_y, high_y] window for extended Y travel in the IO box."""
         if tuple(ppl) == (0, 0) or tuple(pph) == (0, 0):
-            raise ConfigError("PICKUP_POSITION_L and PICKUP_POSITION_H are not calibrated")
+            raise ConfigError(
+                "PICKUP_POSITION_L and PICKUP_POSITION_H are not calibrated"
+            )
         try:
             low_y, high_y = Tool._validate_y_bounds((ppl[1], pph[1]))
         except ValueError as exc:
-            raise ConfigError(f"Invalid PICKUP_POSITION_L[1]..PICKUP_POSITION_H[1] window: {exc}") from exc
+            raise ConfigError(
+                f"Invalid PICKUP_POSITION_L[1]..PICKUP_POSITION_H[1] window: {exc}"
+            ) from exc
         if low_y < 0:
             raise ConfigError(f"PICKUP_POSITION_L[1] ({low_y:.3f}mm) must be >= 0")
         y_params = getattr(self._tool._my, "_params", None)
         if y_params is not None:
             lower_lim = getattr(y_params, "lower_lim", 0.0)
             upper_lim = getattr(y_params, "lim", None)
-            if isinstance(lower_lim, (int, float)) and not isinstance(lower_lim, bool) and low_y < float(lower_lim):
+            if (
+                isinstance(lower_lim, (int, float))
+                and not isinstance(lower_lim, bool)
+                and low_y < float(lower_lim)
+            ):
                 raise ConfigError(
                     f"PICKUP_POSITION_L[1] ({low_y:.3f}mm) is below y_axis lower_lim ({float(lower_lim):.3f}mm)"
                 )
-            if isinstance(upper_lim, (int, float)) and not isinstance(upper_lim, bool) and high_y > float(upper_lim):
+            if (
+                isinstance(upper_lim, (int, float))
+                and not isinstance(upper_lim, bool)
+                and high_y > float(upper_lim)
+            ):
                 raise ConfigError(
                     f"PICKUP_POSITION_H[1] ({high_y:.3f}mm) exceeds y_axis lim ({float(upper_lim):.3f}mm)"
                 )
@@ -1609,7 +1844,9 @@ class Robot:
         ppl = await self._tool.get_param("PICKUP_POSITION_L")
         pph = await self._tool.get_param("PICKUP_POSITION_H")
         if ppl is None or pph is None:
-            raise ConfigError("Missing PICKUP_POSITION_L or PICKUP_POSITION_H parameter")
+            raise ConfigError(
+                "Missing PICKUP_POSITION_L or PICKUP_POSITION_H parameter"
+            )
 
         if self._tool._my is None:
             raise ConfigError("Y-axis motor not configured")
@@ -1618,7 +1855,9 @@ class Robot:
 
         self.set_operation_context(phase="io_place.ensure_door_homed")
         await self._io.ensure_door_homed()
-        self.set_operation_context(phase="io_place.pick_from_shelf", target_coordinate=coord)
+        self.set_operation_context(
+            phase="io_place.pick_from_shelf", target_coordinate=coord
+        )
         await self._access_storage_cell("pick", coord, location, loaded=True)
         self.set_operation_context(phase="io_place.rotate_to_front")
         await self._tool.rotate_to_position("front", restore_x=False)
@@ -1629,7 +1868,8 @@ class Robot:
         # poller cannot home the door shut in between; close_door must run with it released.
         try:
             await run_together(
-                self._tool.move(AxisCoordinate(ppl[0], ppl[1])), self._io.open_door(hold_for_tool=True)
+                self._tool.move(AxisCoordinate(ppl[0], ppl[1])),
+                self._io.open_door(hold_for_tool=True),
             )
             # A tray lost between shelf and IO box would otherwise surface only after the transfer,
             # reported as left in the IO box.
@@ -1641,33 +1881,49 @@ class Robot:
                     self._io.release_door_hold()
                     await self._return_tray_from_io_box(coord, location)
                     if clear is None:
-                        raise IOBoxUnreadableError("The IO box could not be read before the tool went in")
-                    raise IOBoxNotClearError("The IO box was not clear before the tool went in")
+                        raise IOBoxUnreadableError(
+                            "The IO box could not be read before the tool went in"
+                        )
+                    raise IOBoxNotClearError(
+                        "The IO box was not clear before the tool went in"
+                    )
                 enforced = True
             else:
                 enforced = False
             async with self._tool_in_io_box(handoff=True):
-                self.set_operation_context(phase="io_place.extend_into_io", nudge_override=nudge_override)
-                extend = self._tool.extend_IO(nudge_override=nudge_override, loaded=True)
+                self.set_operation_context(
+                    phase="io_place.extend_into_io", nudge_override=nudge_override
+                )
+                extend = self._tool.extend_IO(
+                    nudge_override=nudge_override, loaded=True
+                )
                 if enforced:
                     await extend
                 else:
                     # Shadow: read while the tool goes in, so the log costs no cycle time.
                     await self._run_with_shadow_check(
-                        "clear_before_extend", self._io_box_clear_before_extend(), extend
+                        "clear_before_extend",
+                        self._io_box_clear_before_extend(),
+                        extend,
                     )
                 self.set_operation_context(phase="io_place.y_axis_transfer")
                 # The IO box transfer is the one robot move that runs Y with the tool extended.
-                await self._tool.io_box_y_transfer(pph[1], reason="io_place y-axis transfer", y_bounds=y_bounds)
+                await self._tool.io_box_y_transfer(
+                    pph[1], reason="io_place y-axis transfer", y_bounds=y_bounds
+                )
                 self.set_operation_context(phase="io_place.retract")
                 # The item stays in the IO box, so the empty tray may leave on both axes at once.
                 await self._tool.retract(loaded=False)
                 # A tray left in the IO box would meet the closing door.
-                await self._require_tray_held("io place retract", GRIP_IO_BOX_FAILED_CODE)
+                await self._require_tray_held(
+                    "io place retract", GRIP_IO_BOX_FAILED_CODE
+                )
         finally:
             self._io.release_door_hold()
         # The tool is clear of the IO box, so the door closes while the gantry returns.
-        await self._close_io_box_and_return(coord, expect_occupied=True, phase="io_place.close_door")
+        await self._close_io_box_and_return(
+            coord, expect_occupied=True, phase="io_place.close_door"
+        )
         # The closed door re-homes while the tool places; neither crosses the other's path.
         self.set_operation_context(phase="io_place.place_at_shelf_coordinate")
         await run_together(
@@ -1685,7 +1941,9 @@ class Robot:
         ppl = await self._tool.get_param("PICKUP_POSITION_L")
         pph = await self._tool.get_param("PICKUP_POSITION_H")
         if ppl is None or pph is None:
-            raise ConfigError("Missing PICKUP_POSITION_L or PICKUP_POSITION_H parameter")
+            raise ConfigError(
+                "Missing PICKUP_POSITION_L or PICKUP_POSITION_H parameter"
+            )
 
         if self._tool._my is None:
             raise ConfigError("Y-axis motor not configured")
@@ -1694,7 +1952,9 @@ class Robot:
 
         self.set_operation_context(phase="io_pick.ensure_door_homed")
         await self._io.ensure_door_homed()
-        self.set_operation_context(phase="io_pick.pick_from_shelf_cell", target_coordinate=coord)
+        self.set_operation_context(
+            phase="io_pick.pick_from_shelf_cell", target_coordinate=coord
+        )
         # A store targets an available cell, so its tray comes off the shelf empty.
         await self._access_storage_cell("pick", coord, location, loaded=False)
         self.set_operation_context(phase="io_pick.rotate_to_front")
@@ -1702,20 +1962,27 @@ class Robot:
         self.set_operation_context(phase="io_pick.open_door")
         try:
             await run_together(
-                self._tool.move(AxisCoordinate(pph[0], pph[1])), self._io.open_door(hold_for_tool=True)
+                self._tool.move(AxisCoordinate(pph[0], pph[1])),
+                self._io.open_door(hold_for_tool=True),
             )
             async with self._tool_in_io_box(handoff=True):
                 self.set_operation_context(phase="io_pick.extend_into_io")
                 await self._tool.extend(loaded=False)
                 self.set_operation_context(phase="io_pick.y_axis_transfer")
                 # The IO box transfer is the one robot move that runs Y with the tool extended.
-                await self._tool.io_box_y_transfer(ppl[1], reason="io_pick y-axis transfer", y_bounds=y_bounds)
+                await self._tool.io_box_y_transfer(
+                    ppl[1], reason="io_pick y-axis transfer", y_bounds=y_bounds
+                )
                 self.set_operation_context(phase="io_pick.retract")
                 await self._tool.retract(loaded=True)
-                await self._require_tray_held("io pick retract", GRIP_IO_BOX_FAILED_CODE)
+                await self._require_tray_held(
+                    "io pick retract", GRIP_IO_BOX_FAILED_CODE
+                )
         finally:
             self._io.release_door_hold()
-        await self._close_io_box_and_return(coord, expect_occupied=False, phase="io_pick.close_door")
+        await self._close_io_box_and_return(
+            coord, expect_occupied=False, phase="io_pick.close_door"
+        )
         self.set_operation_context(phase="io_pick.place_back_at_shelf_coordinate")
         # The robot has just emptied the IO box, so the scale is zeroed here, before the next
         # item goes in. It runs alongside the place and never fails the store.
@@ -1744,11 +2011,15 @@ class Robot:
         level = logging.WARNING if outcome in ("occupied", "failed") else logging.INFO
         self._logger.log(level, "Scale zero after io_pick", extra={"outcome": outcome})
 
-    async def _close_io_box_and_return(self, coord: AxisCoordinate, *, expect_occupied: bool, phase: str) -> None:
+    async def _close_io_box_and_return(
+        self, coord: AxisCoordinate, *, expect_occupied: bool, phase: str
+    ) -> None:
         """Close the door while the gantry returns, with the outcome check in front (enforce: no
         motion follows a mismatch) or alongside (shadow: it only logs)."""
         if self._invariant_mode("io_box_outcome") == "enforce":
-            self.set_operation_context(phase=phase.replace("close_door", "check_io_box_outcome"))
+            self.set_operation_context(
+                phase=phase.replace("close_door", "check_io_box_outcome")
+            )
             await self._check_io_box_outcome(expect_occupied=expect_occupied)
             self.set_operation_context(phase=phase)
             await run_together(self._io.close_door(), self._tool.move(coord))
@@ -1761,7 +2032,9 @@ class Robot:
             self._tool.move(coord),
         )
 
-    async def _return_tray_from_io_box(self, coord: AxisCoordinate, location: StorageModuleCellLocation | None) -> None:
+    async def _return_tray_from_io_box(
+        self, coord: AxisCoordinate, location: StorageModuleCellLocation | None
+    ) -> None:
         """The tool never went in: close the door and put the tray back where it came from, so the
         robot is not left holding it at an open door."""
         self.set_operation_context(phase="io_place.return_tray_io_box_not_clear")
@@ -1773,7 +2046,9 @@ class Robot:
         if self._tool.is_grip_detection_enabled is False:
             return
         try:
-            require_grip(await self._tool._gs.read_state(), phase, failure_code=failure_code)
+            require_grip(
+                await self._tool._gs.read_state(), phase, failure_code=failure_code
+            )
         except Exception as exc:
             raise rewrap_gripper_fault(exc, "Tray grip verification failed") from exc
 
@@ -1785,12 +2060,15 @@ class Robot:
         """
         try:
             if engaged:
-                await self._tool.grip_tray("bin grip", failure_code=GRIP_IO_BOX_FAILED_CODE)
+                await self._tool.grip_tray(
+                    "bin grip", failure_code=GRIP_IO_BOX_FAILED_CODE
+                )
             else:
                 await self._tool.release("bin release")
         except Exception as exc:
             action = "grip" if engaged else "release"
             raise rewrap_gripper_fault(exc, f"Bin {action} failed") from exc
+
     async def deliver_tray(self, coord: AxisCoordinate) -> None:
         """Leave the entire tray supported in the IO box, with the tool clear."""
         position = await self._tool.get_param("PICKUP_POSITION_MULTI_ITEM")
@@ -1798,7 +2076,9 @@ class Robot:
             raise ConfigError("Missing PICKUP_POSITION_MULTI_ITEM parameter")
         self.set_operation_context(phase="deliver_tray.ensure_door_homed")
         await self._io.ensure_door_homed()
-        self.set_operation_context(phase="deliver_tray.pick_from_shelf", target_coordinate=coord)
+        self.set_operation_context(
+            phase="deliver_tray.pick_from_shelf", target_coordinate=coord
+        )
         await self._tool.pick(coord, loaded=True)
         self.set_operation_context(phase="deliver_tray.rotate_to_front")
         await self._tool.rotate_to_position("front", restore_x=False)
@@ -1849,7 +2129,9 @@ class Robot:
             await self._require_tray_held("bin retract", GRIP_IO_BOX_FAILED_CODE)
         self.set_operation_context(phase="return_tray.close_door")
         await self._io.close_door()
-        self.set_operation_context(phase="return_tray.place_at_home", target_coordinate=coord)
+        self.set_operation_context(
+            phase="return_tray.place_at_home", target_coordinate=coord
+        )
         await self._tool.place(coord, loaded=True)
         self.set_operation_context(phase="return_tray.home_door")
         await self._io.home_door()
@@ -1863,7 +2145,10 @@ class Robot:
         command_name = "store_item"
 
         if not self._grid:
-            return RobotCommandError(command=command_name, error="The machine's storage is not ready. Reset it and try again.")
+            return RobotCommandError(
+                command=command_name,
+                error="The machine's storage is not ready. Reset it and try again.",
+            )
 
         resolved_barcode, resolved_item_name = self._store_item_identity(item_payload)
 
@@ -1877,7 +2162,10 @@ class Robot:
             item={"barcode": resolved_barcode, "name": resolved_item_name},
         )
         if provided_dimensions is None:
-            return RobotCommandError(command=command_name, error="This item needs its size before it can be stored.")
+            return RobotCommandError(
+                command=command_name,
+                error="This item needs its size before it can be stored.",
+            )
 
         self._logger.info("Using provided dimensions: %s", provided_dimensions)
         width = float(provided_dimensions.get("width", 0))
@@ -1885,26 +2173,30 @@ class Robot:
         length = float(provided_dimensions.get("length", 0))
 
         if width <= 0 or height <= 0 or length <= 0:
-            return RobotCommandError(command=command_name, error="Check the item size and try again.")
+            return RobotCommandError(
+                command=command_name, error="Check the item size and try again."
+            )
 
         weight = await self._io.get_weight()
 
         item = CellItem(
-            dimensions=Dimensions(
-                width=width,
-                height=height,
-                length=length
-            ),
+            dimensions=Dimensions(width=width, height=height, length=length),
             weight=weight,
             data={"name": resolved_item_name},
-            barcode=resolved_barcode
+            barcode=resolved_barcode,
         )
 
-        location = self._resolve_store_location(item_payload, item, resolved_barcode, tray)
+        location = self._resolve_store_location(
+            item_payload, item, resolved_barcode, tray
+        )
         if isinstance(location, RobotCommandError):
             return location
 
-        if tray is False and (blocked := self._blocked_fridge_cell_error(command_name, location)) is not None:
+        if (
+            tray is False
+            and (blocked := self._blocked_fridge_cell_error(command_name, location))
+            is not None
+        ):
             return blocked
 
         self._state.current_cell = location
@@ -1931,8 +2223,15 @@ class Robot:
             # tray's return leaves the home cell's status and item untouched.
             if not tray:
                 self._grid.store_item(location, item)
-            self._logger.info("Store: command successful for %s at %s", resolved_item_name, location)
-            return RobotCommandSuccessful(command=command_name, location=location, barcode=resolved_barcode, weight=weight)
+            self._logger.info(
+                "Store: command successful for %s at %s", resolved_item_name, location
+            )
+            return RobotCommandSuccessful(
+                command=command_name,
+                location=location,
+                barcode=resolved_barcode,
+                weight=weight,
+            )
         except (MotorError, MovementError, ToolError) as err:
             self._capture_fault_context(err)
             raise
@@ -1954,7 +2253,9 @@ class Robot:
         if isinstance(item_payload, str):
             return item_payload, item_payload
         if isinstance(item_payload, dict):
-            resolved_barcode = item_payload.get("barcode") or item_payload.get("name") or "item"
+            resolved_barcode = (
+                item_payload.get("barcode") or item_payload.get("name") or "item"
+            )
             return resolved_barcode, item_payload.get("name") or resolved_barcode
         return "item", "item"
 
@@ -1969,7 +2270,9 @@ class Robot:
         reserved_locations = getattr(self, "_reserved_cell_locations", set())
         location: StorageModuleCellLocation | RobotCommandError | None = None
         if provided_location is not None:
-            location = self._explicit_store_location(provided_location, item, tray, reserved_locations)
+            location = self._explicit_store_location(
+                provided_location, item, tray, reserved_locations
+            )
             if isinstance(location, RobotCommandError):
                 return location
 
@@ -1997,11 +2300,17 @@ class Robot:
             )
 
         if not location:
-            return RobotCommandError(command=command_name, error="No open cell fits this item.")
+            return RobotCommandError(
+                command=command_name, error="No open cell fits this item."
+            )
         return location
 
     def _explicit_store_location(
-        self, provided_location: Any, item: CellItem, tray: bool, reserved_locations: set[tuple[str, int, int]]
+        self,
+        provided_location: Any,
+        item: CellItem,
+        tray: bool,
+        reserved_locations: set[tuple[str, int, int]],
     ) -> StorageModuleCellLocation | RobotCommandError | None:
         """The client-requested cell, or None when demo mode maps the barcode instead."""
         command_name = "store_item"
@@ -2012,7 +2321,9 @@ class Robot:
                 cell_idx=int(provided_location.get("cell_idx", 0)),
             )
         except (AttributeError, TypeError, ValueError):
-            return RobotCommandError(command=command_name, error="That cell is not valid.")
+            return RobotCommandError(
+                command=command_name, error="That cell is not valid."
+            )
 
         is_reserved = (
             parsed_location.side.value,
@@ -2024,7 +2335,9 @@ class Robot:
         # status does not mark it.
         if is_reserved and not tray:
             self._logger.info("Store refused: cell %s is a bin home", parsed_location)
-            return RobotCommandError(command=command_name, error="That cell is not available.")
+            return RobotCommandError(
+                command=command_name, error="That cell is not available."
+            )
 
         # Demo mode keeps its barcode-to-cell mapping for ordinary items. A tray return
         # targets a workflow-chosen home rather than a client-requested cell, so the
@@ -2034,15 +2347,25 @@ class Robot:
         if is_reserved is False and tray is False:
             cell = self._grid.get_cell_if_present(parsed_location)
             if cell is None:
-                return RobotCommandError(command=command_name, error="That cell does not exist.")
+                return RobotCommandError(
+                    command=command_name, error="That cell does not exist."
+                )
             if cell.status != CellStatus.AVAILABLE:
-                self._logger.info("Store refused: cell %s is %s", parsed_location, cell.status.value)
-                return RobotCommandError(command=command_name, error="That cell is not available.")
+                self._logger.info(
+                    "Store refused: cell %s is %s", parsed_location, cell.status.value
+                )
+                return RobotCommandError(
+                    command=command_name, error="That cell is not available."
+                )
             if self._grid.cell_fits_item(cell, item) is False:
-                return RobotCommandError(command=command_name, error="The item does not fit that cell.")
+                return RobotCommandError(
+                    command=command_name, error="The item does not fit that cell."
+                )
         return parsed_location
 
-    async def _find_location_for_barcode(self, barcode: str) -> Optional[StorageModuleCellLocation]:
+    async def _find_location_for_barcode(
+        self, barcode: str
+    ) -> Optional[StorageModuleCellLocation]:
         for entry in self._grid.get_all_cell_data():
             cell = entry.cell
 
@@ -2066,7 +2389,10 @@ class Robot:
         command_name = "retrieve_item"
 
         if not self._grid:
-            return RobotCommandError(command=command_name, error="The machine's storage is not ready. Reset it and try again.")
+            return RobotCommandError(
+                command=command_name,
+                error="The machine's storage is not ready. Reset it and try again.",
+            )
 
         resolved_location: Optional[StorageModuleCellLocation] = None
 
@@ -2074,44 +2400,66 @@ class Robot:
             try:
                 resolved_location = StorageModuleCellLocation(**location_payload)
             except Exception:
-                return RobotCommandError(command=command_name, error="That cell is not valid.")
+                return RobotCommandError(
+                    command=command_name, error="That cell is not valid."
+                )
 
         if resolved_location is None:
             resolved_location = await self._find_location_for_barcode(barcode)
             if resolved_location is None:
-                return RobotCommandError(command=command_name, error=f"Item {barcode} is not in storage.")
+                return RobotCommandError(
+                    command=command_name, error=f"Item {barcode} is not in storage."
+                )
 
-        return await self.retrieve_by_location(resolved_location.model_dump(), barcode_hint=barcode)
+        return await self.retrieve_by_location(
+            resolved_location.model_dump(), barcode_hint=barcode
+        )
 
     @staticmethod
-    def _retrieved_barcode(cached_item: CellItem | None, barcode_hint: str | None) -> str | None:
+    def _retrieved_barcode(
+        cached_item: CellItem | None, barcode_hint: str | None
+    ) -> str | None:
         retrieved_barcode: str | None = barcode_hint
         if retrieved_barcode is None and cached_item is not None:
-            barcode_from_data = cached_item.data.get("barcode") if cached_item.data else None
-            retrieved_barcode = cached_item.barcode or (str(barcode_from_data) if barcode_from_data is not None else None)
+            barcode_from_data = (
+                cached_item.data.get("barcode") if cached_item.data else None
+            )
+            retrieved_barcode = cached_item.barcode or (
+                str(barcode_from_data) if barcode_from_data is not None else None
+            )
         return retrieved_barcode
 
     async def retrieve_by_location(
         self,
         location_payload: Dict[str, Any],
         barcode_hint: Optional[str] = None,
-        *, tray: bool = False,
+        *,
+        tray: bool = False,
     ) -> RobotResponse:
         command_name = "retrieve_item"
 
         if not self._grid:
-            return RobotCommandError(command=command_name, error="The machine's storage is not ready. Reset it and try again.")
+            return RobotCommandError(
+                command=command_name,
+                error="The machine's storage is not ready. Reset it and try again.",
+            )
 
-        self.set_operation_context(command=command_name, phase="retrieve.resolving_cell_location")
+        self.set_operation_context(
+            command=command_name, phase="retrieve.resolving_cell_location"
+        )
         try:
             location = StorageModuleCellLocation(**location_payload)
         except Exception:
-            return RobotCommandError(command=command_name, error="That cell is not valid.")
+            return RobotCommandError(
+                command=command_name, error="That cell is not valid."
+            )
 
         try:
             cell = self._grid.get_cell(location)
         except Exception:
-            return RobotCommandError(command=command_name, error="That cell is not valid.")
+            return RobotCommandError(
+                command=command_name, error="That cell is not valid."
+            )
 
         cached_item = cell.item
         if cached_item is None and barcode_hint is None:
@@ -2128,15 +2476,27 @@ class Robot:
         # instead would remove the wrong item's location.
         retrieved_barcode = self._retrieved_barcode(cached_item, barcode_hint)
 
-        if tray is False and (blocked := self._blocked_fridge_cell_error(command_name, location)) is not None:
+        if (
+            tray is False
+            and (blocked := self._blocked_fridge_cell_error(command_name, location))
+            is not None
+        ):
             return blocked
 
-        self.set_operation_context(command=command_name, phase="retrieve.moving_from_io_to_shelf", target_cell=location)
+        self.set_operation_context(
+            command=command_name,
+            phase="retrieve.moving_from_io_to_shelf",
+            target_cell=location,
+        )
         try:
             coord = self._grid.get_cell_coordinate(location).to_axis_coordinate()
             self.set_operation_context(target_coordinate=coord)
 
-            nudge_override = self._get_demo_nudge(location) if self._demo_cell_map is not None else None
+            nudge_override = (
+                self._get_demo_nudge(location)
+                if self._demo_cell_map is not None
+                else None
+            )
             if nudge_override is not None:
                 self.set_operation_context(nudge_override=nudge_override)
 
@@ -2144,13 +2504,20 @@ class Robot:
             if tray:
                 await self.deliver_tray(coord)
             elif fridge is not None and fridge.is_fridge_cell(location):
-                await self.io_place(coord, nudge_override=nudge_override, location=location)
+                await self.io_place(
+                    coord, nudge_override=nudge_override, location=location
+                )
             else:
                 await self.io_place(coord, nudge_override=nudge_override)
             self.set_operation_context(phase="retrieve.grid_clear_commit")
             self._grid.clear_item(location)
             weight = await self._io.get_weight()
-            return RobotCommandSuccessful(command=command_name, location=location, barcode=retrieved_barcode, weight=weight)
+            return RobotCommandSuccessful(
+                command=command_name,
+                location=location,
+                barcode=retrieved_barcode,
+                weight=weight,
+            )
         except (MotorError, MovementError, ToolError) as err:
             self._capture_fault_context(err)
             raise
@@ -2182,7 +2549,9 @@ class Robot:
         if command.axes is None or "door" in command.axes:
             await self._io.home_door()
         fridge = getattr(self, "_fridge", None)
-        if fridge is not None and (command.axes is None or "fridge_door" in command.axes):
+        if fridge is not None and (
+            command.axes is None or "fridge_door" in command.axes
+        ):
             await fridge.home_door()
 
     async def handle_command(self, command: RobotCommands) -> RobotResponse:
@@ -2196,7 +2565,9 @@ class Robot:
             elif isinstance(command, InitializeCommand):
                 if await self._tool.configure(reason="initialize") is False:
                     # A tray on the tool kept the home from running; nothing was reset.
-                    raise TrayOnToolError("Initialize skipped the home: the tool may hold a tray")
+                    raise TrayOnToolError(
+                        "Initialize skipped the home: the tool may hold a tray"
+                    )
                 result = RobotCommandSuccessful(command=command_name)
             elif isinstance(command, IdleCommand):
                 await self.idle()
@@ -2208,35 +2579,58 @@ class Robot:
                 await self.recover(command.axes)
                 result = RobotCommandSuccessful(command=command_name)
             elif isinstance(command, MoveCommand):
-                self.set_operation_context(command=command_name, phase="move", target_coordinate=command.coordinate)
+                self.set_operation_context(
+                    command=command_name,
+                    phase="move",
+                    target_coordinate=command.coordinate,
+                )
                 await self._tool.move(command.coordinate)
                 result = RobotCommandSuccessful(command=command_name)
             elif isinstance(command, ReturnTrayCommand):
                 result = await self.store(command.item, tray=True)
             elif isinstance(command, DeliverTrayCommand):
                 if command.location is None:
-                    result = RobotCommandError(command=command_name, error="The bin's cell is missing.")
+                    result = RobotCommandError(
+                        command=command_name, error="The bin's cell is missing."
+                    )
                 else:
-                    result = await self.retrieve_by_location(command.location, command.barcode, tray=True)
+                    result = await self.retrieve_by_location(
+                        command.location, command.barcode, tray=True
+                    )
             elif isinstance(command, StoreItemCommand):
                 result = await self.store(command.item)
             elif isinstance(command, RetrieveItemCommand):
                 if command.barcode:
-                    result = await self.retrieve_by_barcode(command.barcode, location_payload=command.location)
+                    result = await self.retrieve_by_barcode(
+                        command.barcode, location_payload=command.location
+                    )
                 elif command.location:
                     result = await self.retrieve_by_location(command.location)
                 else:
-                    result = RobotCommandError(command=command_name, error="This item has no cell to retrieve from.")
+                    result = RobotCommandError(
+                        command=command_name,
+                        error="This item has no cell to retrieve from.",
+                    )
             else:
                 self._logger.warning("Unknown robot command %s", command_name)
-                result = RobotCommandError(command=command_name, error="That robot command does not exist.")
+                result = RobotCommandError(
+                    command=command_name, error="That robot command does not exist."
+                )
             self.clear_operation_context()
             return result
-        except (FridgeSafetyError, MotorError, MovementError, ToolError, TrayOnToolError):
+        except (
+            FridgeSafetyError,
+            MotorError,
+            MovementError,
+            ToolError,
+            TrayOnToolError,
+        ):
             raise
         except Exception as exc:
             self.clear_operation_context()
-            self._logger.exception("Unhandled error while processing command %s", command_name)
+            self._logger.exception(
+                "Unhandled error while processing command %s", command_name
+            )
             sentry_sdk.capture_exception(exc)
             cause, message = fault_failure(exc, EXECUTION_ERROR_CODE)
             return RobotCommandError(
@@ -2285,10 +2679,14 @@ class Robot:
             division=division,
         )
 
-    async def calibrate_scale_zero(self, timeout: float = 5.0) -> ScaleCalibrationResult:
+    async def calibrate_scale_zero(
+        self, timeout: float = 5.0
+    ) -> ScaleCalibrationResult:
         return await self.scale.calibrate_zero(timeout=timeout)
 
-    async def calibrate_scale_weight(self, timeout: float = 5.0) -> ScaleCalibrationResult:
+    async def calibrate_scale_weight(
+        self, timeout: float = 5.0
+    ) -> ScaleCalibrationResult:
         return await self.scale.calibrate_weight(timeout=timeout)
 
     async def scale_tare(self) -> bool:
@@ -2322,13 +2720,18 @@ class Robot:
     def get_motor_info(self) -> Dict[str, List[Dict[str, object]]]:
         def _motor_dict(cfg):
             return {"name": cfg.motor_name, "motor_id": cfg.motor_id}
-        io_motors = [_motor_dict(m) for m in self._config.robot.io.motors.root if m.enabled]
+
+        io_motors = [
+            _motor_dict(m) for m in self._config.robot.io.motors.root if m.enabled
+        ]
         fridge = getattr(self, "_fridge", None)
         if fridge is not None:
             io_motors.append(_motor_dict(fridge._door._params))
         return {
             "io": io_motors,
-            "tool": [_motor_dict(m) for m in self._config.robot.tool.motors.root if m.enabled],
+            "tool": [
+                _motor_dict(m) for m in self._config.robot.tool.motors.root if m.enabled
+            ],
         }
 
     def _get_motor_by_name(self, name: str) -> Optional["Motor"]:
@@ -2341,7 +2744,9 @@ class Robot:
         }
         io_motors = {
             "door": self._io._md,
-            "fridge_door": self._fridge._door if getattr(self, "_fridge", None) is not None else None,
+            "fridge_door": self._fridge._door
+            if getattr(self, "_fridge", None) is not None
+            else None,
         }
         return tool_motors.get(name) or io_motors.get(name)
 

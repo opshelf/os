@@ -15,15 +15,24 @@ from enum import Enum
 from typing import TYPE_CHECKING, Any, Optional, Callable, Awaitable, NoReturn
 
 from hardware import motion_log, motor_helpers
-from hardware.controller import SharedModbusController, bounded_transactions, port_priority
+from hardware.controller import (
+    SharedModbusController,
+    bounded_transactions,
+    port_priority,
+)
 
 if TYPE_CHECKING:
     from hardware.curtain import MotionSafetyInterlock
     from hardware.gpio.types import DigitalInput
 
 from hardware.exceptions import (
-    HardwareError, MotorError, MotorTimeoutError, MotorLimitError,
-    MotorConfigError, MotorSafetyStopError, MotionGuardRefusedResume
+    HardwareError,
+    MotorError,
+    MotorTimeoutError,
+    MotorLimitError,
+    MotorConfigError,
+    MotorSafetyStopError,
+    MotionGuardRefusedResume,
 )
 
 MOTOR_MOVE_TIMEOUT = 180.0
@@ -161,11 +170,13 @@ class MotorStatus(Enum):
     TIMEOUT = 5
 
 
-TERMINAL_MOTOR_STATUSES = frozenset({
-    MotorStatus.ERROR,
-    MotorStatus.FAULT,
-    MotorStatus.TIMEOUT,
-})
+TERMINAL_MOTOR_STATUSES = frozenset(
+    {
+        MotorStatus.ERROR,
+        MotorStatus.FAULT,
+        MotorStatus.TIMEOUT,
+    }
+)
 
 
 @dataclass
@@ -318,7 +329,8 @@ def _prune_motion_fault_dumps(
             continue
     return deleted
 
-class Motor():
+
+class Motor:
     _motor_id: int
     _controller: SharedModbusController
     _params: Any
@@ -346,7 +358,9 @@ class Motor():
         self._home_limit_input = home_limit_input
         self._home_trip_hold_s = home_trip_hold_s
         self._home_trip_hold_until: Optional[float] = None
-        self._motion_guard: Optional[Callable[[Optional[float]], Awaitable[None]]] = None
+        self._motion_guard: Optional[Callable[[Optional[float]], Awaitable[None]]] = (
+            None
+        )
         # Sync check, consulted at move entry, every wait-loop iteration and before a safety
         # resume: returns the exception to stop with, or None. Skipped while homing.
         self._abort_check: Optional[Callable[[], Optional[BaseException]]] = None
@@ -365,7 +379,9 @@ class Motor():
         # starts or the position is invalidated. Separate from _cur_pos: any get_position() rewrites
         # that, which would silently re-baseline an axis moved while idle.
         self._settled_pos: Optional[float] = None
-        self._stall_timeout = float(getattr(params, "stall_timeout_s", DEFAULT_STALL_TIMEOUT_S))
+        self._stall_timeout = float(
+            getattr(params, "stall_timeout_s", DEFAULT_STALL_TIMEOUT_S)
+        )
         self._status = MotorStatus.IDLE
         self._pending_motion: Optional[Callable[[], Awaitable[None]]] = None
         self._safety_interrupted_move = False
@@ -379,7 +395,9 @@ class Motor():
         self._home_guard_trip: Optional[str] = None
         self._last_seen_raw_position: Optional[int] = None
         self._on_move_complete: Optional[Callable[[float], None]] = None
-        self._on_init_progress: Optional[Callable[[str, str, Optional[str]], None]] = None
+        self._on_init_progress: Optional[Callable[[str, str, Optional[str]], None]] = (
+            None
+        )
         # Set once the motor reports its own init failure; home() clears it, so a caller can tell a
         # guard refusal (raised before home() reports anything) from a failure already reported.
         self._init_failure_reported = False
@@ -388,7 +406,9 @@ class Motor():
         self._is_home_provisional = False
         self._hard_stopped = False
         self._should_skip_pre_home_once = False
-        self._flight_recorder: deque[MotionRecordEntry] = deque(maxlen=MOTION_FLIGHT_RECORDER_SIZE)
+        self._flight_recorder: deque[MotionRecordEntry] = deque(
+            maxlen=MOTION_FLIGHT_RECORDER_SIZE
+        )
         self._diagnostic_run_id: str | None = None
         self._diagnostic_correlation_id: str | None = None
         self._move_started_at: float | None = None
@@ -401,7 +421,9 @@ class Motor():
         self._disabled_at: float | None = None
         self._hold_enabled = False
         self._following_error_trace: FollowingErrorTrace | None = None
-        self._diagnostics_enabled = getattr(params, "motor_name", None) in DIAGNOSTIC_MOTORS
+        self._diagnostics_enabled = (
+            getattr(params, "motor_name", None) in DIAGNOSTIC_MOTORS
+        )
         self._diagnostic_groups_failed: set[str] = set()
         # None until probed; 0 when the drive answers no history read.
         self._alarm_history_count: int | None = None
@@ -489,7 +511,9 @@ class Motor():
             if self._configured_brake_output_function is not None:
                 await self._configure_brake_control()
             max_following_error = getattr(self._params, "max_following_error", 4000)
-            await self.set_param("Allowed max position following error", max_following_error)
+            await self.set_param(
+                "Allowed max position following error", max_following_error
+            )
             await self.set_param("Position loop Kp", 50)
             await self.set_param("Max stop time", 100)
             await self.set_param("Acceleration", self._params.accel)
@@ -506,7 +530,9 @@ class Motor():
                 extra={"motor_id": self._motor_id, "error": str(e)},
                 exc_info=True,
             )
-            raise MotorConfigError(f"Failed to configure motor {self._motor_id}: {str(e)}") from e
+            raise MotorConfigError(
+                f"Failed to configure motor {self._motor_id}: {str(e)}"
+            ) from e
 
     def cleanup(self) -> None:
         return None
@@ -535,9 +561,7 @@ class Motor():
                 raise ValueError(f"Invalid register name: {register}")
 
             await self._controller.write_single_register(
-                self._motor_id,
-                reg_addr,
-                value
+                self._motor_id, reg_addr, value
             )
 
         except Exception as e:
@@ -553,8 +577,7 @@ class Motor():
                 raise ValueError(f"Invalid register name: {register}")
 
             val = await self._controller.read_holding_registers(
-                self._motor_id,
-                reg_addr
+                self._motor_id, reg_addr
             )
 
             if val is not None:
@@ -584,11 +607,15 @@ class Motor():
         self._cur_pos = None
         self._settled_pos = None
 
-    def set_motion_guard(self, guard: Optional[Callable[[Optional[float]], Awaitable[None]]]) -> None:
+    def set_motion_guard(
+        self, guard: Optional[Callable[[Optional[float]], Awaitable[None]]]
+    ) -> None:
         """Run `guard(target_mm)` before every move, `guard(None)` before a home; it raises to refuse."""
         self._motion_guard = guard
 
-    def set_abort_check(self, check: Optional[Callable[[], Optional[BaseException]]]) -> None:
+    def set_abort_check(
+        self, check: Optional[Callable[[], Optional[BaseException]]]
+    ) -> None:
         """Install the invariant check: `check()` returns None, or the exception this axis stops
         with. The drive is stopped with its position kept, and the exception propagates unwrapped."""
         self._abort_check = check
@@ -623,7 +650,12 @@ class Motor():
         zeroed by a drive power cycle while idle no longer matches its cached position. The read
         is strict, so a garbage reading cannot pass by falling back to the cache."""
         cached = self._settled_pos
-        if self._position_jump_mm is None or self._is_homed is False or self._is_homing is True or cached is None:
+        if (
+            self._position_jump_mm is None
+            or self._is_homed is False
+            or self._is_homing is True
+            or cached is None
+        ):
             # No at-rest reference: stopped mid-move (safety pause, trip, cancel) or jogged, where the
             # drive kept decelerating after the last read, so a difference is not evidence of a push.
             return
@@ -640,12 +672,21 @@ class Motor():
             return
         jump = abs(actual - cached)
         self._logger.debug(
-            "Position continuity", extra={"motor_id": self._motor_id, "cached_mm": cached, "actual_mm": actual}
+            "Position continuity",
+            extra={
+                "motor_id": self._motor_id,
+                "cached_mm": cached,
+                "actual_mm": actual,
+            },
         )
         if jump > self._position_jump_mm:
             self._report(
                 "axis_moved_unexpectedly",
-                {"cached_mm": round(cached, 3), "actual_mm": round(actual, 3), "jump_mm": round(jump, 3)},
+                {
+                    "cached_mm": round(cached, 3),
+                    "actual_mm": round(actual, 3),
+                    "jump_mm": round(jump, 3),
+                },
             )
             self._raise_if_aborted()
 
@@ -655,13 +696,18 @@ class Motor():
             return bounded_transactions(self._bus_read_timeout_s)
         return contextlib.nullcontext()
 
-    def _note_supervision_miss(self, state: MotionWaitState, error: Optional[BaseException]) -> None:
+    def _note_supervision_miss(
+        self, state: MotionWaitState, error: Optional[BaseException]
+    ) -> None:
         """Count one missed supervision pass (a failed or, in shadow, slow read) outside the drive's
         deaf window; report the first time the misses reach the limit in this wait."""
         if self.is_bus_busy() is True:
             return
         state.bus_misses += 1
-        if state.bus_misses >= self._bus_max_missed_reads and state.bus_reported is False:
+        if (
+            state.bus_misses >= self._bus_max_missed_reads
+            and state.bus_reported is False
+        ):
             state.bus_reported = True
             self._trip_bus_unresponsive(state, error)
 
@@ -749,7 +795,9 @@ class Motor():
         motion_log.MOTION_LOG.write(
             "sample",
             pi_undervoltage=motion_log.MOTION_LOG.pi_undervoltage(),
-            **{key: value for key, value in asdict(entry).items() if key != "timestamp"},
+            **{
+                key: value for key, value in asdict(entry).items() if key != "timestamp"
+            },
         )
 
     async def _read_brake_output_for_recorder(self) -> int | None:
@@ -762,7 +810,9 @@ class Motor():
         except Exception:
             return None
 
-    async def _read_diagnostic_block(self, group: str, address: int, count: int) -> tuple[int, ...] | None:
+    async def _read_diagnostic_block(
+        self, group: str, address: int, count: int
+    ) -> tuple[int, ...] | None:
         """One bounded attempt; the first failure drops the group for this process."""
         if group in self._diagnostic_groups_failed:
             return None
@@ -784,7 +834,12 @@ class Motor():
             self._diagnostic_groups_failed.add(group)
             self._logger.warning(
                 "Drive diagnostic read failed; not read again",
-                extra={"motor_id": self._motor_id, "group": group, "register": hex(address), "error": str(exc)},
+                extra={
+                    "motor_id": self._motor_id,
+                    "group": group,
+                    "register": hex(address),
+                    "error": str(exc),
+                },
             )
             return None
 
@@ -795,29 +850,41 @@ class Motor():
         try:
             return await self._read_drive_diagnostics_once()
         except Exception as exc:
-            self._logger.warning("Drive diagnostics failed", extra={"motor_id": self._motor_id, "error": str(exc)})
+            self._logger.warning(
+                "Drive diagnostics failed",
+                extra={"motor_id": self._motor_id, "error": str(exc)},
+            )
             return None
 
     async def _read_drive_diagnostics_once(self) -> dict[str, Any]:
         values: dict[str, Any] = {}
-        positions = await self._read_diagnostic_block("following_error", PROFILE_FEEDBACK_POSITION_REGISTER, 4)
+        positions = await self._read_diagnostic_block(
+            "following_error", PROFILE_FEEDBACK_POSITION_REGISTER, 4
+        )
         if positions is not None:
             profile = self._decode_raw_position(positions[0], positions[1])
             feedback = self._decode_raw_position(positions[2], positions[3])
             mpr = float(self._params.mpr)
             profile_per_mm = int(getattr(self._params, "ppr", 10000)) / mpr
-            feedback_per_mm = int(getattr(self._params, "encoder_resolution_cpr", 4000)) / mpr
-            values["following_error_mm"] = round(profile / profile_per_mm - feedback / feedback_per_mm, 3)
+            feedback_per_mm = (
+                int(getattr(self._params, "encoder_resolution_cpr", 4000)) / mpr
+            )
+            values["following_error_mm"] = round(
+                profile / profile_per_mm - feedback / feedback_per_mm, 3
+            )
         self._diagnostic_passes += 1
         if self._diagnostic_passes % BUS_VOLTAGE_EVERY_N_PASSES != 1:
             return values
-        voltage = await self._read_diagnostic_block("bus_voltage", BUS_VOLTAGE_REGISTER, 1)
+        voltage = await self._read_diagnostic_block(
+            "bus_voltage", BUS_VOLTAGE_REGISTER, 1
+        )
         if voltage is not None:
             if voltage[0] == 0:
                 # The CS2RS sibling marks Pr4.27 invalid; a zero is that, not a dead bus.
                 self._diagnostic_groups_failed.add("bus_voltage")
                 self._logger.warning(
-                    "Drive bus voltage reads 0; not read again", extra={"motor_id": self._motor_id}
+                    "Drive bus voltage reads 0; not read again",
+                    extra={"motor_id": self._motor_id},
                 )
             else:
                 values["bus_voltage_v"] = voltage[0] / 10.0
@@ -837,7 +904,11 @@ class Motor():
     async def _read_alarm_history_once(self, context: str) -> None:
         if self._alarm_history_count == 0:
             return
-        counts = ALARM_HISTORY_COUNTS if self._alarm_history_count is None else (self._alarm_history_count,)
+        counts = (
+            ALARM_HISTORY_COUNTS
+            if self._alarm_history_count is None
+            else (self._alarm_history_count,)
+        )
         history: tuple[int, ...] | None = None
         for count in counts:
             try:
@@ -861,10 +932,16 @@ class Motor():
             self._alarm_history_count = 0
             self._logger.warning(
                 "Drive alarm history unreadable; not read again",
-                extra={"motor_id": self._motor_id, "register": hex(ALARM_HISTORY_REGISTER), "error": error},
+                extra={
+                    "motor_id": self._motor_id,
+                    "register": hex(ALARM_HISTORY_REGISTER),
+                    "error": error,
+                },
             )
             return
-        stop_reason = await self._read_diagnostic_block("stop_reason", MOTOR_STOP_REASON_REGISTER, 1)
+        stop_reason = await self._read_diagnostic_block(
+            "stop_reason", MOTOR_STOP_REASON_REGISTER, 1
+        )
         fields = {
             "motor_id": self._motor_id,
             "motor_name": getattr(self._params, "motor_name", None),
@@ -881,12 +958,17 @@ class Motor():
         try:
             await self._probe_drive_diagnostics_once()
         except Exception as exc:
-            self._logger.warning("Drive diagnostics probe failed", extra={"motor_id": self._motor_id, "error": str(exc)})
+            self._logger.warning(
+                "Drive diagnostics probe failed",
+                extra={"motor_id": self._motor_id, "error": str(exc)},
+            )
 
     async def _probe_drive_diagnostics_once(self) -> None:
         firmware = []
         for address in FIRMWARE_INFO_REGISTERS:
-            block = await self._read_diagnostic_block(f"firmware_{address:04x}", address, 1)
+            block = await self._read_diagnostic_block(
+                f"firmware_{address:04x}", address, 1
+            )
             firmware.append(None if block is None else block[0])
         fields = {
             "motor_id": self._motor_id,
@@ -913,7 +995,9 @@ class Motor():
         try:
             MOTION_FAULT_DUMP_DIR.mkdir(parents=True, exist_ok=True)
             now = datetime.now(timezone.utc)
-            motor_name = getattr(self._params, "motor_name", None) or f"motor_{self._motor_id}"
+            motor_name = (
+                getattr(self._params, "motor_name", None) or f"motor_{self._motor_id}"
+            )
             run_part = self._diagnostic_run_id or "no_run"
             filename = f"{now.strftime('%Y%m%dT%H%M%S.%fZ')}-{run_part}-{motor_name}-{reason}.json"
             path = MOTION_FAULT_DUMP_DIR / filename
@@ -926,7 +1010,9 @@ class Motor():
                 "correlation_id": self._diagnostic_correlation_id,
                 "target_position_mm": self._target_pos,
                 "current_position_mm": self._cur_pos,
-                "move_started_at_elapsed_s": None if self._move_started_at is None else time.monotonic() - self._move_started_at,
+                "move_started_at_elapsed_s": None
+                if self._move_started_at is None
+                else time.monotonic() - self._move_started_at,
                 "move_start_position_mm": self._move_start_position,
                 "move_target_position_mm": self._move_target_position,
                 "move_rpm": self._move_rpm,
@@ -942,7 +1028,9 @@ class Motor():
                 "fault_state": None if fault_state is None else asdict(fault_state),
                 "samples": [asdict(entry) for entry in self._flight_recorder],
             }
-            path.write_text(json.dumps(payload, indent=2, default=str) + "\n", encoding="utf-8")
+            path.write_text(
+                json.dumps(payload, indent=2, default=str) + "\n", encoding="utf-8"
+            )
             self._logger.warning(
                 "Motion flight recorder dumped",
                 extra={
@@ -964,7 +1052,9 @@ class Motor():
         except Exception as exc:
             self._logger.warning(
                 "Failed to dump motion flight recorder",
-                extra={"motor_id": self._motor_id, "reason": reason, "error": str(exc)}, exc_info=exc)
+                extra={"motor_id": self._motor_id, "reason": reason, "error": str(exc)},
+                exc_info=exc,
+            )
             return None
 
     async def _read_bounded_position_registers(
@@ -1008,7 +1098,9 @@ class Motor():
 
         return pos
 
-    async def get_position(self, *, timeout_s: Optional[float] = None, strict: bool = False) -> float:
+    async def get_position(
+        self, *, timeout_s: Optional[float] = None, strict: bool = False
+    ) -> float:
         """Read the encoder position in logical mm.
 
         `timeout_s` bounds the read for latency-critical callers: each transaction gets that
@@ -1027,7 +1119,10 @@ class Motor():
                 )
             elif abs(reg_low - reg_high) == 1:
                 reg_start = min(reg_high, reg_low)
-                first_reg, second_reg = await self._controller.read_holding_register_block(
+                (
+                    first_reg,
+                    second_reg,
+                ) = await self._controller.read_holding_register_block(
                     self._motor_id,
                     reg_start,
                     count=2,
@@ -1038,11 +1133,17 @@ class Motor():
                 else:
                     pos_l, pos_h = first_reg, second_reg
             else:
-                pos_l = await self._controller.read_holding_registers(self._motor_id, reg_low)
-                pos_h = await self._controller.read_holding_registers(self._motor_id, reg_high)
+                pos_l = await self._controller.read_holding_registers(
+                    self._motor_id, reg_low
+                )
+                pos_h = await self._controller.read_holding_registers(
+                    self._motor_id, reg_high
+                )
 
             if pos_l is None or pos_h is None:
-                raise MotorError(f"Failed to read position registers for motor {self._motor_id}")
+                raise MotorError(
+                    f"Failed to read position registers for motor {self._motor_id}"
+                )
 
             pos = self._decode_raw_position(pos_h, pos_l)
 
@@ -1072,7 +1173,10 @@ class Motor():
 
                 if abs(reg_low - reg_high) == 1:
                     reg_start = min(reg_high, reg_low)
-                    first_reg, second_reg = await self._controller.read_holding_register_block(
+                    (
+                        first_reg,
+                        second_reg,
+                    ) = await self._controller.read_holding_register_block(
                         self._motor_id,
                         reg_start,
                         count=2,
@@ -1083,11 +1187,17 @@ class Motor():
                     else:
                         pos_l, pos_h = first_reg, second_reg
                 else:
-                    pos_l = await self._controller.read_holding_registers(self._motor_id, reg_low)
-                    pos_h = await self._controller.read_holding_registers(self._motor_id, reg_high)
+                    pos_l = await self._controller.read_holding_registers(
+                        self._motor_id, reg_low
+                    )
+                    pos_h = await self._controller.read_holding_registers(
+                        self._motor_id, reg_high
+                    )
 
                 if pos_l is None or pos_h is None:
-                    raise MotorError(f"Failed to re-read position for motor {self._motor_id}")
+                    raise MotorError(
+                        f"Failed to re-read position for motor {self._motor_id}"
+                    )
 
                 pos = self._decode_raw_position(pos_h, pos_l)
 
@@ -1124,7 +1234,9 @@ class Motor():
                         )
 
                     self._last_raw_position = None
-                    self._last_position_read_latency_s = time.monotonic() - read_started_at
+                    self._last_position_read_latency_s = (
+                        time.monotonic() - read_started_at
+                    )
                     return fallback_pos
 
             self._last_raw_position = pos
@@ -1136,7 +1248,9 @@ class Motor():
 
         except Exception as e:
             if not isinstance(e, MotorError):
-                raise MotorError(f"Failed to get position for motor {self._motor_id}: {str(e)}") from e
+                raise MotorError(
+                    f"Failed to get position for motor {self._motor_id}: {str(e)}"
+                ) from e
             raise
 
     # ------------------------------------------------------------------ #
@@ -1152,7 +1266,9 @@ class Motor():
             ),
             # Y switches Pr5.00 per move direction, so a check between moves expects the last write.
             "Peak current": int(
-                self._params.Ip if self._written_peak_current is None else self._written_peak_current
+                self._params.Ip
+                if self._written_peak_current is None
+                else self._written_peak_current
             ),
         }
 
@@ -1326,9 +1442,7 @@ class Motor():
         if remaining:
             raise MotorConfigError(
                 f"Motor {self._motor_id} rejected the brake configuration: "
-                + ", ".join(
-                    f"{name} read={value}" for name, value in remaining.items()
-                )
+                + ", ".join(f"{name} read={value}" for name, value in remaining.items())
             )
 
         if self._park_when_idle:
@@ -1432,9 +1546,7 @@ class Motor():
             "register_function": settings["SO2 output function"],
             "release_delay_ms": settings["Brake release delay"],
             "engagement_delay_ms": settings["Brake engagement delay"],
-            "engagement_speed_threshold": settings[
-                "Brake engagement speed threshold"
-            ],
+            "engagement_speed_threshold": settings["Brake engagement speed threshold"],
             "output_state": output_state,
         }
 
@@ -1480,7 +1592,9 @@ class Motor():
         deadline = time.monotonic() + ENABLE_CONFIRM_TIMEOUT_S
         while await self.is_drive_enabled() is False:
             if time.monotonic() > deadline:
-                raise MotorError(f"Motor {self._motor_id} did not report enabled after Pr0.07=1")
+                raise MotorError(
+                    f"Motor {self._motor_id} did not report enabled after Pr0.07=1"
+                )
             await asyncio.sleep(DISABLE_POLL_S)
 
         await asyncio.sleep(self._brake_release_s + BRAKE_RELEASE_MARGIN_S)
@@ -1499,7 +1613,11 @@ class Motor():
         await self.set_param("Forced enable by software", SOFTWARE_ENABLE_OFF)
         self._disabled_at = time.monotonic()
 
-        deadline = time.monotonic() + self._brake_engagement_delay_ms / 1000.0 + DISABLE_CONFIRM_MARGIN_S
+        deadline = (
+            time.monotonic()
+            + self._brake_engagement_delay_ms / 1000.0
+            + DISABLE_CONFIRM_MARGIN_S
+        )
         while await self.is_drive_enabled() is True:
             if time.monotonic() > deadline:
                 break
@@ -1564,7 +1682,9 @@ class Motor():
                     "motor_id": self._motor_id,
                     "motor_name": getattr(self._params, "motor_name", None),
                     "error": str(e),
-                }, exc_info=e)
+                },
+                exc_info=e,
+            )
 
     # ------------------------------------------------------------------ #
     #  Alarm / fault management
@@ -1605,10 +1725,15 @@ class Motor():
 
     def ensure_not_faulted(self) -> None:
         """Refuse new moves while this axis is faulted, until clear_alarm() or home() resets it."""
-        if self._simulated_fault is False and self._status not in TERMINAL_MOTOR_STATUSES:
+        if (
+            self._simulated_fault is False
+            and self._status not in TERMINAL_MOTOR_STATUSES
+        ):
             return
 
-        fault_type = "simulated fault" if self._simulated_fault else self._status.name.lower()
+        fault_type = (
+            "simulated fault" if self._simulated_fault else self._status.name.lower()
+        )
         error = MotorError(
             f"Motor {self._motor_id} is in {fault_type} state; clear the alarm or home it before moving"
         )
@@ -1650,11 +1775,17 @@ class Motor():
             await self.set_param("Velocity", self._params.rpm)
 
         except Exception as e:
-            raise MotorConfigError(f"Failed to configure movement parameters: {str(e)}") from e
+            raise MotorConfigError(
+                f"Failed to configure movement parameters: {str(e)}"
+            ) from e
 
     def _is_physical_mapping_inverted(self) -> bool:
         p0 = self._params.phys_at_zero if self._params.phys_at_zero is not None else 0
-        pm = self._params.phys_at_max if self._params.phys_at_max is not None else self._params.lim
+        pm = (
+            self._params.phys_at_max
+            if self._params.phys_at_max is not None
+            else self._params.lim
+        )
         return p0 > pm
 
     async def _start_absolute_move(
@@ -1707,7 +1838,9 @@ class Motor():
         physical_pos = self._params.logical_to_physical(value)
 
         ppr = getattr(self._params, "ppr", 10000)
-        pulse = motor_helpers.rev_to_pulse(motor_helpers.mm_to_rev(physical_pos, self._params.mpr), ppr)
+        pulse = motor_helpers.rev_to_pulse(
+            motor_helpers.mm_to_rev(physical_pos, self._params.mpr), ppr
+        )
 
         # Every move writes its own profile: the registers otherwise keep whatever the
         # last move, home or move_config() left, and the logged rpm/accel would lie. That
@@ -1724,7 +1857,9 @@ class Motor():
 
         await self.set_param("Position High", pulse[0])
         await self.set_param("Position Low", pulse[1])
-        await self._apply_move_peak_current(None if self._cur_pos is None else value - self._cur_pos)
+        await self._apply_move_peak_current(
+            None if self._cur_pos is None else value - self._cur_pos
+        )
 
         self._logger.debug(
             "Set position registers",
@@ -1735,7 +1870,7 @@ class Motor():
                 "pulse_high": pulse[0],
                 "pulse_low": pulse[1],
                 "total_pulses": (pulse[0] << 16) | pulse[1],
-            }
+            },
         )
 
         await self._verify_brake_output_before_motion_trigger()
@@ -1743,9 +1878,7 @@ class Motor():
         self._settled_pos = None
         try:
             await self._controller.write_single_register(
-                self._motor_id,
-                motor_helpers.TRIGGER,
-                0x10
+                self._motor_id, motor_helpers.TRIGGER, 0x10
             )
 
             await asyncio.sleep(0.1)
@@ -1755,7 +1888,9 @@ class Motor():
             raise
 
         self._status = MotorStatus.MOVING
-        self._pending_motion = functools.partial(self._start_absolute_move, value, rpm, accel)
+        self._pending_motion = functools.partial(
+            self._start_absolute_move, value, rpm, accel
+        )
         self._move_started_at = time.monotonic()
         self._move_start_position = self._cur_pos
         self._move_target_position = value
@@ -1770,14 +1905,16 @@ class Motor():
                 "motor_name": getattr(self._params, "motor_name", None),
                 "start_position_mm": self._move_start_position,
                 "target_mm": value,
-                "distance_mm": None if self._move_start_position is None else value - self._move_start_position,
+                "distance_mm": None
+                if self._move_start_position is None
+                else value - self._move_start_position,
                 "limit_mm": self._params.lim,
                 "rpm": self._move_rpm,
                 "accel": self._move_accel,
                 "peak_current": self._written_peak_current,
                 "run_id": self._diagnostic_run_id,
                 "correlation_id": self._diagnostic_correlation_id,
-            }
+            },
         )
 
         return True
@@ -1815,7 +1952,9 @@ class Motor():
             self.ensure_not_faulted()
 
             if self._safety:
-                waited = await self._wait_for_safety_clear("home_move" if homing else "move", target_mm=value)
+                waited = await self._wait_for_safety_clear(
+                    "home_move" if homing else "move", target_mm=value
+                )
                 # A trip latched during the wait must refuse before any trigger is sent.
                 self._raise_if_aborted()
                 if waited is True and recheck_guard is True:
@@ -1835,7 +1974,9 @@ class Motor():
                 self._on_move_complete(elapsed)
 
             if status != MotorStatus.STOPPED:
-                error_type = MotorTimeoutError if status == MotorStatus.TIMEOUT else MotorError
+                error_type = (
+                    MotorTimeoutError if status == MotorStatus.TIMEOUT else MotorError
+                )
                 error = error_type(
                     f"Movement failed for motor {self._motor_id} (status={status.name})"
                 )
@@ -1878,11 +2019,17 @@ class Motor():
             return await self._start_absolute_move(value, rpm, accel)
 
         except Exception as e:
-            if not isinstance(e, (MotorError, MotorLimitError)) and not _is_guard_refusal(e):
-                raise MotorError(f"Failed to start movement to {value}mm: {str(e)}") from e
+            if not isinstance(
+                e, (MotorError, MotorLimitError)
+            ) and not _is_guard_refusal(e):
+                raise MotorError(
+                    f"Failed to start movement to {value}mm: {str(e)}"
+                ) from e
             raise
 
-    async def jog(self, dist: float, rpm: Optional[int] = None, homing: bool = False) -> MotorStatus:
+    async def jog(
+        self, dist: float, rpm: Optional[int] = None, homing: bool = False
+    ) -> MotorStatus:
         self.ensure_not_faulted()
         self._raise_if_aborted()
 
@@ -1891,13 +2038,17 @@ class Motor():
 
         return await self._jog(dist, rpm=rpm, homing=homing)
 
-    async def _jog(self, dist: float, rpm: Optional[int] = None, homing: bool = False) -> MotorStatus:
+    async def _jog(
+        self, dist: float, rpm: Optional[int] = None, homing: bool = False
+    ) -> MotorStatus:
         try:
             self.ensure_not_faulted()
 
             physical_dist = self._params.logical_to_physical_delta(dist)
             ppr = getattr(self._params, "ppr", 10000)
-            pulse = motor_helpers.rev_to_pulse(motor_helpers.mm_to_rev(physical_dist, self._params.mpr), ppr)
+            pulse = motor_helpers.rev_to_pulse(
+                motor_helpers.mm_to_rev(physical_dist, self._params.mpr), ppr
+            )
 
             await self.set_param("Control word", 0x1111)
             await self.set_param("Motion of Path 0", 0x41)
@@ -1921,9 +2072,7 @@ class Motor():
             await self._enable_for_motion()
             self._settled_pos = None
             await self._controller.write_single_register(
-                self._motor_id,
-                motor_helpers.TRIGGER,
-                0x10
+                self._motor_id, motor_helpers.TRIGGER, 0x10
             )
             # Deliberately no _pending_motion here: a relative jog cannot be
             # restarted from the current position without travelling the full
@@ -1954,7 +2103,9 @@ class Motor():
             return MotorStatus.STOPPED
 
         except Exception as e:
-            if not isinstance(e, (MotorError, MotorTimeoutError)) and not _is_guard_refusal(e):
+            if not isinstance(
+                e, (MotorError, MotorTimeoutError)
+            ) and not _is_guard_refusal(e):
                 raise MotorError(f"Relative move failed: {str(e)}") from e
             raise
 
@@ -1963,11 +2114,13 @@ class Motor():
         stop_started = time.monotonic()
         self._release_home_trip_hold()
         try:
-            with bounded_transactions(self._bus_read_timeout_s) if self._bus_silent else contextlib.nullcontext():
+            with (
+                bounded_transactions(self._bus_read_timeout_s)
+                if self._bus_silent
+                else contextlib.nullcontext()
+            ):
                 await self._controller.write_single_register(
-                    self._motor_id,
-                    motor_helpers.TRIGGER,
-                    0x40
+                    self._motor_id, motor_helpers.TRIGGER, 0x40
                 )
             self._bus_silent = False
             self._log_stop_under_block(stop_started)
@@ -2100,25 +2253,43 @@ class Motor():
                 await self._read_following_error_for_trace(state)
                 diagnostics = await self._read_drive_diagnostics()
                 self._record_flight_snapshot(
-                    snapshot, alarm_state, state, position_delta, brake_output, diagnostics
+                    snapshot,
+                    alarm_state,
+                    state,
+                    position_delta,
+                    brake_output,
+                    diagnostics,
                 )
 
                 if self._is_homing_limit_stop(homing, alarm_state, state):
-                    return await self._finish_homing_limit_stop(snapshot, alarm_state, state)
+                    return await self._finish_homing_limit_stop(
+                        snapshot, alarm_state, state
+                    )
 
-                fault_state = self._detect_motion_fault(snapshot, alarm_state, state, position_delta)
+                fault_state = self._detect_motion_fault(
+                    snapshot, alarm_state, state, position_delta
+                )
 
-                if self._is_software_motion_fault_only(snapshot, alarm_state, fault_state) is True:
+                if (
+                    self._is_software_motion_fault_only(
+                        snapshot, alarm_state, fault_state
+                    )
+                    is True
+                ):
                     if await self._did_observe_progress_on_fresh_read(state) is True:
                         continue
 
                 if fault_state.is_fault:
-                    return await self._finish_fault(homing, snapshot, alarm_state, fault_state, state)
+                    return await self._finish_fault(
+                        homing, snapshot, alarm_state, fault_state, state
+                    )
 
                 if homing is True:
                     trip = self._home_guard_trip_for(state)
                     if trip is not None:
-                        return await self._finish_home_guard_trip(trip, snapshot, alarm_state, state)
+                        return await self._finish_home_guard_trip(
+                            trip, snapshot, alarm_state, state
+                        )
 
                 if self._is_move_timed_out(state, timeout):
                     return await self._finish_timeout(timeout, homing, state)
@@ -2255,7 +2426,11 @@ class Motor():
     def _arm_home_trip_hold(self, state: MotionWaitState) -> None:
         # Only once the seek has moved: a seek that starts on its switch needs a position change
         # read before the hold, or its trip would not count as the limit stop.
-        if self._home_trip_hold_s is None or state.home_trip_hold_armed is True or state.has_moved is False:
+        if (
+            self._home_trip_hold_s is None
+            or state.home_trip_hold_armed is True
+            or state.has_moved is False
+        ):
             return
         state.home_trip_hold_armed = True
         self._home_trip_hold_until = time.monotonic() + self._home_trip_hold_s
@@ -2273,8 +2448,12 @@ class Motor():
             self._controller.release_unit(self._motor_id)
 
     def _home_overtravel_limit_mm(self) -> float:
-        travel_mm = float(self._params.lim) - float(getattr(self._params, "lower_lim", 0.0) or 0.0)
-        return travel_mm + max(HOME_OVERTRAVEL_MARGIN_MM, travel_mm * HOME_OVERTRAVEL_MARGIN_FRACTION)
+        travel_mm = float(self._params.lim) - float(
+            getattr(self._params, "lower_lim", 0.0) or 0.0
+        )
+        return travel_mm + max(
+            HOME_OVERTRAVEL_MARGIN_MM, travel_mm * HOME_OVERTRAVEL_MARGIN_FRACTION
+        )
 
     def _is_home_overtravel(self, state: MotionWaitState) -> bool:
         raw = self._last_seen_raw_position
@@ -2363,7 +2542,9 @@ class Motor():
 
         return current_task is not None and current_task.cancelling() > 0
 
-    def _trip_bus_unresponsive(self, state: MotionWaitState, error: Optional[BaseException]) -> None:
+    def _trip_bus_unresponsive(
+        self, state: MotionWaitState, error: Optional[BaseException]
+    ) -> None:
         """Report the axis's supervision as lost. In enforce the report trips the latch, and the
         loop's next abort check stops this axis like every other; without a reporter that trips,
         this axis fails on its own. Later stops to this axis stay bounded until it answers again."""
@@ -2371,10 +2552,16 @@ class Motor():
             self._bus_silent = True
         self._report(
             "motion_bus_unresponsive",
-            {"misses": state.bus_misses, "bound_s": self._bus_read_timeout_s, "error": None if error is None else str(error)},
+            {
+                "misses": state.bus_misses,
+                "bound_s": self._bus_read_timeout_s,
+                "error": None if error is None else str(error),
+            },
         )
         if self._bus_watch_mode == "enforce" and self._abort_error() is None:
-            raise MotorError(f"Motor {self._motor_id} stopped answering during a move ({state.bus_misses} reads)")
+            raise MotorError(
+                f"Motor {self._motor_id} stopped answering during a move ({state.bus_misses} reads)"
+            )
 
     async def _stop_for_invariant_trip(self) -> None:
         """Stop a move an invariant tripped. A commanded stop keeps the frame, so the axis stays
@@ -2382,12 +2569,20 @@ class Motor():
         does not land (the bus is the problem) leaves the position untrusted instead."""
         self._logger.warning(
             "Motion stopped by an invariant trip",
-            extra={"motor_id": self._motor_id, "position_mm": self._cur_pos, "target_mm": self._target_pos},
+            extra={
+                "motor_id": self._motor_id,
+                "position_mm": self._cur_pos,
+                "target_mm": self._target_pos,
+            },
         )
         try:
             await self._stop_and_clear_motion()
         except Exception as exc:
-            self._logger.error("Stop after an invariant trip failed", extra={"motor_id": self._motor_id}, exc_info=exc)
+            self._logger.error(
+                "Stop after an invariant trip failed",
+                extra={"motor_id": self._motor_id},
+                exc_info=exc,
+            )
             self.invalidate_position()
             return
         if self._status not in TERMINAL_MOTOR_STATUSES:
@@ -2404,7 +2599,9 @@ class Motor():
 
     async def _read_motion_snapshot(self) -> MotionSnapshot:
         status_reg = getattr(self._params, "status_reg", 0x1003)
-        status = await self._controller.read_holding_registers(self._motor_id, status_reg)
+        status = await self._controller.read_holding_registers(
+            self._motor_id, status_reg
+        )
 
         if status is None:
             self._logger.error(
@@ -2412,12 +2609,16 @@ class Motor():
                 extra={"motor_id": self._motor_id},
             )
 
-            raise MotorError(f"Failed to read motion status from motor {self._motor_id}")
+            raise MotorError(
+                f"Failed to read motion status from motor {self._motor_id}"
+            )
 
         complete_bit = getattr(self._params, "status_complete_bit", 5)
         fault_bit_num = getattr(self._params, "status_fault_bit", 0)
         complete = bool(status & (1 << complete_bit))
-        fault_bit = bool(status & (1 << fault_bit_num)) if fault_bit_num is not None else False
+        fault_bit = (
+            bool(status & (1 << fault_bit_num)) if fault_bit_num is not None else False
+        )
 
         return MotionSnapshot(
             status_word=status,
@@ -2469,7 +2670,9 @@ class Motor():
             **fields,
         }
         started = time.monotonic()
-        self._logger.info("Motion waiting for the safety interlock to clear", extra=extra)
+        self._logger.info(
+            "Motion waiting for the safety interlock to clear", extra=extra
+        )
         try:
             await safety.wait_clear()
         except asyncio.CancelledError:
@@ -2484,7 +2687,9 @@ class Motor():
         )
         return True
 
-    async def _pause_for_safety_if_needed(self, state: MotionWaitState, *, homing: bool = False) -> bool:
+    async def _pause_for_safety_if_needed(
+        self, state: MotionWaitState, *, homing: bool = False
+    ) -> bool:
         if not self._safety or not self._safety.blocked:
             return False
 
@@ -2621,9 +2826,14 @@ class Motor():
                 "homing": homing,
                 "elapsed": time.monotonic() - state.start_time,
                 "has_moved": state.has_moved,
-                "loop_period_ms": round((time.monotonic() - state.start_time) / max(state.iterations, 1) * 1000, 1),
+                "loop_period_ms": round(
+                    (time.monotonic() - state.start_time)
+                    / max(state.iterations, 1)
+                    * 1000,
+                    1,
+                ),
                 **self._diagnostic_move_summary(),
-            }
+            },
         )
 
         return MotorStatus.STOPPED
@@ -2632,8 +2842,16 @@ class Motor():
         """Peaks of this move's diagnostic samples; the recorder restarts at every move."""
         if self._diagnostics_enabled is False:
             return {}
-        errors = [e.following_error_mm for e in self._flight_recorder if e.following_error_mm is not None]
-        volts = [e.bus_voltage_v for e in self._flight_recorder if e.bus_voltage_v is not None]
+        errors = [
+            e.following_error_mm
+            for e in self._flight_recorder
+            if e.following_error_mm is not None
+        ]
+        volts = [
+            e.bus_voltage_v
+            for e in self._flight_recorder
+            if e.bus_voltage_v is not None
+        ]
         return {
             "following_error_peak_mm": max(errors, key=abs) if errors else None,
             "bus_voltage_min_v": min(volts) if volts else None,
@@ -2658,7 +2876,9 @@ class Motor():
         except Exception as alarm_exc:
             self._logger.warning(
                 "Failed to read motor alarm register",
-                extra={"motor_id": self._motor_id, "error": str(alarm_exc)}, exc_info=alarm_exc)
+                extra={"motor_id": self._motor_id, "error": str(alarm_exc)},
+                exc_info=alarm_exc,
+            )
 
             raise
 
@@ -2676,7 +2896,9 @@ class Motor():
         is_at_home_approach_target = False
 
         if self._cur_pos is not None:
-            is_at_home_approach_target = self._is_at_home_approach_target(float(self._cur_pos))
+            is_at_home_approach_target = self._is_at_home_approach_target(
+                float(self._cur_pos)
+            )
 
         return state.has_moved is True or is_at_home_approach_target is True
 
@@ -2687,7 +2909,11 @@ class Motor():
         state: MotionWaitState,
     ) -> MotorStatus:
         await self._stop_and_clear_motion()
-        status = self._status if self._status in TERMINAL_MOTOR_STATUSES else MotorStatus.STOPPED
+        status = (
+            self._status
+            if self._status in TERMINAL_MOTOR_STATUSES
+            else MotorStatus.STOPPED
+        )
 
         self._logger.warning(
             "Limit stop detected during homing",
@@ -2746,7 +2972,11 @@ class Motor():
         if fault_state.is_fault is False:
             return False
 
-        if snapshot.has_fault_bit is True or alarm_state.is_active is True or self._simulated_fault is True:
+        if (
+            snapshot.has_fault_bit is True
+            or alarm_state.is_active is True
+            or self._simulated_fault is True
+        ):
             return False
 
         return fault_state.stall_detected is True or fault_state.no_progress is True
@@ -2793,7 +3023,11 @@ class Motor():
         state: MotionWaitState,
     ) -> MotorStatus:
         await self.stop()
-        terminal_status = self._status if self._status in TERMINAL_MOTOR_STATUSES else MotorStatus.FAULT
+        terminal_status = (
+            self._status
+            if self._status in TERMINAL_MOTOR_STATUSES
+            else MotorStatus.FAULT
+        )
         dump_path = self._dump_flight_recorder(
             reason="fault",
             state=state,
@@ -2803,10 +3037,9 @@ class Motor():
         )
         # Alarm 32 with the fault bit is how these drives report any stop during a homing seek,
         # the guard's stop included (lb4a-3: status word 65), not a drive fault.
-        self._last_fault_was_hardware = (
-            not self._is_software_motion_fault_only(snapshot, alarm_state, fault_state)
-            and not (homing and alarm_state.alarm_code == 32)
-        )
+        self._last_fault_was_hardware = not self._is_software_motion_fault_only(
+            snapshot, alarm_state, fault_state
+        ) and not (homing and alarm_state.alarm_code == 32)
         self._last_fault_context = {
             "motor_id": self._motor_id,
             "status_word": snapshot.status_word,
@@ -2829,7 +3062,8 @@ class Motor():
                     "alarm_code": alarm_state.alarm_code,
                     "stall_detected": fault_state.stall_detected,
                     "no_progress": fault_state.no_progress,
-                    "seconds_since_progress": time.monotonic() - state.last_movement_time,
+                    "seconds_since_progress": time.monotonic()
+                    - state.last_movement_time,
                     "position_mm": self._cur_pos,
                     "target_mm": self._target_pos,
                     "flight_recorder_path": dump_path,
@@ -2845,7 +3079,11 @@ class Motor():
         fault_type = "Simulated fault" if self._simulated_fault else "Fault"
         target_pos = self._target_pos
         current_pos = self._cur_pos
-        target_error = None if target_pos is None or current_pos is None else target_pos - current_pos
+        target_error = (
+            None
+            if target_pos is None or current_pos is None
+            else target_pos - current_pos
+        )
 
         self._logger.warning(
             f"{fault_type} detected - stopping motor, manual intervention required",
@@ -2882,7 +3120,11 @@ class Motor():
         state: MotionWaitState,
     ) -> MotorStatus:
         await self.stop()
-        terminal_status = self._status if self._status in TERMINAL_MOTOR_STATUSES else MotorStatus.TIMEOUT
+        terminal_status = (
+            self._status
+            if self._status in TERMINAL_MOTOR_STATUSES
+            else MotorStatus.TIMEOUT
+        )
         target_pos = self._target_pos
         current_pos = self._cur_pos
         dump_path = self._dump_flight_recorder(
@@ -2902,7 +3144,7 @@ class Motor():
                 "seconds_since_progress": time.monotonic() - state.last_movement_time,
                 "flight_recorder_path": dump_path,
                 "run_id": self._diagnostic_run_id,
-            }
+            },
         )
         self._clear_pending_motion()
         self._status = terminal_status
@@ -2916,7 +3158,11 @@ class Motor():
     # ------------------------------------------------------------------ #
 
     def _get_home_direction(self) -> int:
-        return int(self._params.dr) ^ 1 ^ (1 if self._is_physical_mapping_inverted() else 0)
+        return (
+            int(self._params.dr)
+            ^ 1
+            ^ (1 if self._is_physical_mapping_inverted() else 0)
+        )
 
     async def _prepare_home_motion(self, rpm: int, direction: int) -> None:
         await self.set_param("Control word", 0x1111)
@@ -2973,7 +3219,9 @@ class Motor():
         await self.set_param("Allowed max position following error", limit)
         actual = await self.get_param("Allowed max position following error")
         if actual != limit:
-            raise MotorConfigError(f"readback mismatch: configured={limit}, read={actual}")
+            raise MotorConfigError(
+                f"readback mismatch: configured={limit}, read={actual}"
+            )
 
     async def _clear_homing_trip(self) -> None:
         """Clear the homing trip, then wait for no alarm, no motion and 0x6002 ready."""
@@ -2983,7 +3231,9 @@ class Motor():
         while True:
             status = await self.get_param("Motion status")
             alarm = await self.get_param("Current alarm")
-            trigger = await self._controller.read_holding_registers(self._motor_id, motor_helpers.TRIGGER)
+            trigger = await self._controller.read_holding_registers(
+                self._motor_id, motor_helpers.TRIGGER
+            )
 
             settled = (
                 alarm == 0
@@ -3069,21 +3319,31 @@ class Motor():
         """
         await self._retry_failed_trial_restore()
         descent = self._descent_peak_current
-        if descent is None or self._peak_current_override is not None or self._hold_enabled is True:
+        if (
+            descent is None
+            or self._peak_current_override is not None
+            or self._hold_enabled is True
+        ):
             return
         going_down = delta_mm is not None and delta_mm < 0
-        await self._set_and_verify_peak_current(descent if going_down else int(self._params.Ip))
+        await self._set_and_verify_peak_current(
+            descent if going_down else int(self._params.Ip)
+        )
 
     def following_error_counts(self, limit_mm: float) -> int:
         """Pr0.05 value for a following-error limit in mm: encoder counts, per the manual."""
         cpr = int(getattr(self._params, "encoder_resolution_cpr", 4000))
         return round(limit_mm / self._params.mpr * cpr)
 
-    async def _arm_following_error_trip(self, limit_mm: float = HOME_FOLLOWING_ERROR_MM) -> None:
+    async def _arm_following_error_trip(
+        self, limit_mm: float = HOME_FOLLOWING_ERROR_MM
+    ) -> None:
         """Pr4.22 bit2 on, Pr0.05 = limit_mm in encoder counts."""
         counts = self.following_error_counts(limit_mm)
         if not 0 < counts <= 0xFFFF:
-            raise MotorConfigError(f"Following-error limit out of range: {counts} counts")
+            raise MotorConfigError(
+                f"Following-error limit out of range: {counts} counts"
+            )
 
         detection = await self.get_param("Alarm detection")
         settings = {
@@ -3159,7 +3419,9 @@ class Motor():
         )
 
     @asynccontextmanager
-    async def trial_drive_settings(self, *, peak_current: int, following_error_mm: float):
+    async def trial_drive_settings(
+        self, *, peak_current: int, following_error_mm: float
+    ):
         """Move at a reduced Pr5.00 behind a tight following-error trip, for current tests.
 
         Only on an axis that parks between moves, so every write lands with the load on the
@@ -3170,7 +3432,9 @@ class Motor():
         later trial until the motor is configured again.
         """
         if self._park_when_idle is False:
-            raise MotorConfigError(f"Motor {self._motor_id} does not park; trial settings refused")
+            raise MotorConfigError(
+                f"Motor {self._motor_id} does not park; trial settings refused"
+            )
         if self._trial_restore_failed is True:
             raise MotorConfigError(
                 f"Motor {self._motor_id} trial settings were not restored; reconfigure before another trial"
@@ -3207,7 +3471,10 @@ class Motor():
         rewrites them when descent_Ip is unset. Not while a trial runs (override set). A second
         failure raises, so the axis never moves on trial settings.
         """
-        if self._trial_restore_failed is False or self._peak_current_override is not None:
+        if (
+            self._trial_restore_failed is False
+            or self._peak_current_override is not None
+        ):
             return
 
         self._logger.warning(
@@ -3290,7 +3557,11 @@ class Motor():
         if distance_mm <= 0:
             raise MotorConfigError("Pre-home clearance distance must be positive")
 
-        logical_distance_mm = -distance_mm if self._is_physical_mapping_inverted() is True else distance_mm
+        logical_distance_mm = (
+            -distance_mm
+            if self._is_physical_mapping_inverted() is True
+            else distance_mm
+        )
         self._logger.info(
             "Starting pre-home clearance move",
             extra={
@@ -3327,7 +3598,9 @@ class Motor():
                     },
                 )
             except Exception as restore_error:
-                restore_errors.append(f"peak current to {restore_peak_current}: {restore_error}")
+                restore_errors.append(
+                    f"peak current to {restore_peak_current}: {restore_error}"
+                )
 
         return restore_errors
 
@@ -3340,7 +3613,9 @@ class Motor():
         to 0 after the lift still stalled the next move, so Y stays lifted.
         """
         rpm = self._params.home_rpm or self._params.ret_rpm
-        await self._move_to_position(Y_HOME_SETTLE_LIFT_MM, rpm=rpm, recheck_guard=recheck_guard)
+        await self._move_to_position(
+            Y_HOME_SETTLE_LIFT_MM, rpm=rpm, recheck_guard=recheck_guard
+        )
 
     async def _verify_home_limit_engaged(self) -> None:
         if self._home_limit_input is None:
@@ -3367,7 +3642,9 @@ class Motor():
         try:
             await self._arm_following_error_trip()
         except Exception as e:
-            raise MotorConfigError(f"Failed to arm following-error trip: {str(e)}") from e
+            raise MotorConfigError(
+                f"Failed to arm following-error trip: {str(e)}"
+            ) from e
 
     async def _run_pre_home_approach(
         self, pre_home_clearance_mm: Optional[float], skip_pre_home_approach: bool
@@ -3375,7 +3652,9 @@ class Motor():
         """Return whether the approach moved the axis near home."""
         try:
             if pre_home_clearance_mm is not None:
-                await self._move_away_from_home(pre_home_clearance_mm, self._params.ret_rpm)
+                await self._move_away_from_home(
+                    pre_home_clearance_mm, self._params.ret_rpm
+                )
             if skip_pre_home_approach is True:
                 self._logger.warning(
                     "Skipping pre-home approach",
@@ -3391,7 +3670,9 @@ class Motor():
                 raise
             raise MotorConfigError(f"Failed during pre-home approach: {str(e)}") from e
 
-    def _should_seek_home_fast_first(self, approach_moved: bool, *, provisional: bool = False) -> bool:
+    def _should_seek_home_fast_first(
+        self, approach_moved: bool, *, provisional: bool = False
+    ) -> bool:
         # No approach and the switch open: the axis may be anywhere (after a drive power cycle
         # the counter reads 0 wherever it stands), so the slow seek could cover the whole travel.
         # Provisional homes may stop short on an obstruction and always seek at home_rpm.
@@ -3403,13 +3684,21 @@ class Motor():
         except Exception:
             return False
 
-    async def _seek_home_stop(self, rpm: int, home_dir: int, recheck_guard: bool = True) -> MotorStatus:
+    async def _seek_home_stop(
+        self, rpm: int, home_dir: int, recheck_guard: bool = True
+    ) -> MotorStatus:
         try:
             await self._prepare_home_motion(rpm, home_dir)
         except Exception as e:
-            raise MotorConfigError(f"Failed to configure homing parameters: {str(e)}") from e
+            raise MotorConfigError(
+                f"Failed to configure homing parameters: {str(e)}"
+            ) from e
 
-        if self._safety and await self._wait_for_safety_clear("home_seek") is True and recheck_guard:
+        if (
+            self._safety
+            and await self._wait_for_safety_clear("home_seek") is True
+            and recheck_guard
+        ):
             await self._recheck_motion_guard(None)
 
         self._safety_interrupted_move = False
@@ -3440,7 +3729,9 @@ class Motor():
     def _consume_safety_stop(self, stop: MotorStatus) -> bool:
         safety_interrupted = self._safety_interrupted_move
         self._safety_interrupted_move = False
-        if safety_interrupted is True and not (stop == MotorStatus.FAULT and self._last_fault_was_hardware):
+        if safety_interrupted is True and not (
+            stop == MotorStatus.FAULT and self._last_fault_was_hardware
+        ):
             # The pause stopped the drive short of its limit and the seek is not
             # restarted, so zeroing here would set home wherever the axis stopped.
             # A real drive fault after the pause falls through and still crashes.
@@ -3520,12 +3811,16 @@ class Motor():
         if restore_errors:
             self._is_homed = False
             self._hard_stopped = True
-            message = f"Failed to restore motor {self._motor_id} " + "; ".join(restore_errors)
+            message = f"Failed to restore motor {self._motor_id} " + "; ".join(
+                restore_errors
+            )
             if home_failed is True:
                 # Keep the homing failure as the reported cause.
                 self._logger.warning(message, extra={"motor_id": self._motor_id})
             else:
-                self._emit_init("failed", detail="home", code="motor_settings_restore_failed")
+                self._emit_init(
+                    "failed", detail="home", code="motor_settings_restore_failed"
+                )
                 raise MotorConfigError(message)
 
     # ------------------------------------------------------------------ #
@@ -3571,12 +3866,20 @@ class Motor():
             home_dir = self._get_home_direction()
             home_rpm = self._params.home_rpm or self._params.ret_rpm
 
-            approach_moved = False if provisional else await self._run_pre_home_approach(
-                pre_home_clearance_mm, skip_pre_home_approach
+            approach_moved = (
+                False
+                if provisional
+                else await self._run_pre_home_approach(
+                    pre_home_clearance_mm, skip_pre_home_approach
+                )
             )
 
             # Wait before the homing overrides go on, so a blocked axis does not sit on them.
-            if self._safety and await self._wait_for_safety_clear("home") is True and guarded:
+            if (
+                self._safety
+                and await self._wait_for_safety_clear("home") is True
+                and guarded
+            ):
                 await self._recheck_motion_guard(None)
 
             # A caller's current wins, then the configured home_Ip; otherwise the seek runs down
@@ -3599,7 +3902,12 @@ class Motor():
                 )
                 await self._set_and_verify_peak_current(int(seek_peak_current))
 
-            if self._should_seek_home_fast_first(approach_moved, provisional=provisional) is True:
+            if (
+                self._should_seek_home_fast_first(
+                    approach_moved, provisional=provisional
+                )
+                is True
+            ):
                 # Find the switch at home_fast_rpm, back off to the approach target, then take
                 # the final stop at home_rpm like a routine home.
                 fast_rpm = int(self._params.home_fast_rpm)
@@ -3610,7 +3918,9 @@ class Motor():
                 await self._seek_home_stop(fast_rpm, home_dir, recheck_guard=guarded)
                 zero_rewritten = True
                 await self._zero_at_home(is_y_axis, provisional)
-                await self._move_to_position(self._get_home_approach_target_mm(), rpm=fast_rpm, homing=False)
+                await self._move_to_position(
+                    self._get_home_approach_target_mm(), rpm=fast_rpm, homing=False
+                )
 
             await self._seek_home_stop(home_rpm, home_dir, recheck_guard=guarded)
             zero_rewritten = True
@@ -3626,7 +3936,8 @@ class Motor():
                     self._is_homed = False
                     self._hard_stopped = True
                     raise MotorConfigError(
-                        f"Failed to restore motor {self._motor_id} " + "; ".join(restore_errors)
+                        f"Failed to restore motor {self._motor_id} "
+                        + "; ".join(restore_errors)
                     )
                 await self._settle_after_home(recheck_guard=guarded)
 
@@ -3648,11 +3959,16 @@ class Motor():
         except Exception as e:
             home_failed = True
             self._report_home_failure(e, isinstance(e, MotorSafetyStopError))
-            if not isinstance(e, (MotorError, MotorConfigError, MotorTimeoutError)) and not _is_guard_refusal(e):
+            if not isinstance(
+                e, (MotorError, MotorConfigError, MotorTimeoutError)
+            ) and not _is_guard_refusal(e):
                 raise MotorError(f"Unexpected error during homing: {str(e)}") from e
             raise
         finally:
             self._is_homing = False
             await self._restore_after_home(
-                restore_following_error, restore_peak_current, home_failed, zero_rewritten
+                restore_following_error,
+                restore_peak_current,
+                home_failed,
+                zero_rewritten,
             )

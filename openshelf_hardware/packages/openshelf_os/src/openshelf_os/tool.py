@@ -10,21 +10,50 @@ import time
 import openshelf_os.common as c
 
 from enum import Enum
-from typing import Optional, Literal, List, Any, Awaitable, Callable, Collection, Sequence
+from typing import (
+    Optional,
+    Literal,
+    List,
+    Any,
+    Awaitable,
+    Callable,
+    Collection,
+    Sequence,
+)
 from openshelf_os.common import Motor as MotorConfig
 from hardware.controller import SharedModbusController as Controller
 from hardware.exceptions import HardwareError
 from hardware.laser import LaserSensor
-from hardware.motor import Motor, MotorStatus, MOTOR_WAIT_TIMEOUT, TERMINAL_MOTOR_STATUSES, SETTLED_ON_TARGET_TOLERANCE_MM
+from hardware.motor import (
+    Motor,
+    MotorStatus,
+    MOTOR_WAIT_TIMEOUT,
+    TERMINAL_MOTOR_STATUSES,
+    SETTLED_ON_TARGET_TOLERANCE_MM,
+)
 from hardware.servo import GripState, Servo
 from openshelf_os.common import load_config_file
-from openshelf_os.motion_invariants import AXIS_MOVED_UNEXPECTEDLY_CODE, CarryGuard, TripLatch, report_invariant
+from openshelf_os.motion_invariants import (
+    AXIS_MOVED_UNEXPECTEDLY_CODE,
+    CarryGuard,
+    TripLatch,
+    report_invariant,
+)
 from openshelf_os.exceptions import (
-    MotorError, ConfigError,
-    GripperError, GripVerificationError, MotionInvariantError, MovementError, MotorWaitTimeoutError,
-    RotationClearanceError, YAxisClearanceError,
+    MotorError,
+    ConfigError,
+    GripperError,
+    GripVerificationError,
+    MotionInvariantError,
+    MovementError,
+    MotorWaitTimeoutError,
+    RotationClearanceError,
+    YAxisClearanceError,
     FridgeSafetyError,
-    GRIP_DROPPED_CODE, GRIP_PICK_FAILED_CODE, GRIP_RELEASE_FAILED_CODE, TRAY_LEFT_ON_TOOL_CODE
+    GRIP_DROPPED_CODE,
+    GRIP_PICK_FAILED_CODE,
+    GRIP_RELEASE_FAILED_CODE,
+    TRAY_LEFT_ON_TOOL_CODE,
 )
 
 
@@ -49,6 +78,7 @@ Y_STARTUP_HOME_CLEARANCE_MM = 10.0
 TOOL_AXES = ("x_axis", "y_axis", "z_axis", "stage", "rotate")
 Y_STARTUP_HOME_PEAK_CURRENT = 30
 
+
 @dataclass(frozen=True)
 class _ExtendedYMotionScope:
     reason: str
@@ -58,12 +88,14 @@ class _ExtendedYMotionScope:
 # Set only by the moves that run Y with the tool deliberately extended (IO box transfer, laser
 # scan mode, bounded calibration jogs, developer-confirmed overrides). Tasks created inside the
 # scope inherit it, so it must cover the whole move including its wait.
-_extended_y_motion_scope: contextvars.ContextVar[Optional[_ExtendedYMotionScope]] = contextvars.ContextVar(
-    "extended_y_motion_scope", default=None
+_extended_y_motion_scope: contextvars.ContextVar[Optional[_ExtendedYMotionScope]] = (
+    contextvars.ContextVar("extended_y_motion_scope", default=None)
 )
 
 
-async def _finish_despite_cancel(work: Awaitable[Any]) -> tuple[Any, asyncio.CancelledError | None]:
+async def _finish_despite_cancel(
+    work: Awaitable[Any],
+) -> tuple[Any, asyncio.CancelledError | None]:
     """Run cleanup to completion even if this task is cancelled meanwhile.
 
     Returns the cleanup result and the last cancellation seen, for the caller to re-raise.
@@ -90,12 +122,16 @@ async def _stop_and_clear(motor: Motor) -> None:
         setattr(motor, "_target_pos", None)
 
 
-async def _stop_gantry_motors(motors: dict[str, Motor], statuses: dict[str, MotorStatus]) -> list[str]:
+async def _stop_gantry_motors(
+    motors: dict[str, Motor], statuses: dict[str, MotorStatus]
+) -> list[str]:
     """Stop and clear every motor together; an axis without a status yet gets STOPPED or ERROR."""
     cleanup_tasks = []
     for motor in motors.values():
         cleanup_method = getattr(motor, "_stop_and_clear_motion", None)
-        cleanup_tasks.append(_stop_and_clear(motor) if cleanup_method is None else cleanup_method())
+        cleanup_tasks.append(
+            _stop_and_clear(motor) if cleanup_method is None else cleanup_method()
+        )
 
     results = await asyncio.gather(*cleanup_tasks, return_exceptions=True)
     stop_errors = []
@@ -118,6 +154,7 @@ def _watch_gantry_axes(
     should_abort: Callable[[], bool] | None,
 ) -> dict[asyncio.Task[MotorStatus], tuple[str, Motor]]:
     """Start one wait task per axis, each after its own start returns when `starts` is given."""
+
     async def start_then_wait(start: Awaitable[bool], motor: Motor) -> MotorStatus:
         if await start is False:
             return MotorStatus.STOPPED
@@ -148,7 +185,9 @@ async def _wait_for_axes(
     # CancelledError that asyncio logs as an ERROR at GC.
     waiters = {asyncio.ensure_future(s.wait_clear()) for s in held}
     try:
-        done, pending = await asyncio.wait({*tasks, *waiters}, return_when=asyncio.FIRST_COMPLETED)
+        done, pending = await asyncio.wait(
+            {*tasks, *waiters}, return_when=asyncio.FIRST_COMPLETED
+        )
     finally:
         for waiter in waiters:
             waiter.cancel()
@@ -224,7 +263,11 @@ async def run_together(*steps: Awaitable[Any]) -> None:
                 cause = result.__cause__
                 if not stop_errors and not isinstance(cause, Exception):
                     continue
-                failure = f"cancelled with {cause!r}" if isinstance(cause, Exception) else "cancelled"
+                failure = (
+                    f"cancelled with {cause!r}"
+                    if isinstance(cause, Exception)
+                    else "cancelled"
+                )
                 if stop_errors:
                     failure += f" {stop_errors!r}"
             else:
@@ -244,7 +287,9 @@ def _is_settled_at(motor: Motor, target_mm: float) -> bool:
     same coordinate would otherwise run a full move (and, on Y, a brake release and park).
     """
     position = getattr(motor, "_cur_pos", None)
-    if getattr(motor, "_is_homed", False) is not True or not isinstance(position, (int, float)):
+    if getattr(motor, "_is_homed", False) is not True or not isinstance(
+        position, (int, float)
+    ):
         return False
     return abs(position - target_mm) <= SETTLED_ON_TARGET_TOLERANCE_MM
 
@@ -271,10 +316,13 @@ def require_grip(
         return
     # Every reading, not only failures: tuning open_position needs the passing margins too.
     logging.getLogger(__name__).info(
-        "grip_check", extra={"phase": phase, "gripped": state.gripped, "grip_state": str(state)}
+        "grip_check",
+        extra={"phase": phase, "gripped": state.gripped, "grip_state": str(state)},
     )
     if not state.gripped:
-        raise GripVerificationError(f"No grip on {phase}: {state}", failure_code=failure_code)
+        raise GripVerificationError(
+            f"No grip on {phase}: {state}", failure_code=failure_code
+        )
 
 
 def require_release(state: GripState, phase: str, *, is_enabled: bool = True) -> None:
@@ -286,18 +334,22 @@ def require_release(state: GripState, phase: str, *, is_enabled: bool = True) ->
     if is_enabled is False:
         return
     logging.getLogger(__name__).info(
-        "release_check", extra={"phase": phase, "holding": state.holding, "grip_state": str(state)}
+        "release_check",
+        extra={"phase": phase, "holding": state.holding, "grip_state": str(state)},
     )
     if state.holding:
         raise GripVerificationError(
-            f"Still holding after {phase}: {state}", failure_code=GRIP_RELEASE_FAILED_CODE
+            f"Still holding after {phase}: {state}",
+            failure_code=GRIP_RELEASE_FAILED_CODE,
         )
 
 
 def rewrap_gripper_fault(error: Exception, message: str) -> Exception:
     """Re-raise a gripper fault with context, keeping grip feedback apart from servo faults."""
     if isinstance(error, GripVerificationError):
-        return GripVerificationError(f"{message}: {error}", failure_code=error.failure_code)
+        return GripVerificationError(
+            f"{message}: {error}", failure_code=error.failure_code
+        )
     return GripperError(f"{message}: {error}")
 
 
@@ -327,7 +379,9 @@ def _create_motor_if_enabled(
             name,
             home_limit_pin,
         )
-    elif gpio is not None and home_limit_pin is not None and gpio.has_pin(home_limit_pin):
+    elif (
+        gpio is not None and home_limit_pin is not None and gpio.has_pin(home_limit_pin)
+    ):
         home_limit_input = gpio.input(home_limit_pin)
 
     return Motor(controller, cfg, safety, home_limit_input=home_limit_input)
@@ -385,28 +439,60 @@ class Tool:
         self._lasercontroller = lasercontroller
         self._params = params
         self._logger = logging.getLogger(__name__)
-        self._init_reporter: Optional[Callable[[str, str, str, Optional[str]], None]] = None
+        self._init_reporter: Optional[
+            Callable[[str, str, str, Optional[str]], None]
+        ] = None
 
         motors = self._params.motors
 
         self._mx: Optional[Motor] = _create_motor_if_enabled(
-            motorcontroller, motors, "x_axis", safety, self._logger, gpio, home_limit_pin="x_lim_min"
+            motorcontroller,
+            motors,
+            "x_axis",
+            safety,
+            self._logger,
+            gpio,
+            home_limit_pin="x_lim_min",
         )
 
         self._my: Optional[Motor] = _create_motor_if_enabled(
-            motorcontroller, motors, "y_axis", safety, self._logger, gpio, home_limit_pin="y_lim_min"
+            motorcontroller,
+            motors,
+            "y_axis",
+            safety,
+            self._logger,
+            gpio,
+            home_limit_pin="y_lim_min",
         )
 
         self._mg: Optional[Motor] = _create_motor_if_enabled(
-            motorcontroller, motors, "z_axis", safety, self._logger, gpio, home_limit_pin="z_lim_min"
+            motorcontroller,
+            motors,
+            "z_axis",
+            safety,
+            self._logger,
+            gpio,
+            home_limit_pin="z_lim_min",
         )
 
         self._ms: Optional[Motor] = _create_motor_if_enabled(
-            motorcontroller, motors, "stage", safety, self._logger, gpio, home_limit_pin="s_lim_min"
+            motorcontroller,
+            motors,
+            "stage",
+            safety,
+            self._logger,
+            gpio,
+            home_limit_pin="s_lim_min",
         )
 
         self._mr: Optional[Motor] = _create_motor_if_enabled(
-            motorcontroller, motors, "rotate", safety, self._logger, gpio, home_limit_pin="r_lim_min"
+            motorcontroller,
+            motors,
+            "rotate",
+            safety,
+            self._logger,
+            gpio,
+            home_limit_pin="r_lim_min",
         )
 
         if self._mx is not None and self._mr is not None:
@@ -431,7 +517,9 @@ class Tool:
         self._carry_guard = CarryGuard(
             self._gs,
             self._trip_latch,
-            mode=self.carry_guard_status if self.carry_guard_status != "unavailable" else "off",
+            mode=self.carry_guard_status
+            if self.carry_guard_status != "unavailable"
+            else "off",
             phase=lambda: self._phase_provider(),
             in_io_box=lambda: self._in_io_box,
             moving_axes=self._moving_axes,
@@ -448,7 +536,9 @@ class Tool:
             motor.set_abort_check(self._trip_latch.check)
             motor.configure_invariants(
                 functools.partial(self._report_axis_invariant, axis, motor),
-                position_jump_mm=None if invariants.position_continuity == "off" else invariants.position_jump_mm,
+                position_jump_mm=None
+                if invariants.position_continuity == "off"
+                else invariants.position_jump_mm,
                 position_check_enforced=invariants.position_continuity == "enforce",
                 bus_watch_mode=invariants.bus_liveness,
                 bus_read_timeout_s=invariants.bus_read_timeout_s,
@@ -481,13 +571,25 @@ class Tool:
         return gripper.carry_guard
 
     def _tool_axis_motors(self) -> list[tuple[str, Motor]]:
-        motors = (("x_axis", self._mx), ("y_axis", self._my), ("z_axis", self._mg), ("stage", self._ms), ("rotate", self._mr))
+        motors = (
+            ("x_axis", self._mx),
+            ("y_axis", self._my),
+            ("z_axis", self._mg),
+            ("stage", self._ms),
+            ("rotate", self._mr),
+        )
         return [(axis, motor) for axis, motor in motors if motor is not None]
 
     def _moving_axes(self) -> tuple[str, ...]:
-        return tuple(axis for axis, motor in self._tool_axis_motors() if motor._status == MotorStatus.MOVING)
+        return tuple(
+            axis
+            for axis, motor in self._tool_axis_motors()
+            if motor._status == MotorStatus.MOVING
+        )
 
-    def _report_axis_invariant(self, axis: str, motor: Motor, kind: str, details: dict[str, Any]) -> None:
+    def _report_axis_invariant(
+        self, axis: str, motor: Motor, kind: str, details: dict[str, Any]
+    ) -> None:
         """An axis saw its own invariant broken: it moved while idle, or its bus went silent."""
         if kind == AXIS_MOVED_UNEXPECTEDLY_CODE:
             mode = self.motion_invariants.position_continuity
@@ -508,7 +610,9 @@ class Tool:
             logger=self._logger,
         )
 
-    def set_tray_latch(self, write: Callable[[bool], None], latched: bool = False) -> None:
+    def set_tray_latch(
+        self, write: Callable[[bool], None], latched: bool = False
+    ) -> None:
         """`write(True)` runs before the fingers close on a tray (or the tool is found or assumed to
         hold one); `write(False)` once the tool is proven empty: withdrawn empty, or re-taught.
         `latched` is the value that survived the restart."""
@@ -525,7 +629,9 @@ class Tool:
         if self._tray_latch is not None:
             self._tray_latch(False)
 
-    def set_tray_clear_check(self, check: Callable[[float, Optional[str]], Awaitable[Any]]) -> None:
+    def set_tray_clear_check(
+        self, check: Callable[[float, Optional[str]], Awaitable[Any]]
+    ) -> None:
         """`check(retracted_at, phase)` judges the tool camera after a shelf place; it returns None
         when off, else an outcome with `verdict` and `enforce`."""
         self._tray_clear_check = check
@@ -538,13 +644,20 @@ class Tool:
             return
         phase = self._phase_provider()
         try:
-            outcome = await asyncio.wait_for(check(retracted_at, phase), timeout=TRAY_CLEAR_CHECK_TIMEOUT_S)
+            outcome = await asyncio.wait_for(
+                check(retracted_at, phase), timeout=TRAY_CLEAR_CHECK_TIMEOUT_S
+            )
         except Exception as e:
             self._logger.warning("tray_clear_check unavailable: %s", e, exc_info=e)
             return
-        if outcome is not None and outcome.verdict == "blocked" and outcome.enforce is True:
+        if (
+            outcome is not None
+            and outcome.verdict == "blocked"
+            and outcome.enforce is True
+        ):
             raise GripVerificationError(
-                f"Tray still on the tool after placing at {phase}", failure_code=TRAY_LEFT_ON_TOOL_CODE
+                f"Tray still on the tool after placing at {phase}",
+                failure_code=TRAY_LEFT_ON_TOOL_CODE,
             )
 
     def set_phase_provider(self, provider: Callable[[], Optional[str]]) -> None:
@@ -571,11 +684,18 @@ class Tool:
         finally:
             self._in_io_box = False
 
-    async def grip_tray(self, phase: str, *, failure_code: str = GRIP_DROPPED_CODE) -> GripState:
+    async def grip_tray(
+        self, phase: str, *, failure_code: str = GRIP_DROPPED_CODE
+    ) -> GripState:
         """Close on the tray and confirm it; the carry guard then watches it until the next finger
         command."""
         state = await self._gs.open()
-        require_grip(state, phase, is_enabled=self.is_grip_detection_enabled, failure_code=failure_code)
+        require_grip(
+            state,
+            phase,
+            is_enabled=self.is_grip_detection_enabled,
+            failure_code=failure_code,
+        )
         if self._carry_guard is not None:
             self._carry_guard.arm(phase)
         return state
@@ -597,7 +717,9 @@ class Tool:
         except Exception:
             pass
 
-    async def _configure_axis_isolated(self, motor: Optional[Motor], isolate: bool) -> bool:
+    async def _configure_axis_isolated(
+        self, motor: Optional[Motor], isolate: bool
+    ) -> bool:
         if motor is None:
             return True
         if isolate is False:
@@ -628,7 +750,9 @@ class Tool:
                 continue
             self._emit_init(component, "ready")
 
-    async def _configure_gripper_isolated(self, isolate: bool, reason: str, reactivate: bool) -> None:
+    async def _configure_gripper_isolated(
+        self, isolate: bool, reason: str, reactivate: bool
+    ) -> None:
         try:
             await self._gs.configure(reason, reactivate=reactivate)
         except Exception as e:
@@ -658,7 +782,9 @@ class Tool:
                 self._clear_tray_latch()
             return
         if await self.may_hold_tray() is True:
-            self._logger.warning("gripper re-teach still owed after %s: the tool may hold a tray", reason)
+            self._logger.warning(
+                "gripper re-teach still owed after %s: the tool may hold a tray", reason
+            )
             return
         await self._gs.configure(reason)
         self._clear_tray_latch()
@@ -669,13 +795,18 @@ class Tool:
         self._gs.holding = True
         self._gs.reteach_owed = True
         self._gs.activation_deferred = True
-        self._logger.warning("gripper activation deferred: %s and the tool may hold a tray", why)
+        self._logger.warning(
+            "gripper activation deferred: %s and the tool may hold a tray", why
+        )
 
     @property
     def gripper_activation_pending(self) -> bool:
         """Activation was deferred because a tray may be on the tool, and no re-teach with the tool
         empty has run since."""
-        return self._params.gripper.enabled is True and self._gs.activation_deferred is True
+        return (
+            self._params.gripper.enabled is True
+            and self._gs.activation_deferred is True
+        )
 
     async def _configure_laser_isolated(self, isolate: bool) -> None:
         if self._laser is None:
@@ -724,11 +855,15 @@ class Tool:
             # 0x1122 alarm-history reset holds only its own unit_id busy while the
             # shared Modbus controller yields the bus to the other units.
             motors = (self._my, self._mx, self._mg, self._ms, self._mr)
-            motor_tasks = [self._configure_axis_isolated(motor, isolate) for motor in motors]
+            motor_tasks = [
+                self._configure_axis_isolated(motor, isolate) for motor in motors
+            ]
             extra_tasks = [self._configure_laser_isolated(isolate)]
             if configure_gripper is True:
                 at_rest = reason == "startup" and tray_may_be_on_tool is False
-                extra_tasks.insert(0, self._configure_gripper_isolated(isolate, reason, at_rest))
+                extra_tasks.insert(
+                    0, self._configure_gripper_isolated(isolate, reason, at_rest)
+                )
 
             results = await gather_settled(*motor_tasks, *extra_tasks)
             motor_results = results[: len(motors)]
@@ -762,9 +897,14 @@ class Tool:
             y_pre_home_clearance_mm=Y_STARTUP_HOME_CLEARANCE_MM,
         )
         # An isolated home carries on past a failed axis; the stroke needs the tool out of any cell.
-        if any(motor is not None and motor.is_homed() is not True for motor in (self._mg, self._ms, self._mr)):
+        if any(
+            motor is not None and motor.is_homed() is not True
+            for motor in (self._mg, self._ms, self._mr)
+        ):
             if self._gs.reteach_owed is True:
-                self._logger.warning("gripper re-teach still owed after startup: the tool did not home")
+                self._logger.warning(
+                    "gripper re-teach still owed after startup: the tool did not home"
+                )
             return
         try:
             await self.reteach_gripper_if_owed("startup")
@@ -773,8 +913,12 @@ class Tool:
                 raise
             self._logger.warning("startup gripper re-teach failed: %s", e, exc_info=e)
 
-    def mark_configured_motors_ready(self, failed_components: Collection[str] = ()) -> None:
-        self._mark_configured_motors_ready(self._failed_config_motors, failed_components)
+    def mark_configured_motors_ready(
+        self, failed_components: Collection[str] = ()
+    ) -> None:
+        self._mark_configured_motors_ready(
+            self._failed_config_motors, failed_components
+        )
 
     @property
     def is_tray_held(self) -> bool:
@@ -795,7 +939,11 @@ class Tool:
             try:
                 state = await self._gs.read_state()
             except Exception as e:
-                self._logger.warning("tray_on_tool gripper read failed; using the last grip command: %s", e, exc_info=e)
+                self._logger.warning(
+                    "tray_on_tool gripper read failed; using the last grip command: %s",
+                    e,
+                    exc_info=e,
+                )
             else:
                 if state.activated is True:
                     self._gs.holding = state.holding
@@ -814,7 +962,9 @@ class Tool:
         try:
             state = await self._gs.read_state()
         except Exception as e:
-            self._logger.warning("Gripper read failed; the tool may hold a tray", exc_info=e)
+            self._logger.warning(
+                "Gripper read failed; the tool may hold a tray", exc_info=e
+            )
             return True
         # Until activated (e.g. after a power loss) gOBJ means nothing, so it proves no empty tool.
         return state.activated is False or state.holding
@@ -826,14 +976,18 @@ class Tool:
         try:
             state = await self._gs.read_state()
         except Exception as e:
-            self._logger.warning("Gripper read failed; the tool may hold a tray", exc_info=e)
+            self._logger.warning(
+                "Gripper read failed; the tool may hold a tray", exc_info=e
+            )
             return False
         return state.activated is True and state.holding is False
 
     async def _found_tray_on_tool(self) -> bool:
         is_held = await self.read_tray_held()
         if is_held is True:
-            self._logger.warning("tray_on_tool at startup: gripper left unconfigured and homing skipped")
+            self._logger.warning(
+                "tray_on_tool at startup: gripper left unconfigured and homing skipped"
+            )
         return is_held
 
     async def stop(self) -> None:
@@ -877,7 +1031,9 @@ class Tool:
     ) -> None:
         for motor in (self._mx, self._my, self._mg, self._ms, self._mr):
             if motor is not None:
-                motor.set_diagnostic_context(run_id=run_id, correlation_id=correlation_id)
+                motor.set_diagnostic_context(
+                    run_id=run_id, correlation_id=correlation_id
+                )
 
     # ------------------------------------------------------------------ #
     #  Fault, status, and configuration
@@ -905,7 +1061,10 @@ class Tool:
         except Exception as exc:
             snapshot["status_error"] = str(exc)
 
-        for key, reader in (("homed", motor.is_homed), ("hard_stopped", motor.is_hard_stopped)):
+        for key, reader in (
+            ("homed", motor.is_homed),
+            ("hard_stopped", motor.is_hard_stopped),
+        ):
             try:
                 snapshot[key] = reader()
             except Exception as exc:
@@ -920,13 +1079,15 @@ class Tool:
         if hasattr(value, "model_dump"):
             return value.model_dump(mode="json")
         if hasattr(value, "__dataclass_fields__"):
-            return {key: Tool._safe_dump(getattr(value, key)) for key in value.__dataclass_fields__}
+            return {
+                key: Tool._safe_dump(getattr(value, key))
+                for key in value.__dataclass_fields__
+            }
         if isinstance(value, dict):
             return {key: Tool._safe_dump(item) for key, item in value.items()}
         if isinstance(value, (list, tuple)):
             return [Tool._safe_dump(item) for item in value]
         return value
-
 
     def _motor_snapshot(self) -> dict[str, dict[str, Any]]:
         motors = {
@@ -936,7 +1097,9 @@ class Tool:
             "stage": getattr(self, "_ms", None),
             "rotate": getattr(self, "_mr", None),
         }
-        return {axis: self._snapshot_motor(axis, motor) for axis, motor in motors.items()}
+        return {
+            axis: self._snapshot_motor(axis, motor) for axis, motor in motors.items()
+        }
 
     async def _handle_fault(
         self,
@@ -952,9 +1115,13 @@ class Tool:
             cause = getattr(exc, "__cause__", None)
             existing_context = getattr(cause, "fault_context", None)
 
-        previous_context = dict(existing_context) if isinstance(existing_context, dict) else None
+        previous_context = (
+            dict(existing_context) if isinstance(existing_context, dict) else None
+        )
 
-        context: dict[str, Any] = previous_context.copy() if previous_context is not None else {}
+        context: dict[str, Any] = (
+            previous_context.copy() if previous_context is not None else {}
+        )
         context.update(
             {
                 "exception_type": type(exc).__name__,
@@ -1006,7 +1173,6 @@ class Tool:
         self._params = tool_config
         self._logger.info("Tool parameters reloaded from config.json")
 
-
     # ------------------------------------------------------------------ #
     #  High-level operations
     # ------------------------------------------------------------------ #
@@ -1022,7 +1188,9 @@ class Tool:
     ) -> None:
         """Pick the tray at `coordinate`; `loaded=False` only when its cell is known empty."""
         try:
-            target_position: Literal["front", "back"] = "front" if coordinate.s == 0 else "back"
+            target_position: Literal["front", "back"] = (
+                "front" if coordinate.s == 0 else "back"
+            )
 
             await self._gs.safe_open()
             await self._rotate_before_move(coordinate, target_position)
@@ -1035,7 +1203,11 @@ class Tool:
             await self.extend_empty(coordinate, stage_extension_mm=stage_extension_mm)
             await self.grip_tray("grip", failure_code=GRIP_PICK_FAILED_CODE)
             await self.retract(loaded=loaded)
-            require_grip(await self._gs.read_state(), "retract", is_enabled=self.is_grip_detection_enabled)
+            require_grip(
+                await self._gs.read_state(),
+                "retract",
+                is_enabled=self.is_grip_detection_enabled,
+            )
             if after_retract is not None:
                 await after_retract()
 
@@ -1049,7 +1221,9 @@ class Tool:
 
     async def release(self, phase: str) -> None:
         """Open the fingers and confirm they hold nothing before the tool withdraws."""
-        require_release(await self._gs.close(), phase, is_enabled=self.is_grip_detection_enabled)
+        require_release(
+            await self._gs.close(), phase, is_enabled=self.is_grip_detection_enabled
+        )
 
     async def place(
         self,
@@ -1062,7 +1236,9 @@ class Tool:
     ) -> None:
         """Set the gripped tray down at `coordinate`; `loaded=False` only for a known-empty tray."""
         try:
-            target_position: Literal["front", "back"] = "front" if coordinate.s == 0 else "back"
+            target_position: Literal["front", "back"] = (
+                "front" if coordinate.s == 0 else "back"
+            )
 
             await self._rotate_before_move(coordinate, target_position)
             await self.move(coordinate)
@@ -1072,8 +1248,14 @@ class Tool:
                 await before_approach()
             await self.rotate_to_position(target_position)
             # A tray lost on the way would pass the release check and read as placed.
-            require_grip(await self._gs.read_state(), "place arrival", is_enabled=self.is_grip_detection_enabled)
-            await self.extend(coordinate, loaded=loaded, stage_extension_mm=stage_extension_mm)
+            require_grip(
+                await self._gs.read_state(),
+                "place arrival",
+                is_enabled=self.is_grip_detection_enabled,
+            )
+            await self.extend(
+                coordinate, loaded=loaded, stage_extension_mm=stage_extension_mm
+            )
             await self.release("place release")
             await self.retract_empty()
             await self._verify_tray_clear(time.monotonic())
@@ -1094,7 +1276,9 @@ class Tool:
     #  Laser
     # ------------------------------------------------------------------ #
 
-    async def get_laser_distance(self, *, timeout_s: Optional[float] = None) -> Optional[float]:
+    async def get_laser_distance(
+        self, *, timeout_s: Optional[float] = None
+    ) -> Optional[float]:
         if self._laser_enabled is False or self._laser is None:
             return None
 
@@ -1158,13 +1342,20 @@ class Tool:
             ]
             # A hold already active is waited out here: the starts below run inside the gantry
             # deadline, which must not be spent on a hold that was there before the move began.
-            held = {id(s): s for _, m, _ in moving if (s := getattr(m, "_safety", None)) is not None}
+            held = {
+                id(s): s
+                for _, m, _ in moving
+                if (s := getattr(m, "_safety", None)) is not None
+            }
             for safety in held.values():
                 await safety.wait_clear()
             # Started together, X is already moving while Y waits out its brake release, and
             # each axis is watched from its own start rather than once both have started.
             await self.gantry_wait(
-                starts={axis: motor.move_to_position_no_wait(target) for axis, motor, target in moving}
+                starts={
+                    axis: motor.move_to_position_no_wait(target)
+                    for axis, motor, target in moving
+                }
             )
 
         except asyncio.CancelledError as e:
@@ -1179,7 +1370,9 @@ class Tool:
             attach_stop_errors(e, stop_errors)
             if cancellation is not None:
                 if hasattr(cancellation, "add_note"):
-                    cancellation.add_note(f"Gantry movement error interrupted by cancellation: {e!r}")
+                    cancellation.add_note(
+                        f"Gantry movement error interrupted by cancellation: {e!r}"
+                    )
                 if hasattr(e, "fault_context"):
                     setattr(cancellation, "fault_context", getattr(e, "fault_context"))
                 raise cancellation from e
@@ -1197,7 +1390,9 @@ class Tool:
         lower_lim = float(getattr(self._mx._params, "lower_lim", 0.0))
         return (lower_lim + float(self._mx._params.lim)) / 2.0
 
-    def _commanded_gantry_motors(self, starts: dict[str, Awaitable[bool]] | None) -> dict[str, Motor]:
+    def _commanded_gantry_motors(
+        self, starts: dict[str, Awaitable[bool]] | None
+    ) -> dict[str, Motor]:
         gantry_motors = {"x_axis": self._mx, "y_axis": self._my}
         if starts is not None:
             return {axis: gantry_motors[axis] for axis in starts}
@@ -1239,12 +1434,18 @@ class Tool:
             wait_timeout = remaining_timeout
             # A guard hold pauses the motors mid-move; that time is not spent on the deadline,
             # or a door held open past it would read as a gantry fault (crash) on resume.
-            interlocks = list({
-                id(s): s for m in commanded_motors.values() if (s := getattr(m, "_safety", None)) is not None
-            }.values())
+            interlocks = list(
+                {
+                    id(s): s
+                    for m in commanded_motors.values()
+                    if (s := getattr(m, "_safety", None)) is not None
+                }.values()
+            )
             held_at_start = _held_seconds(interlocks)
 
-            tasks = _watch_gantry_axes(commanded_motors, starts, wait_timeout, should_abort)
+            tasks = _watch_gantry_axes(
+                commanded_motors, starts, wait_timeout, should_abort
+            )
             statuses: dict[str, MotorStatus] = {}
 
             async def stop_all_and_drain(
@@ -1262,16 +1463,25 @@ class Tool:
             try:
                 while tasks:
                     remaining_timeout = timeout_seconds - (
-                        time.monotonic() - start_time - (_held_seconds(interlocks) - held_at_start)
+                        time.monotonic()
+                        - start_time
+                        - (_held_seconds(interlocks) - held_at_start)
                     )
 
                     if remaining_timeout <= 0:
                         stop_errors = await stop_all_and_drain(set(tasks))
                         if stop_errors:
-                            self._logger.error("Failed to stop gantry after timeout: %s", ", ".join(stop_errors))
-                        raise MotorWaitTimeoutError(f"Gantry wait exceeded {timeout_seconds}s timeout")
+                            self._logger.error(
+                                "Failed to stop gantry after timeout: %s",
+                                ", ".join(stop_errors),
+                            )
+                        raise MotorWaitTimeoutError(
+                            f"Gantry wait exceeded {timeout_seconds}s timeout"
+                        )
 
-                    done, pending = await _wait_for_axes(tasks, interlocks, remaining_timeout)
+                    done, pending = await _wait_for_axes(
+                        tasks, interlocks, remaining_timeout
+                    )
                     if not done:
                         # Timed out, or a hold ran out the wait: the top re-checks the deadline.
                         continue
@@ -1337,7 +1547,9 @@ class Tool:
             )
             raise
         except Exception as e:
-            await self._handle_fault(e, phase="gantry.wait", axis_statuses=axis_statuses)
+            await self._handle_fault(
+                e, phase="gantry.wait", axis_statuses=axis_statuses
+            )
             raise MovementError(f"Gantry wait failed: {str(e)}") from e
 
     def _tool_clearance_limits(self) -> list[tuple[str, Motor, float]]:
@@ -1348,25 +1560,39 @@ class Tool:
         """
         limits: list[tuple[str, Motor, float]] = []
         if self._mg is not None:
-            limits.append((
-                "z_axis",
-                self._mg,
-                max(
-                    self._get_float_param("ROTATION_Z_MAX_EXTENSION_MM", DEFAULT_ROTATION_Z_MAX_EXTENSION_MM),
-                    self._get_float_param("Z_RETRACT_POSITION_MM", DEFAULT_Z_RETRACT_TARGET_MM)
-                    + SETTLED_ON_TARGET_TOLERANCE_MM,
-                ),
-            ))
+            limits.append(
+                (
+                    "z_axis",
+                    self._mg,
+                    max(
+                        self._get_float_param(
+                            "ROTATION_Z_MAX_EXTENSION_MM",
+                            DEFAULT_ROTATION_Z_MAX_EXTENSION_MM,
+                        ),
+                        self._get_float_param(
+                            "Z_RETRACT_POSITION_MM", DEFAULT_Z_RETRACT_TARGET_MM
+                        )
+                        + SETTLED_ON_TARGET_TOLERANCE_MM,
+                    ),
+                )
+            )
         if self._ms is not None:
-            limits.append((
-                "stage",
-                self._ms,
-                max(
-                    self._get_float_param("ROTATION_STAGE_MAX_EXTENSION_MM", DEFAULT_ROTATION_STAGE_MAX_EXTENSION_MM),
-                    self._get_float_param("STAGE_RETRACT_POSITION_MM", DEFAULT_STAGE_RETRACT_TARGET_MM)
-                    + SETTLED_ON_TARGET_TOLERANCE_MM,
-                ),
-            ))
+            limits.append(
+                (
+                    "stage",
+                    self._ms,
+                    max(
+                        self._get_float_param(
+                            "ROTATION_STAGE_MAX_EXTENSION_MM",
+                            DEFAULT_ROTATION_STAGE_MAX_EXTENSION_MM,
+                        ),
+                        self._get_float_param(
+                            "STAGE_RETRACT_POSITION_MM", DEFAULT_STAGE_RETRACT_TARGET_MM
+                        )
+                        + SETTLED_ON_TARGET_TOLERANCE_MM,
+                    ),
+                )
+            )
         return limits
 
     @staticmethod
@@ -1388,7 +1614,9 @@ class Tool:
                 continue
             position_mm = await self._read_trusted_position(motor)
             if position_mm > maximum_mm:
-                extended.append(f"{axis}={position_mm:.3f}mm exceeds {maximum_mm:.3f}mm")
+                extended.append(
+                    f"{axis}={position_mm:.3f}mm exceeds {maximum_mm:.3f}mm"
+                )
         return unhomed, extended
 
     def tool_axes_not_retracted(self) -> list[str]:
@@ -1407,7 +1635,9 @@ class Tool:
     @staticmethod
     def _validate_y_bounds(y_bounds: tuple[float, float]) -> tuple[float, float]:
         if isinstance(y_bounds, (tuple, list)) is False or len(y_bounds) != 2:
-            raise ValueError("Extended Y-axis motion bounds must be a (min_y, max_y) pair")
+            raise ValueError(
+                "Extended Y-axis motion bounds must be a (min_y, max_y) pair"
+            )
         low_raw, high_raw = y_bounds
         if isinstance(low_raw, bool) or isinstance(high_raw, bool):
             raise ValueError("Extended Y-axis motion bounds must be finite numbers")
@@ -1415,7 +1645,9 @@ class Tool:
             min_y = float(low_raw)
             max_y = float(high_raw)
         except (TypeError, ValueError) as exc:
-            raise ValueError("Extended Y-axis motion bounds must be finite numbers") from exc
+            raise ValueError(
+                "Extended Y-axis motion bounds must be finite numbers"
+            ) from exc
         if not math.isfinite(min_y) or not math.isfinite(max_y):
             raise ValueError("Extended Y-axis motion bounds must be finite numbers")
         if min_y > max_y:
@@ -1437,7 +1669,9 @@ class Tool:
         absolute targets inside `[min_y, max_y]` and refuses unbounded moves such as `jog()` or
         `home()`. A nested scope can narrow an outer bounded window, never widen or drop it.
         """
-        validated_bounds = None if y_bounds is None else self._validate_y_bounds(y_bounds)
+        validated_bounds = (
+            None if y_bounds is None else self._validate_y_bounds(y_bounds)
+        )
         parent = _extended_y_motion_scope.get()
         effective_bounds = validated_bounds
         if parent is not None and parent.y_bounds is not None:
@@ -1452,7 +1686,9 @@ class Tool:
                         f"do not overlap active bounds [{parent.y_bounds[0]:.3f}, {parent.y_bounds[1]:.3f}]mm"
                     )
                 effective_bounds = (low, high)
-        token = _extended_y_motion_scope.set(_ExtendedYMotionScope(reason=reason, y_bounds=effective_bounds))
+        token = _extended_y_motion_scope.set(
+            _ExtendedYMotionScope(reason=reason, y_bounds=effective_bounds)
+        )
         if effective_bounds is None:
             self._logger.info("Y-axis tool clearance guard bypassed: %s", reason)
         else:
@@ -1487,7 +1723,9 @@ class Tool:
             with self.allow_extended_y_motion(reason, y_bounds=y_bounds):
                 await self._my.move_to_position(target_mm)
         except HardwareError as e:
-            await self._handle_fault(e, phase="io_box.y_axis_transfer", target_position=target_mm)
+            await self._handle_fault(
+                e, phase="io_box.y_axis_transfer", target_position=target_mm
+            )
             err = MovementError(f"IO box y-axis transfer failed: {e}")
             if hasattr(e, "fault_context"):
                 setattr(err, "fault_context", getattr(e, "fault_context"))
@@ -1497,7 +1735,10 @@ class Tool:
     async def _read_parked_axes(self) -> dict[str, float]:
         """X, stage and Z positions around the IO box transfer: only Y may move, and a tray
         snagged on something in the box drags the tool axes holding it."""
-        if self.motion_invariants is None or self.motion_invariants.position_continuity == "off":
+        if (
+            self.motion_invariants is None
+            or self.motion_invariants.position_continuity == "off"
+        ):
             return {}
         parked = {"x_axis": self._mx, "stage": self._ms, "z_axis": self._mg}
         positions: dict[str, float] = {}
@@ -1509,7 +1750,12 @@ class Tool:
             except HardwareError as e:
                 if self.motion_invariants.position_continuity != "enforce":
                     # shadow never stops motion: the axis is left out and so not compared
-                    self._logger.warning("Parked-axis read failed for %s; not compared: %s", axis, e, exc_info=e)
+                    self._logger.warning(
+                        "Parked-axis read failed for %s; not compared: %s",
+                        axis,
+                        e,
+                        exc_info=e,
+                    )
                     continue
                 err = MovementError(f"IO box parked-axis read failed for {axis}: {e}")
                 if hasattr(e, "fault_context"):
@@ -1535,10 +1781,17 @@ class Tool:
             code=AXIS_MOVED_UNEXPECTEDLY_CODE,
             message=f"Parked axes moved during the IO box transfer: {moved}",
             axes=tuple(sorted(moved)),
-            details={"phase": self._phase_provider(), "moved_mm": moved, "tolerance_mm": tolerance},
+            details={
+                "phase": self._phase_provider(),
+                "moved_mm": moved,
+                "tolerance_mm": tolerance,
+            },
             logger=self._logger,
         )
-        if self._trip_latch is not None and (trip := self._trip_latch.check()) is not None:
+        if (
+            self._trip_latch is not None
+            and (trip := self._trip_latch.check()) is not None
+        ):
             for axis in moved:
                 dict(self._tool_axis_motors())[axis].invalidate_position()
             raise trip
@@ -1575,14 +1828,18 @@ class Tool:
         unhomed, extended = await self.tool_clearance_problems()
         problems = [f"{axis} is not homed" for axis in unhomed] + extended
         if problems:
-            raise YAxisClearanceError("Unsafe tool clearance for y_axis motion: " + "; ".join(problems))
+            raise YAxisClearanceError(
+                "Unsafe tool clearance for y_axis motion: " + "; ".join(problems)
+            )
 
     async def _ensure_retracted(self) -> None:
         unhomed, extended = await self.tool_clearance_problems()
         if unhomed:
             # An unhomed axis reads 0 wherever it stands; retracting to a coordinate cannot help.
             raise YAxisClearanceError(
-                "Unsafe tool clearance for gantry motion: " + ", ".join(unhomed) + " not homed"
+                "Unsafe tool clearance for gantry motion: "
+                + ", ".join(unhomed)
+                + " not homed"
             )
         if extended:
             self._logger.info("Retracting before gantry move: %s", "; ".join(extended))
@@ -1592,7 +1849,9 @@ class Tool:
     #  Rotation
     # ------------------------------------------------------------------ #
 
-    async def rotate_to_position(self, position: Literal["front", "back"], *, restore_x: bool = True) -> None:
+    async def rotate_to_position(
+        self, position: Literal["front", "back"], *, restore_x: bool = True
+    ) -> None:
         """Turn to `position`; restore_x=False leaves X in the rotation window for a move that follows."""
         if self._mr is None:
             raise MotorError("Rotate motor required for rotation")
@@ -1606,7 +1865,6 @@ class Tool:
 
             if await self.is_rotation_at_position(target_angle):
                 return
-
 
             original_x = await self.ensure_safe_rotation_x_position()
 
@@ -1639,23 +1897,34 @@ class Tool:
         stage_motor = getattr(self, "_ms", None)
         if x_motor is None or rotate_motor is None:
             return
-        if getattr(x_motor, "_is_homed", True) is False or getattr(rotate_motor, "_is_homed", True) is False:
+        if (
+            getattr(x_motor, "_is_homed", True) is False
+            or getattr(rotate_motor, "_is_homed", True) is False
+        ):
             return
-        if stage_motor is not None and getattr(stage_motor._params, "rotation_safe_stage_extension_enabled", False):
+        if stage_motor is not None and getattr(
+            stage_motor._params, "rotation_safe_stage_extension_enabled", False
+        ):
             return
 
         window_min_mm, window_max_mm = self._rotation_x_window(x_motor)
-        if window_max_mm < window_min_mm or self._is_in_rotation_x_window(x_motor, float(coordinate.x)):
+        if window_max_mm < window_min_mm or self._is_in_rotation_x_window(
+            x_motor, float(coordinate.x)
+        ):
             return
 
-        target_angle = await self.get_param("ROTATION_FRONT" if position == "front" else "ROTATION_BACK")
+        target_angle = await self.get_param(
+            "ROTATION_FRONT" if position == "front" else "ROTATION_BACK"
+        )
         if target_angle is None or await self.is_rotation_at_position(target_angle):
             return
 
         await self._ensure_retracted()
         await self.rotate_to_position(position, restore_x=False)
 
-    async def move_facing(self, coordinate: c.AxisCoordinate, position: Literal["front", "back"]) -> None:
+    async def move_facing(
+        self, coordinate: c.AxisCoordinate, position: Literal["front", "back"]
+    ) -> None:
         """Move to `coordinate` turned to `position`, turning first where that saves an X detour."""
         await self._rotate_before_move(coordinate, position)
         await self.move(coordinate)
@@ -1678,7 +1947,9 @@ class Tool:
             if rotation_front is None or rotation_back is None:
                 raise ConfigError("Missing ROTATION_FRONT or ROTATION_BACK parameter")
 
-            orientation = derive_rotation_home_orientation(float(rotation_front), float(rotation_back))
+            orientation = derive_rotation_home_orientation(
+                float(rotation_front), float(rotation_back)
+            )
             target_angle = float(rotation_front)
 
             if orientation == RotationHomeOrientation.BACK_MODULE:
@@ -1711,8 +1982,9 @@ class Tool:
             if isinstance(e, ConfigError):
                 raise
 
-            raise MovementError(f"Tool rotation to home orientation failed: {str(e)}") from e
-
+            raise MovementError(
+                f"Tool rotation to home orientation failed: {str(e)}"
+            ) from e
 
     async def is_rotation_at_position(self, target_angle: float) -> bool:
         if self._mr is None:
@@ -1720,7 +1992,10 @@ class Tool:
 
         current_angle = await self._mr.get_position()
 
-        return abs(float(current_angle) - float(target_angle)) <= ROTATION_POSITION_EPSILON_DEG
+        return (
+            abs(float(current_angle) - float(target_angle))
+            <= ROTATION_POSITION_EPSILON_DEG
+        )
 
     async def is_rotated_back(self) -> bool:
         """Return whether the rotate motor is at the configured back angle."""
@@ -1730,7 +2005,9 @@ class Tool:
 
         return await self.is_rotation_at_position(float(rotation_back))
 
-    async def ensure_safe_rotation_stage_extension(self, *, allow_unhomed_x: bool = False) -> bool:
+    async def ensure_safe_rotation_stage_extension(
+        self, *, allow_unhomed_x: bool = False
+    ) -> bool:
         """Prepare the stage and verify both tool axes are safe for rotation.
 
         Some machines require a minimum stage extension while rotating. All
@@ -1751,7 +2028,9 @@ class Tool:
             stage_position = float(await self._ms.get_position())
 
             if stage_extension_enabled is True:
-                safe_extension_mm = float(self._ms._params.rotation_safe_stage_extension_mm)
+                safe_extension_mm = float(
+                    self._ms._params.rotation_safe_stage_extension_mm
+                )
                 stage_limit = float(self._ms._params.lim)
 
                 if safe_extension_mm > stage_limit:
@@ -1795,7 +2074,9 @@ class Tool:
                 )
 
             if stage_extension_enabled is True and before_x_motion:
-                maximum_stage_mm = float(self._ms._params.rotation_safe_stage_extension_mm)
+                maximum_stage_mm = float(
+                    self._ms._params.rotation_safe_stage_extension_mm
+                )
                 if stage_position > maximum_stage_mm:
                     unsafe.append(
                         f"stage={stage_position:.3f}mm exceeds maximum "
@@ -1803,7 +2084,9 @@ class Tool:
                     )
             elif stage_extension_enabled is True:
                 # The rotation-safe extension is the only extended stage a turn allows.
-                minimum_stage_mm = float(self._ms._params.rotation_safe_stage_extension_mm)
+                minimum_stage_mm = float(
+                    self._ms._params.rotation_safe_stage_extension_mm
+                )
                 maximum_stage_mm = max(
                     minimum_stage_mm + SETTLED_ON_TARGET_TOLERANCE_MM,
                     self._get_float_param(
@@ -1848,7 +2131,10 @@ class Tool:
         # ends of its travel; ensure_safe_rotation_x_position moves it there before rotating.
         x_motor = None if before_x_motion else getattr(self, "_mx", None)
         if x_motor is not None:
-            if getattr(x_motor, "_is_homed", True) is False and allow_unhomed_x is False:
+            if (
+                getattr(x_motor, "_is_homed", True) is False
+                and allow_unhomed_x is False
+            ):
                 unsafe.append("x_axis is not homed")
             else:
                 x_position = float(await x_motor.get_position())
@@ -1861,12 +2147,16 @@ class Tool:
                     )
 
         if unsafe:
-            raise RotationClearanceError("Unsafe tool clearance for rotation: " + "; ".join(unsafe))
+            raise RotationClearanceError(
+                "Unsafe tool clearance for rotation: " + "; ".join(unsafe)
+            )
 
     @staticmethod
     def _rotation_x_window(x_motor: Motor) -> tuple[float, float]:
         lower_lim = float(getattr(x_motor._params, "lower_lim", 0.0))
-        return lower_lim + ROTATION_SAFE_X_MARGIN_MM, float(x_motor._params.lim) - ROTATION_SAFE_X_MARGIN_MM
+        return lower_lim + ROTATION_SAFE_X_MARGIN_MM, float(
+            x_motor._params.lim
+        ) - ROTATION_SAFE_X_MARGIN_MM
 
     def _is_in_rotation_x_window(self, x_motor: Motor, x_mm: float) -> bool:
         window_min_mm, window_max_mm = self._rotation_x_window(x_motor)
@@ -1876,7 +2166,9 @@ class Tool:
             <= window_max_mm + ROTATION_SAFE_X_TOLERANCE_MM
         )
 
-    async def ensure_safe_rotation_x_position(self, *, allow_unhomed_x: bool = False) -> Optional[float]:
+    async def ensure_safe_rotation_x_position(
+        self, *, allow_unhomed_x: bool = False
+    ) -> Optional[float]:
         """Move a homed X into the rotation window; return the X to restore, or None.
 
         `allow_unhomed_x` is for a manual turn after an X crash: it trusts the unhomed X reading,
@@ -1899,7 +2191,9 @@ class Tool:
 
         if getattr(x_motor, "_is_homed", True) is False:
             if allow_unhomed_x is False:
-                raise RotationClearanceError("Unsafe tool clearance for rotation: x_axis is not homed")
+                raise RotationClearanceError(
+                    "Unsafe tool clearance for rotation: x_axis is not homed"
+                )
             x_mm = float(await x_motor.get_position())
             if self._is_in_rotation_x_window(x_motor, x_mm) is False:
                 raise RotationClearanceError(
@@ -1920,7 +2214,9 @@ class Tool:
 
         return None
 
-    async def restore_safe_rotation_x_position(self, original_x: Optional[float]) -> None:
+    async def restore_safe_rotation_x_position(
+        self, original_x: Optional[float]
+    ) -> None:
         x_motor = getattr(self, "_mx", None)
 
         if original_x is None or x_motor is None:
@@ -1928,7 +2224,10 @@ class Tool:
 
         # A rotate move that faulted or timed out leaves rotate unhomed at an unknown angle.
         rotate_motor = getattr(self, "_mr", None)
-        is_angle_unknown = rotate_motor is not None and getattr(rotate_motor, "_is_homed", True) is False
+        is_angle_unknown = (
+            rotate_motor is not None
+            and getattr(rotate_motor, "_is_homed", True) is False
+        )
         angle = None if is_angle_unknown else await self._rotation_off_x_pose()
         if is_angle_unknown or angle is not None:
             self._logger.warning(
@@ -1952,15 +2251,22 @@ class Tool:
         angle = float(await rotate_motor.get_position())
         for param in ("ROTATION_FRONT", "ROTATION_BACK"):
             target = await self.get_param(param)
-            if target is not None and abs(angle - float(target)) <= ROTATION_X_MOTION_TOLERANCE_DEG:
+            if (
+                target is not None
+                and abs(angle - float(target)) <= ROTATION_X_MOTION_TOLERANCE_DEG
+            ):
                 return None
 
         return angle
 
-    async def _assert_rotation_allows_x_motion(self, target_mm: Optional[float]) -> None:
+    async def _assert_rotation_allows_x_motion(
+        self, target_mm: Optional[float]
+    ) -> None:
         """X guard: a rotated tool clears the gantry uprights only inside the rotation window, so
         X may move there at any angle; anywhere else, and a home, needs the front/back pose."""
-        if target_mm is not None and self._is_in_rotation_x_window(self._mx, float(target_mm)):
+        if target_mm is not None and self._is_in_rotation_x_window(
+            self._mx, float(target_mm)
+        ):
             return
 
         angle = await self._rotation_off_x_pose()
@@ -2013,14 +2319,20 @@ class Tool:
             grip_rpm = await self.get_param("Z_MOVE_RPM")
             grip_accel = await self.get_param("Z_MOVE_ACCEL")
 
-            if slide_ext is None or grip_ext is None or grip_rpm is None or grip_accel is None:
+            if (
+                slide_ext is None
+                or grip_ext is None
+                or grip_rpm is None
+                or grip_accel is None
+            ):
                 raise ConfigError("Missing extension parameters")
 
             grip_ext = self._with_gripper_offset(grip_ext, coordinate)
 
-
             await self._ms.ready()
-            await self._extend_axes(slide_ext, grip_ext, grip_rpm, grip_accel, loaded=loaded)
+            await self._extend_axes(
+                slide_ext, grip_ext, grip_rpm, grip_accel, loaded=loaded
+            )
 
         except Exception as e:
             await self._handle_fault(e)
@@ -2030,25 +2342,40 @@ class Tool:
 
             raise MovementError(f"Tool extension failed: {str(e)}") from e
 
-    async def extend_IO(self, nudge_override: float | None = None, *, loaded: bool = True) -> None:
+    async def extend_IO(
+        self, nudge_override: float | None = None, *, loaded: bool = True
+    ) -> None:
         if self._mg is None or self._ms is None:
             raise MotorError("Tool motors (z_axis, stage) required for IO extension")
 
         slide_ext = await self._get_io_box_stage_extension()
-        stage_nudge = nudge_override if nudge_override is not None else await self.get_param("STAGE_NUDGE")
+        stage_nudge = (
+            nudge_override
+            if nudge_override is not None
+            else await self.get_param("STAGE_NUDGE")
+        )
         grip_ext = await self.get_param("Z_EXTENSION_IO")
         grip_rpm = await self.get_param("Z_MOVE_RPM")
         grip_accel = await self.get_param("Z_MOVE_ACCEL")
 
-        if stage_nudge is None or grip_ext is None or grip_rpm is None or grip_accel is None:
+        if (
+            stage_nudge is None
+            or grip_ext is None
+            or grip_rpm is None
+            or grip_accel is None
+        ):
             raise ConfigError("Missing IO box extension parameters")
 
         self._warn_stage_target(slide_ext, "STAGE_EXTENSION_IO_BOX")
-        self._warn_stage_target(slide_ext + stage_nudge, "STAGE_EXTENSION_IO_BOX + STAGE_NUDGE")
+        self._warn_stage_target(
+            slide_ext + stage_nudge, "STAGE_EXTENSION_IO_BOX + STAGE_NUDGE"
+        )
 
         try:
             await self._ms.ready()
-            await self._extend_axes(slide_ext, grip_ext, grip_rpm, grip_accel, loaded=loaded)
+            await self._extend_axes(
+                slide_ext, grip_ext, grip_rpm, grip_accel, loaded=loaded
+            )
             await self._ms.move_to_position(slide_ext + stage_nudge)
         except Exception as e:
             await self._handle_fault(e)
@@ -2068,14 +2395,21 @@ class Tool:
         grip_rpm = await self.get_param("Z_MOVE_RPM")
         grip_accel = await self.get_param("Z_MOVE_ACCEL")
 
-        if slide_ext is None or grip_ext is None or grip_rpm is None or grip_accel is None:
+        if (
+            slide_ext is None
+            or grip_ext is None
+            or grip_rpm is None
+            or grip_accel is None
+        ):
             raise ConfigError("Missing multi-item IO box extension parameters")
 
         self._warn_stage_target(slide_ext, "STAGE_EXTENSION_IO_BOX_MULTI_ITEM")
 
         try:
             await self._ms.ready()
-            await self._extend_axes(slide_ext, grip_ext, grip_rpm, grip_accel, loaded=loaded)
+            await self._extend_axes(
+                slide_ext, grip_ext, grip_rpm, grip_accel, loaded=loaded
+            )
         except Exception as e:
             await self._handle_fault(e)
 
@@ -2103,13 +2437,20 @@ class Tool:
             grip_rpm = await self.get_param("Z_MOVE_RPM")
             grip_accel = await self.get_param("Z_MOVE_ACCEL")
 
-            if slide_ext is None or grip_ext is None or grip_rpm is None or grip_accel is None:
+            if (
+                slide_ext is None
+                or grip_ext is None
+                or grip_rpm is None
+                or grip_accel is None
+            ):
                 raise ConfigError("Missing extension parameters")
 
             grip_ext = self._with_gripper_offset(grip_ext, coordinate)
 
             await self._ms.ready()
-            await self._extend_axes(slide_ext, grip_ext, grip_rpm, grip_accel, loaded=False)
+            await self._extend_axes(
+                slide_ext, grip_ext, grip_rpm, grip_accel, loaded=False
+            )
         except Exception as e:
             await self._handle_fault(e)
 
@@ -2135,7 +2476,9 @@ class Tool:
 
     async def retract_empty(self) -> None:
         if self._mg is None or self._ms is None:
-            raise MotorError("Tool motors (z_axis, stage) required for empty retraction")
+            raise MotorError(
+                "Tool motors (z_axis, stage) required for empty retraction"
+            )
 
         try:
             await self._retract_to_configured_positions(together=True)
@@ -2160,7 +2503,9 @@ class Tool:
             return self._move_axis_to_retracted_position(
                 self._mg,
                 axis_name="z_axis",
-                target_mm=self._get_float_param("Z_RETRACT_POSITION_MM", DEFAULT_Z_RETRACT_TARGET_MM),
+                target_mm=self._get_float_param(
+                    "Z_RETRACT_POSITION_MM", DEFAULT_Z_RETRACT_TARGET_MM
+                ),
                 maximum_mm=self._get_float_param(
                     "ROTATION_Z_MAX_EXTENSION_MM",
                     DEFAULT_ROTATION_Z_MAX_EXTENSION_MM,
@@ -2173,7 +2518,9 @@ class Tool:
             return self._move_axis_to_retracted_position(
                 self._ms,
                 axis_name="stage",
-                target_mm=self._get_float_param("STAGE_RETRACT_POSITION_MM", DEFAULT_STAGE_RETRACT_TARGET_MM),
+                target_mm=self._get_float_param(
+                    "STAGE_RETRACT_POSITION_MM", DEFAULT_STAGE_RETRACT_TARGET_MM
+                ),
                 maximum_mm=self._get_float_param(
                     "ROTATION_STAGE_MAX_EXTENSION_MM",
                     DEFAULT_ROTATION_STAGE_MAX_EXTENSION_MM,
@@ -2205,7 +2552,9 @@ class Tool:
         except Exception:
             return False
 
-        z_target = self._get_float_param("Z_RETRACT_POSITION_MM", DEFAULT_Z_RETRACT_TARGET_MM)
+        z_target = self._get_float_param(
+            "Z_RETRACT_POSITION_MM", DEFAULT_Z_RETRACT_TARGET_MM
+        )
         stage_target = self._get_float_param(
             "STAGE_RETRACT_POSITION_MM",
             DEFAULT_STAGE_RETRACT_TARGET_MM,
@@ -2215,7 +2564,9 @@ class Tool:
             and float(stage_position) <= stage_target + tolerance_mm
         )
 
-    def _with_gripper_offset(self, value: float, coordinate: Optional[c.AxisCoordinate]) -> float:
+    def _with_gripper_offset(
+        self, value: float, coordinate: Optional[c.AxisCoordinate]
+    ) -> float:
         if coordinate is None:
             return value
 
@@ -2241,7 +2592,9 @@ class Tool:
 
         return ext
 
-    async def _get_shelf_slide_extension(self, coordinate: Optional[c.AxisCoordinate]) -> float:
+    async def _get_shelf_slide_extension(
+        self, coordinate: Optional[c.AxisCoordinate]
+    ) -> float:
         front_ext = await self.get_param("STAGE_EXTENSION_SHELF_FRONT")
         back_ext = await self.get_param("STAGE_EXTENSION_SHELF_BACK")
 
@@ -2310,7 +2663,9 @@ class Tool:
             self._logger.warning(
                 "Failed to clear %s alarm before retract recovery home",
                 axis_name,
-                extra={"error": str(clear_error)}, exc_info=clear_error)
+                extra={"error": str(clear_error)},
+                exc_info=clear_error,
+            )
 
         await motor.home()
         position_mm = await self._read_trusted_position(motor)
@@ -2361,21 +2716,28 @@ class Tool:
             # after extending), so a configured extension is retracted whatever the outcome.
             if self._ms is not None and (
                 did_extend_stage is True
-                or getattr(self._ms._params, "rotation_safe_stage_extension_enabled", False) is True
+                or getattr(
+                    self._ms._params, "rotation_safe_stage_extension_enabled", False
+                )
+                is True
             ):
                 try:
                     await self._ms.home()
                 except Exception as retract_error:
                     self._emit_init("stage", "failed", "home", code="homing_failed")
                     self._logger.warning(
-                        "Stage retract after a failed rotation home failed", exc_info=retract_error
+                        "Stage retract after a failed rotation home failed",
+                        exc_info=retract_error,
                     )
             raise
 
         if did_extend_stage is True and self._ms is not None:
             await self._ms.home()
 
-        if self._mx is not None and getattr(self._mx, "_is_home_provisional", False) is True:
+        if (
+            self._mx is not None
+            and getattr(self._mx, "_is_home_provisional", False) is True
+        ):
             await self._mx.home()
 
     async def _straighten_rotate_before_x_home(self) -> None:
@@ -2407,7 +2769,11 @@ class Tool:
         # tool rotated, so the tool is straightened first. The rotate sequence then re-homes X
         # verified with the tool straight, which sets the zero every later move uses.
         will_home_rotate = should_home("rotate") and self._mr is not None
-        for motor, axis in ((self._mg, "z_axis"), (self._ms, "stage"), (self._mx, "x_axis")):
+        for motor, axis in (
+            (self._mg, "z_axis"),
+            (self._ms, "stage"),
+            (self._mx, "x_axis"),
+        ):
             if motor is None or should_home(axis) is False:
                 continue
             provisional = axis == "x_axis" and will_home_rotate
@@ -2417,9 +2783,12 @@ class Tool:
                 # startup homing never gets here: a fresh Robot has X unhomed.
                 await self._straighten_rotate_before_x_home()
             if isolate is True:
-                if await self._home_step_isolated(
-                    motor, axis, failed_config_motors, provisional=provisional
-                ) is False:
+                if (
+                    await self._home_step_isolated(
+                        motor, axis, failed_config_motors, provisional=provisional
+                    )
+                    is False
+                ):
                     failed_home_motors.append(motor)
             else:
                 await motor.home(provisional=provisional)
@@ -2427,18 +2796,25 @@ class Tool:
         # The rotate sequence re-homes the provisional X itself, verified.
         if should_home("rotate"):
             if isolate is True:
-                await self._home_rotate_isolated(failed_config_motors, failed_home_motors)
+                await self._home_rotate_isolated(
+                    failed_config_motors, failed_home_motors
+                )
             elif self._mr is not None:
                 await self._home_rotate_sequence()
 
         if should_home("y_axis") and self._my is not None:
             if isolate is True and any(
                 self._did_motor_configure_fail(motor, failed_config_motors) is True
-                or any(failed_home_motor is motor for failed_home_motor in failed_home_motors)
+                or any(
+                    failed_home_motor is motor
+                    for failed_home_motor in failed_home_motors
+                )
                 for motor in (self._mg, self._ms)
             ):
                 # Y would travel past a stage or Z that may still be extended.
-                self._emit_init("y_axis", "failed", "home", code="z_stage_home_required")
+                self._emit_init(
+                    "y_axis", "failed", "home", code="z_stage_home_required"
+                )
             elif isolate is True:
                 await self._home_step_isolated(
                     self._my,
@@ -2455,7 +2831,9 @@ class Tool:
                     homing_peak_current=Y_STARTUP_HOME_PEAK_CURRENT,
                 )
 
-    def _did_motor_configure_fail(self, motor: Optional[Motor], failed_config_motors: List[Motor]) -> bool:
+    def _did_motor_configure_fail(
+        self, motor: Optional[Motor], failed_config_motors: List[Motor]
+    ) -> bool:
         if motor is None:
             return False
         return any(failed_motor is motor for failed_motor in failed_config_motors)
@@ -2505,7 +2883,9 @@ class Tool:
             failed_home_motors = []
         if any(
             self._did_motor_configure_fail(motor, failed_config_motors) is True
-            or any(failed_home_motor is motor for failed_home_motor in failed_home_motors)
+            or any(
+                failed_home_motor is motor for failed_home_motor in failed_home_motors
+            )
             for motor in (self._mx, self._ms)
         ):
             self._emit_init("rotate", "failed", "home", code="x_stage_home_required")
