@@ -581,3 +581,88 @@ async def test_a_cancelled_retract_cancels_the_sampler(motion_log):
 
     assert asyncio.all_tasks() - before == set()
     assert motion_log.grip("pick retract") == []
+
+
+def grip_script(position: int) -> dict[str, list[tuple[int, int, int]]]:
+    return {
+        "safe_open": SAFE_OPEN,
+        "open": [(MOVING, 0x90, 0x30), (INNER, position, 0x32)],
+    }
+
+
+@pytest.mark.asyncio
+async def test_a_pick_grip_off_its_cell_baseline_is_logged_and_still_passes(
+    motion_log, caplog
+):
+    # lb4a-9 B:6:0 v1: 22 against the cell's 20, then a slip on retract (2026-12-13).
+    bus = ToolBus(grip_script(0x14))
+    tool = build_tool(bus)
+    tool.retract = AsyncMock()
+
+    with caplog.at_level(logging.WARNING, logger="openshelf_os.grip_telemetry"):
+        for position in (0x14, 0x14, 0x13, 0x15, 0x16):
+            bus.scripts = grip_script(position)
+            await tool.pick(COORD)
+
+    grips = motion_log.grip("pick grip")
+    assert [(g["pos"], g["nb"], g.get("base"), g.get("dev")) for g in grips] == [
+        (0x14, 0, None, None),
+        (0x14, 1, 20, 0),
+        (0x13, 2, 20, -1),
+        (0x15, 3, 20, 1),
+        (0x16, 4, 20, 2),
+    ]
+    assert all(g["ok"] is True for g in grips)
+    (warning,) = [r for r in caplog.records if "off cell baseline" in r.getMessage()]
+    assert warning.levelno == logging.WARNING and warning.cell == "B:3:0"
+    assert "pos=0x16 base=20.0 dev=+2.0 nb=4" in warning.getMessage()
+    tool._handle_fault.assert_not_awaited()
+    assert "nb" not in motion_log.grip("pick retract")[0]
+
+
+@pytest.mark.asyncio
+async def test_a_failed_grip_is_compared_but_never_joins_the_baseline(motion_log):
+    bus = ToolBus(grip_script(0x13))
+    tool = build_tool(bus)
+    tool.retract = AsyncMock()
+    for _ in range(3):
+        bus.scripts = grip_script(0x13)
+        await tool.pick(COORD)
+
+    # open_position 0x0A: contact past 0x3A is out of the grip window and fails the pick.
+    bus.scripts = grip_script(0x40)
+    with pytest.raises(GripVerificationError):
+        await tool.pick(COORD)
+    bus.scripts = grip_script(0x13)
+    await tool.pick(COORD)
+
+    grips = motion_log.grip("pick grip")
+    assert [(g["ok"], g["nb"], g["dev"]) for g in grips[3:]] == [
+        (False, 3, 45),
+        (True, 3, 0),
+    ]
+
+
+def test_grip_baselines_key_by_target_restart_per_activation_and_stay_bounded(
+    monkeypatch,
+):
+    monkeypatch.setattr(grip_telemetry, "GRIP_BASELINE_MAX_CELLS", 2)
+    baselines = grip_telemetry.GripBaselines()
+    key = grip_telemetry._baseline_key(
+        {"tgt": {"x": 10.684, "y": 400.0, "s": 1, "zo": 1.0}}
+    )
+    assert key == "10.7/400.0/1"
+    assert grip_telemetry._baseline_key({"tgt": {"x": None, "y": 1.0}}) is None
+
+    for position in range(12):
+        baselines.observe(key, position, 1, keep=True)
+    # The last ten: 2..11.
+    assert baselines.observe(key, 7, 1, keep=False) == {
+        "nb": 10,
+        "base": 6.5,
+        "dev": 0.5,
+    }
+    assert baselines.observe(key, 7, 2, keep=True) == {"nb": 0}
+    baselines.observe("B:0:0", 1, 2, keep=True)
+    baselines.observe("B:0:1", 1, 2, keep=True)
+    assert baselines.observe(key, 7, 2, keep=False) == {"nb": 0}

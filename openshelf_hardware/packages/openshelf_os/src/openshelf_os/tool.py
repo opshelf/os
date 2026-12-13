@@ -1255,6 +1255,7 @@ class Tool:
                 loaded=loaded,
                 stage_extension_mm=stage_extension_mm,
                 hold=True,
+                baseline=True,
             )
             grip_event.extra.update(safe_open_fields(safe_open_trace))
             await self.grip_tray(

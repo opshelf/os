@@ -10,7 +10,9 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import statistics
 import time
+from collections import deque
 from collections.abc import Callable
 from typing import Any
 
@@ -31,6 +33,13 @@ RETRACT_SAMPLE_MAX_FAILURES = 3
 # A stop waits out the sample in flight (one bounded read plus a port lock wait) before cancelling.
 RETRACT_SAMPLER_STOP_TIMEOUT_S = 0.2
 Z_EXTENSION_PARAMS = {"pick": "Z_EXTENSION_PICK", "place": "Z_EXTENSION_PLACE"}
+# Per-cell pick-grip width baseline: median of the last GRIP_BASELINE_WINDOW passed grips. A grip
+# GRIP_BASELINE_WARN_COUNTS or more off it, once the cell has GRIP_BASELINE_MIN_PRIOR, is logged:
+# that rule caught the 3 lb4a-9 back-cell-0 slips with no false alarm in 668 visits (2026-12-13).
+GRIP_BASELINE_WINDOW = 10
+GRIP_BASELINE_MIN_PRIOR = 3
+GRIP_BASELINE_WARN_COUNTS = 2
+GRIP_BASELINE_MAX_CELLS = 1024
 
 
 def _num(value: Any, digits: int = 3) -> float | None:
@@ -119,6 +128,45 @@ async def _hold_snapshot(motor: Any, *, position: bool) -> dict[str, float] | No
     return snapshot if isinstance(snapshot, dict) else None
 
 
+class GripBaselines:
+    """Recent pick-grip contact positions per cell, in memory. Finger counts are not comparable
+    across gripper activations, so a new activation starts every cell afresh."""
+
+    def __init__(self) -> None:
+        self._cells: dict[str, deque[int]] = {}
+        self._epoch: Any = None
+
+    def observe(
+        self, key: str, position: int, epoch: Any, *, keep: bool
+    ) -> dict[str, Any]:
+        if epoch != self._epoch:
+            self._cells.clear()
+            self._epoch = epoch
+        prior = self._cells.get(key)
+        fields: dict[str, Any] = {"nb": 0 if prior is None else len(prior)}
+        if prior:
+            base = statistics.median(prior)
+            fields["base"] = round(base, 1)
+            fields["dev"] = round(position - base, 1)
+        if keep is True:
+            if prior is None:
+                if len(self._cells) >= GRIP_BASELINE_MAX_CELLS:
+                    self._cells.pop(next(iter(self._cells)))
+                prior = self._cells[key] = deque(maxlen=GRIP_BASELINE_WINDOW)
+            prior.append(position)
+        return fields
+
+
+def _baseline_key(fields: dict[str, Any]) -> str | None:
+    cell = fields.get("cell")
+    if isinstance(cell, str):
+        return cell
+    target = fields.get("tgt")
+    if not isinstance(target, dict) or None in (target.get("x"), target.get("y")):
+        return None
+    return f"{target['x']:.1f}/{target['y']:.1f}/{target.get('s')}"
+
+
 class GripEvent:
     """One grip record. Built before the reads it describes, so a failure still writes it."""
 
@@ -132,6 +180,7 @@ class GripEvent:
         loaded: bool | None = None,
         stage_extension_mm: float | None = None,
         hold: bool = False,
+        baseline: bool = False,
     ) -> None:
         self.tool = tool
         self.label = label
@@ -141,6 +190,7 @@ class GripEvent:
         self.loaded = loaded
         self.stage_extension_mm = stage_extension_mm
         self.hold = hold
+        self.baseline = baseline
         self.created_at = time.monotonic()
         self.extra: dict[str, Any] = {}
         self._hold_before: dict[str, dict[str, float] | None] = {}
@@ -215,9 +265,57 @@ class GripEvent:
         **extra: Any,
     ) -> None:
         try:
-            motion_log.MOTION_LOG.write("grip", **self._fields(state, exc), **extra)
+            fields = self._fields(state, exc)
+            if self.baseline is True:
+                fields.update(self._baseline_fields(fields, state, exc))
+            motion_log.MOTION_LOG.write("grip", **fields, **extra)
         except Exception:
             logger.debug("grip record failed", exc_info=True)
+
+    def _baseline_fields(
+        self,
+        fields: dict[str, Any],
+        state: GripState | None,
+        exc: BaseException | None,
+    ) -> dict[str, Any]:
+        """Where this grip stopped against the cell's recent grips; only a passed grip joins
+        them. Tracking only: a grip off its baseline is logged, never failed."""
+        try:
+            if not isinstance(state, GripState) or state.obj not in (
+                GripObject.INNER,
+                GripObject.OUTER,
+            ):
+                return {}
+            key = _baseline_key(fields)
+            if key is None:
+                return {}
+            baselines = getattr(self.tool, "_grip_baselines", None)
+            if not isinstance(baselines, GripBaselines):
+                baselines = GripBaselines()
+                self.tool._grip_baselines = baselines
+            result = baselines.observe(
+                key,
+                state.position,
+                fields.get("acts"),
+                keep=exc is None and state.gripped,
+            )
+            if (
+                result["nb"] >= GRIP_BASELINE_MIN_PRIOR
+                and abs(result["dev"]) >= GRIP_BASELINE_WARN_COUNTS
+            ):
+                logger.warning(
+                    "grip off cell baseline: cell=%s pos=0x%02X base=%.1f dev=%+.1f nb=%d",
+                    key,
+                    state.position,
+                    result["base"],
+                    result["dev"],
+                    result["nb"],
+                    extra={"cell": key, "cid": fields.get("cid")},
+                )
+            return result
+        except Exception:
+            logger.debug("grip baseline failed", exc_info=True)
+            return {}
 
     def _fields(
         self, state: GripState | None, exc: BaseException | None
