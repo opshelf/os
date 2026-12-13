@@ -94,6 +94,12 @@ FEEDBACK_LEARN_MIN_REV = 0.25
 FEEDBACK_LEARN_TOLERANCE = 0.05
 Z_WINDOW_MIN_MM = 120.0
 WINDOW_DIAGNOSTIC_MAX_FAILURES = 3
+# A torn read takes profile and feedback a revolution apart. No real following error lies beyond
+# the drive's own trip (Pr0.05: max_following_error encoder counts) plus this margin; inside it a
+# read beyond half a revolution is torn only when it sits about a revolution off the previous
+# accepted read of the move (0 at its start, and for an axis at rest).
+TORN_READ_TRIP_MARGIN = 1.02
+TORN_READ_REV_TOLERANCE = 0.25
 FIRMWARE_INFO_REGISTERS = (0x01FF, 0x0201)
 MOTOR_STOP_REASON_REGISTER = 0x2201
 ALARM_HISTORY_REGISTER = 0x2221
@@ -449,8 +455,9 @@ class Motor:
             getattr(params, "motor_name", None) in WINDOW_DIAGNOSTIC_MOTORS
         )
         self._diagnostic_failures: dict[str, int] = {}
-        # Window and diagnostic following-error reads discarded as torn, this process.
+        # Window and diagnostic following-error reads discarded as torn, this move.
         self._torn_following_error_reads = 0
+        self._last_following_error = 0.0
         self._feedback_cpr: int | None = None
         # None until probed; 0 when the drive answers no history read.
         self._alarm_history_count: int | None = None
@@ -958,15 +965,34 @@ class Motor:
         return None if block is None else self._plausible_following_error(block)
 
     def _plausible_following_error(self, block: tuple[int, ...]) -> float | None:
-        """Following error of a window or diagnostic read, None for a torn read: beyond half a
-        revolution, profile and feedback were taken a revolution apart (lb4a-9 z, -16.949 mm
-        once in 38,585 samples). Not a read failure: the group's failure count is untouched."""
+        """Following error of a window or diagnostic read, None for a torn read (lb4a-9 z,
+        -16.949 mm once in 38,585 samples). Not a read failure: the group's failure count is
+        untouched. Homing reads pass as they are: a seek's feedback says nothing."""
         following_error = self._decode_following_error(block)[0]
-        return None if self._is_torn_read(following_error) else following_error
+        if following_error is None or self._is_homing is True:
+            return following_error
+        if self._is_torn_read(following_error, self._last_following_error):
+            self._count_torn_read(following_error)
+            return None
+        self._last_following_error = following_error
+        return following_error
 
-    def _is_torn_read(self, following_error: float | None) -> bool:
-        if following_error is None or abs(following_error) <= self._params.mpr / 2:
-            return False
+    def _is_torn_read(self, following_error: float, previous: float) -> bool:
+        mpr = float(self._params.mpr)
+        trip_mm = (
+            int(getattr(self._params, "max_following_error", 4000))
+            / int(getattr(self._params, "encoder_resolution_cpr", 4000))
+            * mpr
+        )
+        if abs(following_error) > trip_mm * TORN_READ_TRIP_MARGIN:
+            return True
+        return (
+            abs(following_error) > mpr / 2
+            and abs(abs(following_error - previous) - mpr)
+            <= mpr * TORN_READ_REV_TOLERANCE
+        )
+
+    def _count_torn_read(self, following_error: float) -> None:
         self._torn_following_error_reads += 1
         self._logger.debug(
             "Torn following-error read discarded",
@@ -976,7 +1002,6 @@ class Motor:
                 "torn_reads": self._torn_following_error_reads,
             },
         )
-        return True
 
     async def _read_drive_diagnostics(
         self, homing: bool = False
@@ -1053,7 +1078,7 @@ class Motor:
             if block is None:
                 return None
             fe, fb = self._decode_following_error(block)
-            if fe is None or fb is None or self._is_torn_read(fe):
+            if fe is None or fb is None or self._is_torn_read(fe, 0.0):
                 return None
             values: dict[str, float] = {"fe": fe, "fb": fb}
             if position is False:
@@ -2086,6 +2111,8 @@ class Motor:
         self._move_rpm = move_rpm
         self._move_accel = move_accel
         self._flight_recorder.clear()
+        self._torn_following_error_reads = 0
+        self._last_following_error = 0.0
 
         self._logger.info(
             "Motor move started",

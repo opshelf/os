@@ -519,7 +519,7 @@ class TornBus(DriveBus):
 @pytest.mark.asyncio
 async def test_a_following_error_a_revolution_off_is_discarded_as_a_torn_read():
     """lb4a-9 z B:3:4: -16.949 mm = -0.85 mm less one 16.1 mm revolution, once in 38,585."""
-    bus = TornBus(30, 16.1, [150.0], 0, [0.85, -16.949, 0.84, 8.1])
+    bus = TornBus(30, 16.1, [150.0], 0, [0.85, -16.949, 0.84, 1.0 - 16.1])
     motor = moving_motor(bus, motor_params(mpr=16.1), start=172.0, target=1.0)
 
     results = [await motor._read_drive_diagnostics() for _ in range(4)]
@@ -533,6 +533,22 @@ async def test_a_following_error_a_revolution_off_is_discarded_as_a_torn_read():
     assert motor._torn_following_error_reads == 2
     # A torn read is an answer, not a failure: the group keeps being read.
     assert motor._diagnostic_failures == {} and not motor._diagnostic_groups_failed
+
+
+@pytest.mark.asyncio
+async def test_a_jam_keeps_every_following_error_the_drive_can_hold_without_tripping():
+    """The trip is a full revolution (max_following_error 4000 counts at 4000 cpr): a z jammed
+    on a tray climbs to ~16 mm before alarm 32, and none of that climb is a torn read."""
+    climb = [0.9, 4.0, 8.1, 12.0, 14.5, 16.0]
+    bus = TornBus(30, 16.1, [150.0], 0, climb)
+    motor = moving_motor(bus, motor_params(mpr=16.1), start=172.0, target=1.0)
+
+    results = [await motor._read_drive_diagnostics() for _ in climb]
+
+    assert [r["following_error_mm"] for r in results] == [
+        pytest.approx(v, abs=0.002) for v in climb
+    ]
+    assert motor._torn_following_error_reads == 0
 
 
 @pytest.mark.asyncio
@@ -552,9 +568,70 @@ async def test_a_torn_read_never_reaches_the_move_summary_or_the_hold_snapshot(
     (move_end,) = records(motion_log_stays_out_of_the_runtime_data_dir, "move_end")
     assert move_end["fe_pk"] == 0.3 and move_end["n_fe"] == 2
     assert move_end["fe"] == 0.1 and move_end["n_torn"] == 1
+    for torn in (52.0, 0.3 - 50.0):
+        bus.errors_mm = [torn]
+        assert await motor.read_hold_snapshot(position=False) is None
     bus.errors_mm = [26.0]
-    assert await motor.read_hold_snapshot(position=False) is None
-    assert motor._torn_following_error_reads == 2
+    assert (await motor.read_hold_snapshot(position=False))["fe"] == pytest.approx(
+        26.0, abs=0.002
+    )
+    # A hold snapshot is no move's read: the move's count stays.
+    assert motor._torn_following_error_reads == 1
+
+
+@pytest.mark.asyncio
+async def test_torn_reads_are_counted_per_move(
+    motion_log_stays_out_of_the_runtime_data_dir, monkeypatch
+):
+    bus = TornBus(3, 50.0, [10.0, 25.0, 40.0, 45.95], 3, [0.3, -49.2, 0.2, 0.1])
+    motor = moving_motor(
+        bus,
+        motor_params(
+            motor_id=3,
+            motor_name="stage",
+            mpr=50.0,
+            logical_to_physical=lambda logical: logical,
+        ),
+        start=3.0,
+        target=46.0,
+    )
+    assert await motor.wait_for_move(timeout=5.0) is MotorStatus.STOPPED
+
+    async def nothing(*_args, **_kwargs):
+        return None
+
+    for name in (
+        "set_param",
+        "_check_position_continuity",
+        "_apply_move_peak_current",
+        "_verify_brake_output_before_motion_trigger",
+        "_enable_for_motion",
+    ):
+        monkeypatch.setattr(motor, name, nothing)
+    motor._cur_pos = 46.0
+    bus.positions, bus.status_reads, bus.errors_mm = [30.0, 10.0, 3.05], 0, [0.2]
+    assert await motor._start_absolute_move(3.0) is True
+    assert await motor.wait_for_move(timeout=5.0) is MotorStatus.STOPPED
+
+    first, second = records(motion_log_stays_out_of_the_runtime_data_dir, "move_end")
+    assert first["n_torn"] == 1 and "n_torn" not in second
+
+
+@pytest.mark.asyncio
+async def test_a_homing_seek_reads_no_torn_following_error():
+    """lb4a-9 y homing: 576 samples 22-2196 mm off, the seek's feedback meaning nothing."""
+    bus = TornBus(2, 40.0, [500.0], 0, [2196.0, 22.0, -39.5])
+    motor = moving_motor(
+        bus, motor_params(motor_id=2, motor_name="y_axis", mpr=40.0), start=0, target=0
+    )
+    motor._is_homing = True
+
+    results = [await motor._read_drive_diagnostics(homing=True) for _ in range(3)]
+
+    assert [r["following_error_mm"] for r in results] == [
+        pytest.approx(v, abs=0.01) for v in (2196.0, 22.0, -39.5)
+    ]
+    assert motor._torn_following_error_reads == 0
 
 
 class VoltageBus(DriveBus):
