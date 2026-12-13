@@ -84,6 +84,9 @@ BUS_VOLTAGE_EVERY_N_PASSES = 2
 # Their group is dropped after this many failures in a row, so one lost frame on the shared
 # bus does not end it.
 WINDOW_DIAGNOSTIC_MOTORS = frozenset({"z_axis", "stage"})
+FEEDBACK_RESOLUTIONS_CPR = (4000, 8192, 10000, 16384, 32768, 65536, 131072)
+FEEDBACK_LEARN_MIN_REV = 0.25
+FEEDBACK_LEARN_TOLERANCE = 0.05
 Z_WINDOW_MIN_MM = 120.0
 WINDOW_DIAGNOSTIC_MAX_FAILURES = 3
 FIRMWARE_INFO_REGISTERS = (0x01FF, 0x0201)
@@ -436,6 +439,7 @@ class Motor:
             getattr(params, "motor_name", None) in WINDOW_DIAGNOSTIC_MOTORS
         )
         self._diagnostic_failures: dict[str, int] = {}
+        self._feedback_cpr: int | None = None
         # None until probed; 0 when the drive answers no history read.
         self._alarm_history_count: int | None = None
         self._diagnostic_passes = 0
@@ -861,19 +865,59 @@ class Motor:
             )
             return None
 
-    def _decode_following_error(self, block: tuple[int, ...]) -> tuple[float, float]:
-        """Following error and encoder feedback in mm from a 0x1012 x4 block."""
+    def _decode_following_error(
+        self, block: tuple[int, ...]
+    ) -> tuple[float | None, float | None]:
+        """Following error and encoder feedback in mm from a 0x1012 x4 block; (None, None) on a
+        WINDOW_DIAGNOSTIC_MOTORS drive whose feedback resolution is not learned yet."""
         profile = self._decode_raw_position(block[0], block[1])
         feedback = self._decode_raw_position(block[2], block[3])
+        cpr = self._learn_feedback_cpr(profile, feedback)
+        if cpr is None:
+            if self._diagnostics_enabled is False:
+                return None, None
+            cpr = int(getattr(self._params, "encoder_resolution_cpr", 4000))
         mpr = float(self._params.mpr)
-        profile_per_mm = int(getattr(self._params, "ppr", 10000)) / mpr
-        feedback_per_mm = (
-            int(getattr(self._params, "encoder_resolution_cpr", 4000)) / mpr
-        )
-        return (
-            round(profile / profile_per_mm - feedback / feedback_per_mm, 3),
-            round(feedback / feedback_per_mm, 4),
-        )
+        profile_mm = profile / int(getattr(self._params, "ppr", 10000)) * mpr
+        feedback_mm = feedback / cpr * mpr
+        return round(profile_mm - feedback_mm, 3), round(feedback_mm, 4)
+
+    def _learn_feedback_cpr(self, profile: int, feedback: int) -> int | None:
+        """Signed encoder counts per revolution in the 0x1014 feedback register. CL2B firmware
+        224 counts the configured 4000, firmware 202 counts 65536 and x counts backwards
+        (lb4a-9, 2026-12-13), so it is learned from the first block at least a quarter turn
+        from zero and snapped to a known resolution."""
+        if self._feedback_cpr is not None:
+            return self._feedback_cpr
+        ppr = int(getattr(self._params, "ppr", 10000))
+        if abs(profile) < ppr * FEEDBACK_LEARN_MIN_REV or feedback == 0:
+            return None
+        counts_per_rev = feedback / profile * ppr
+        for resolution in FEEDBACK_RESOLUTIONS_CPR:
+            if (
+                abs(abs(counts_per_rev) - resolution)
+                <= resolution * FEEDBACK_LEARN_TOLERANCE
+            ):
+                self._feedback_cpr = resolution if counts_per_rev > 0 else -resolution
+                self._logger.info(
+                    "Drive feedback resolution learned",
+                    extra={
+                        "motor_id": self._motor_id,
+                        "feedback_cpr": self._feedback_cpr,
+                        "configured_cpr": getattr(
+                            self._params, "encoder_resolution_cpr", None
+                        ),
+                    },
+                )
+                motion_log.MOTION_LOG.write(
+                    "feedback_cpr",
+                    motor_id=self._motor_id,
+                    motor_name=getattr(self._params, "motor_name", None),
+                    feedback_cpr=self._feedback_cpr,
+                    counts_per_rev=round(counts_per_rev, 1),
+                )
+                return self._feedback_cpr
+        return None
 
     def _in_diagnostic_window(self, homing: bool) -> bool:
         if (
@@ -961,8 +1005,10 @@ class Motor:
             )
             if block is None:
                 return None
-            values: dict[str, float] = {}
-            values["fe"], values["fb"] = self._decode_following_error(block)
+            fe, fb = self._decode_following_error(block)
+            if fe is None or fb is None:
+                return None
+            values: dict[str, float] = {"fe": fe, "fb": fb}
             if position is False:
                 return values
             reg_high = getattr(self._params, "position_reg_high", 0x602C)

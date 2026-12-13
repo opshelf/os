@@ -415,3 +415,67 @@ async def test_x_reads_no_following_error_and_writes_no_move_end(
 
     assert FE_REGISTER not in bus.reads
     assert records(motion_log_stays_out_of_the_runtime_data_dir, "move_end") == []
+
+
+def fe_block(profile_mm: float, feedback_mm: float, mpr: float, feedback_cpr: int):
+    return (
+        *words(round(profile_mm / mpr * 10000)),
+        *words(round(feedback_mm / mpr * feedback_cpr)),
+    )
+
+
+@pytest.mark.parametrize(
+    ("motor_name", "mpr", "feedback_cpr"),
+    [("z_axis", 16.1, 65536), ("stage", 50.0, 65536), ("x_axis", 80.0, -65536)],
+)
+def test_feedback_resolution_is_learned_from_the_drive_not_the_config(
+    motor_name, mpr, feedback_cpr
+):
+    """lb4a-9 firmware 202 drives count 65536 per turn (x backwards); the config says 4000."""
+    motor = Motor(
+        DriveBus(30, mpr, [0.0], 0), motor_params(motor_name=motor_name, mpr=mpr)
+    )
+
+    fe, fb = motor._decode_following_error(fe_block(176.2, 176.15, mpr, feedback_cpr))
+
+    assert fe == pytest.approx(0.05, abs=0.002)
+    assert fb == pytest.approx(176.15, abs=0.002)
+    assert motor._feedback_cpr == feedback_cpr
+    fe, _ = motor._decode_following_error(fe_block(3.0, 2.9, mpr, feedback_cpr))
+    assert fe == pytest.approx(0.1, abs=0.002)
+
+
+def test_a_window_drive_reports_nothing_until_its_resolution_is_known():
+    motor = Motor(DriveBus(30, 16.1, [0.0], 0), motor_params(mpr=16.1))
+
+    assert motor._decode_following_error(fe_block(1.0, 0.98, 16.1, 65536)) == (
+        None,
+        None,
+    )
+    assert motor._decode_following_error(fe_block(100.0, 100.0 * 1.6, 16.1, 4000)) == (
+        None,
+        None,
+    )
+    assert motor._feedback_cpr is None
+
+
+def test_y_keeps_the_configured_resolution_until_it_learns_one():
+    motor = Motor(
+        DriveBus(2, 40.0, [0.0], 0),
+        motor_params(motor_id=2, motor_name="y_axis", mpr=40.0),
+    )
+
+    fe, _ = motor._decode_following_error(fe_block(1.0, 0.9, 40.0, 4000))
+
+    assert fe == pytest.approx(0.1, abs=0.002)
+    assert motor._feedback_cpr is None
+
+
+@pytest.mark.asyncio
+async def test_hold_snapshot_is_none_while_the_resolution_is_unknown():
+    bus = DriveBus(30, 16.0, [1.0], complete_after=0)
+    bus.profile_counts = round(1.0 / 16.0 * 10000)
+    bus.feedback_counts = round(1.0 / 16.0 * 65536)
+    motor = Motor(bus, motor_params())
+
+    assert await motor.read_hold_snapshot() is None
