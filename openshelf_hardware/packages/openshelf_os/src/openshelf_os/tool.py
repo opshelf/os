@@ -361,7 +361,7 @@ class Tool:
     _in_io_box = False
     motion_invariants: Any = None
     # Post-place camera check, set by the API (see set_tray_clear_check).
-    _tray_clear_check: Optional[Callable[[float, Optional[str]], Awaitable[Any]]] = None
+    _tray_clear_check: Optional[Callable[[float, Optional[str], str], Awaitable[Any]]] = None
     # Durable "a tray may be on the tool" flag, set by the API (see set_tray_latch).
     _tray_latch: Callable[[bool], None] | None = None
     tray_latched = False
@@ -525,12 +525,13 @@ class Tool:
         if self._tray_latch is not None:
             self._tray_latch(False)
 
-    def set_tray_clear_check(self, check: Callable[[float, Optional[str]], Awaitable[Any]]) -> None:
-        """`check(retracted_at, phase)` judges the tool camera after a shelf place; it returns None
-        when off, else an outcome with `verdict` and `enforce`."""
+    def set_tray_clear_check(self, check: Callable[[float, Optional[str], str], Awaitable[Any]]) -> None:
+        """`check(retracted_at, phase, cell)` judges the tool camera after a shelf place at `cell`
+        (the place coordinate as text); it returns None when off, else an outcome with `verdict`
+        and `enforce`."""
         self._tray_clear_check = check
 
-    async def _verify_tray_clear(self, retracted_at: float) -> None:
+    async def _verify_tray_clear(self, retracted_at: float, coordinate: c.AxisCoordinate) -> None:
         """Stop with the tool retracted when the camera still sees the tray on the platform: the next
         gantry move would drag it out of its cell. A check that fails or times out never stops."""
         check = self._tray_clear_check
@@ -538,7 +539,8 @@ class Tool:
             return
         phase = self._phase_provider()
         try:
-            outcome = await asyncio.wait_for(check(retracted_at, phase), timeout=TRAY_CLEAR_CHECK_TIMEOUT_S)
+            cell = f"{coordinate.s}:{coordinate.x:.0f}:{coordinate.y:.0f}"
+            outcome = await asyncio.wait_for(check(retracted_at, phase, cell), timeout=TRAY_CLEAR_CHECK_TIMEOUT_S)
         except Exception as e:
             self._logger.warning("tray_clear_check unavailable: %s", e, exc_info=e)
             return
@@ -1076,7 +1078,7 @@ class Tool:
             await self.extend(coordinate, loaded=loaded, stage_extension_mm=stage_extension_mm)
             await self.release("place release")
             await self.retract_empty()
-            await self._verify_tray_clear(time.monotonic())
+            await self._verify_tray_clear(time.monotonic(), coordinate)
             if after_retract is not None:
                 await after_retract()
 

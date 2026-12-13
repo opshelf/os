@@ -79,6 +79,42 @@ def check_config() -> Any:
     return get_root_config().robot.tool.tray_clear_check
 
 
+# Most platform bins a cell's own background may take out of its judgement; a cell showing more
+# weak bins on a clear place is noted with none, so a dragged tray is never learned as background.
+MAX_CELL_WEAK_BINS = 4
+
+
+def _pose() -> dict[str, float]:
+    parameters = get_root_config().robot.tool.parameters
+    return {
+        "ROTATION_FRONT": float(parameters.ROTATION_FRONT),
+        "ROTATION_BACK": float(parameters.ROTATION_BACK),
+    }
+
+
+def _sync_pose(cfg: Any) -> Any:
+    """Edges learned at another tool rotation do not fit this one's picture: forget them so they
+    are learned again. Edges stored before poses were recorded take on the current pose."""
+    learned = (
+        is_calibrated(cfg) or tray_clear.lip_calibrated(cfg) or bool(cfg.cell_weak_bins)
+    )
+    if learned is False:
+        return cfg
+    pose = _pose()
+    if not cfg.learned_pose:
+
+        def adopt(draft: Any) -> None:
+            draft.robot.tool.tray_clear_check.learned_pose = pose
+
+        update_root_config(adopt)
+        return check_config()
+    if cfg.learned_pose == pose:
+        return cfg
+    logger.warning("tray_clear_pose_changed", learned=cfg.learned_pose, pose=pose)
+    forget_calibration()
+    return check_config()
+
+
 def is_calibrated(cfg: Any) -> bool:
     """A calibration for another bin count (config edited since) counts as none."""
     return len(cfg.edge_rows) == cfg.bins and len(cfg.edge_contrast) == cfg.bins
@@ -255,6 +291,7 @@ async def check_now(
     source: str = "manual",
     phase: Optional[str] = None,
     shelf_lip: bool = False,
+    cell: Optional[str] = None,
 ) -> TrayClearOutcome:
     """Judge the first frame received after `after` (default: now). Never raises for a camera or
     scoring problem: those return `unknown`."""
@@ -262,6 +299,9 @@ async def check_now(
     started = time.monotonic()
     after = started if after is None else after
     lip_mode = _lip_mode(cfg, "place" if shelf_lip is True else source)
+    ignore = (
+        frozenset(cfg.cell_weak_bins.get(cell, ())) if cell is not None else frozenset()
+    )
     details: dict[str, Any] = {"source": source, "phase": phase, "mode": cfg.mode}
     try:
         frame = await grab(after, cfg)
@@ -273,7 +313,10 @@ async def check_now(
             )
             logger.warning("tray_clear_check", **details)
             return TrayClearOutcome("unknown", cfg.mode == "enforce", details)
-        shown, final = frame, tray_clear.judge(frame.gray, cfg, lip=lip_mode)
+        shown, final = (
+            frame,
+            tray_clear.judge(frame.gray, cfg, lip=lip_mode, ignore=ignore),
+        )
         looks = [final.verdict]
         # Two looks must agree to stop: fingers or motion blur in one frame are not a tray. A
         # second look that cannot be taken makes the result unknown.
@@ -292,7 +335,9 @@ async def check_now(
                     final.bin_contrast,
                 )
             else:
-                second_score = tray_clear.judge(second.gray, cfg, lip=lip_mode)
+                second_score = tray_clear.judge(
+                    second.gray, cfg, lip=lip_mode, ignore=ignore
+                )
                 looks.append(second_score.verdict)
                 if second_score.verdict != "blocked":
                     shown, final = second, second_score
@@ -325,14 +370,19 @@ async def check_now(
 
 
 async def _shadow_late_look(
-    after: float, first: TrayClearOutcome, phase: Optional[str]
+    after: float, first: TrayClearOutcome, phase: Optional[str], cell: Optional[str]
 ) -> None:
     cfg = check_config()
     try:
         frame = await grab(after + _SHADOW_LATE_LOOK_S, cfg)
         if frame is None:
             return
-        result = tray_clear.judge(frame.gray, cfg, lip=_lip_mode(cfg, "late_look"))
+        result = tray_clear.judge(
+            frame.gray,
+            cfg,
+            lip=_lip_mode(cfg, "late_look"),
+            ignore=frozenset(cfg.cell_weak_bins.get(cell, ())) if cell else frozenset(),
+        )
         if result.verdict != first.verdict:
             details = {
                 "phase": phase,
@@ -357,7 +407,7 @@ async def _shadow_late_look(
 
 
 async def check_after_place(
-    retracted_at: float, phase: Optional[str]
+    retracted_at: float, phase: Optional[str], cell: Optional[str] = None
 ) -> Optional[TrayClearOutcome]:
     """Tool.place's post-retract hook. None when the check is off.
 
@@ -369,11 +419,13 @@ async def check_after_place(
         return None
     # Switched on by a config write that did not restart the API.
     register_health()
+    cfg = _sync_pose(cfg)
     after = retracted_at + cfg.settle_s
     started = time.monotonic()
     try:
         outcome = await asyncio.wait_for(
-            check_now(after=after, source="place", phase=phase), PLACE_CHECK_BUDGET_S
+            check_now(after=after, source="place", phase=phase, cell=cell),
+            PLACE_CHECK_BUDGET_S,
         )
     except asyncio.TimeoutError:
         # The Tool abandons the check at TRAY_CLEAR_CHECK_TIMEOUT_S and drops it; ending first
@@ -389,6 +441,8 @@ async def check_after_place(
         logger.warning("tray_clear_check", **details)
         outcome = TrayClearOutcome("unknown", cfg.mode == "enforce", details)
     learning = is_calibrated(cfg) is False
+    if learning is False and outcome.verdict == "clear" and cell is not None:
+        _note_cell(cell, outcome, cfg)
     # A frame that tripped either check never teaches either one.
     if outcome.gray is not None and outcome.verdict != "blocked":
         if learning:
@@ -399,8 +453,26 @@ async def check_after_place(
     if cfg.mode == "shadow" and learning is False:
         if outcome.verdict == "blocked":
             logger.warning("tray_left_on_tool_would_trip", **outcome.details)
-        _spawn(_shadow_late_look(retracted_at, outcome, phase))
+        _spawn(_shadow_late_look(retracted_at, outcome, phase, cell))
     return outcome
+
+
+def _note_cell(cell: str, outcome: TrayClearOutcome, cfg: Any) -> None:
+    """On a cell's first clear place, keep the platform bins its background hid there."""
+    if cell in cfg.cell_weak_bins:
+        return
+    weak = [int(b) for b in outcome.details.get("bad_bins") or []]
+    weak = weak if len(weak) <= MAX_CELL_WEAK_BINS else []
+
+    def apply(draft: Any) -> None:
+        draft.robot.tool.tray_clear_check.cell_weak_bins = {
+            **draft.robot.tool.tray_clear_check.cell_weak_bins,
+            cell: weak,
+        }
+
+    update_root_config(apply)
+    if weak:
+        logger.info("tray_clear_cell_weak_bins", cell=cell, bins=weak)
 
 
 async def _fit_and_save(
@@ -431,9 +503,14 @@ async def _fit_and_save(
             "verdicts": verdicts,
         }
 
+    pose = _pose()
+
     def apply(draft: Any) -> None:
         draft.robot.tool.tray_clear_check.edge_rows = rows
         draft.robot.tool.tray_clear_check.edge_contrast = contrast
+        # Cells' weak bins were taken against the edge being replaced.
+        draft.robot.tool.tray_clear_check.cell_weak_bins = {}
+        draft.robot.tool.tray_clear_check.learned_pose = pose
 
     update_root_config(apply)
     cfg = check_config()
@@ -492,9 +569,12 @@ async def _learn_lip(gray: np.ndarray, cfg: Any) -> None:
     if fields is None:
         return
 
+    pose = _pose()
+
     def apply(draft: Any) -> None:
         for key, value in fields.items():
             setattr(draft.robot.tool.tray_clear_check, key, value)
+        draft.robot.tool.tray_clear_check.learned_pose = pose
 
     update_root_config(apply)
     _lip_learning.clear()
@@ -543,6 +623,8 @@ def forget_calibration() -> None:
         draft.robot.tool.tray_clear_check.edge_contrast = []
         for key in tray_clear.LIP_FIELDS:
             setattr(draft.robot.tool.tray_clear_check, key, [])
+        draft.robot.tool.tray_clear_check.cell_weak_bins = {}
+        draft.robot.tool.tray_clear_check.learned_pose = {}
 
     global _failed_fits
     update_root_config(apply)

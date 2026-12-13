@@ -58,14 +58,23 @@ def camera(monkeypatch):
     monkeypatch.setattr(tray_clear, "_spawn", lambda coro: coro.close())
 
     def update(apply):
-        draft = SimpleNamespace(
-            robot=SimpleNamespace(
-                tool=SimpleNamespace(tray_clear_check=SimpleNamespace())
+        check = SimpleNamespace(**state.cfg.model_dump())
+        apply(
+            SimpleNamespace(
+                robot=SimpleNamespace(tool=SimpleNamespace(tray_clear_check=check))
             )
         )
-        apply(draft)
-        saved.append(vars(draft.robot.tool.tray_clear_check))
-        state.cfg = state.cfg.model_copy(update=saved[-1])
+        changed = {
+            key: value
+            for key, value in vars(check).items()
+            if value != getattr(state.cfg, key)
+        }
+        if changed:
+            saved.append(changed)
+            state.cfg = state.cfg.model_copy(update=changed)
+
+    state.pose = {"ROTATION_FRONT": 180.0, "ROTATION_BACK": 0.0}
+    monkeypatch.setattr(tray_clear, "_pose", lambda: dict(state.pose))
 
     monkeypatch.setattr(tray_clear, "grab", grab)
     monkeypatch.setattr(tray_clear, "check_config", lambda: state.cfg)
@@ -415,3 +424,84 @@ async def test_the_lip_learns_and_stops_a_tray_where_the_cells_keep_the_platform
         "lip_interrupted",
         True,
     )
+
+
+@pytest.mark.asyncio
+async def test_turning_the_tool_relearns_the_edges_learned_at_the_old_pose(camera):
+    """LB4a-9: ROTATION_FRONT/BACK went from 180/0 to 181/1, and the lip learned at the old angle
+    tripped on a seated tray. Edges learned at another pose must be learned again."""
+    camera.cfg = TrayClearCheck(mode="enforce")
+    tray_clear.register_health()
+    for seed in range(tray_clear.LEARN_FRAMES):
+        await place(camera, shelf_view(seed))
+    assert tray_clear.is_calibrated(camera.cfg)
+    assert camera.cfg.learned_pose == {"ROTATION_FRONT": 180.0, "ROTATION_BACK": 0.0}
+
+    camera.pose = {"ROTATION_FRONT": 181.0, "ROTATION_BACK": 1.0}
+    outcome = await place(camera, shelf_view(50))
+
+    assert outcome.details["reason"] == "learning"
+    assert camera.cfg.lip_bottom_rows == []
+    assert health(camera) == ("configuring", "tray_clear_learning")
+
+
+def pegged(frame: np.ndarray, bins: list[int]) -> np.ndarray:
+    """Bright shelf pegs standing just above the platform edge in these platform bins (LB4a-9
+    F:3 to F:5): the gap above the edge turns bright there and its step turns around."""
+    out = frame.copy()
+    edges = np.linspace(0.27 * WIDTH, 0.76 * WIDTH, 25).astype(int)
+    for b in bins:
+        out[int(0.80 * HEIGHT) : int(0.86 * HEIGHT), edges[b] : edges[b + 1]] = 220
+    return out
+
+
+@pytest.mark.asyncio
+async def test_a_cells_own_pegs_stop_counting_after_its_first_place_but_a_tray_still_blocks(
+    camera,
+):
+    """LB4a-9 F:3:0 at 13:00:04: two pegged bins and two weak ones took the platform coverage
+    under the line on a seated tray. After a clean first place at that cell its pegs are its own
+    background; a tray on the platform there still blocks."""
+    camera.cfg = TrayClearCheck(mode="enforce", shelf_lip_check="off")
+    tray_clear.register_health()
+    for seed in range(tray_clear.LEARN_FRAMES):
+        await place(camera, shelf_view(seed))
+    cell = "0:314:36"
+
+    camera.frames = [pegged(shelf_view(60), [7, 17])]
+    assert (await tray_clear.check_after_place(0.0, "place", cell)).verdict == "clear"
+    assert camera.cfg.cell_weak_bins[cell] == [7, 17]
+
+    camera.frames = [pegged(shelf_view(61), [5, 7, 11, 17])] * 2
+    assert (await tray_clear.check_after_place(0.0, "place", cell)).verdict == "clear"
+    camera.frames = [pegged(shelf_view(62), [5, 7, 11, 17])] * 2
+    assert (
+        await tray_clear.check_after_place(0.0, "place", "0:500:36")
+    ).verdict == "blocked"
+
+    tray = shelf_view(63)
+    tray[int(0.55 * HEIGHT) : int(0.93 * HEIGHT), :] = 70
+    camera.frames = [tray, tray]
+    assert (await tray_clear.check_after_place(0.0, "place", cell)).verdict == "blocked"
+
+
+@pytest.mark.asyncio
+async def test_a_first_place_hiding_many_bins_is_not_learned_as_the_cells_background(
+    camera,
+):
+    """LB4a-9 runs at min_coverage 0.75, where a place hiding 6 platform bins still reads clear: a
+    tray end just catching the edge. Taking those as the cell's background would let the next
+    tray there through."""
+    camera.cfg = TrayClearCheck(
+        mode="enforce", shelf_lip_check="off", min_coverage=0.75
+    )
+    tray_clear.register_health()
+    for seed in range(tray_clear.LEARN_FRAMES):
+        await place(camera, shelf_view(seed))
+    cell = "0:314:36"
+
+    camera.frames = [pegged(shelf_view(70), [3, 6, 9, 12, 15, 18])]
+    assert (await tray_clear.check_after_place(0.0, "place", cell)).verdict == "clear"
+
+    camera.frames = [pegged(shelf_view(71), [3, 6, 9, 12, 15, 18, 21])] * 2
+    assert (await tray_clear.check_after_place(0.0, "place", cell)).verdict == "blocked"

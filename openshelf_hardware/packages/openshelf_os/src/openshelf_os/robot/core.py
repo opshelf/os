@@ -1451,7 +1451,7 @@ class Robot:
             with self._tool.carrying_in_io_box():
                 yield
 
-    def set_tray_clear_check(self, check: Callable[[float, Optional[str]], Awaitable[Any]]) -> None:
+    def set_tray_clear_check(self, check: Callable[[float, Optional[str], str], Awaitable[Any]]) -> None:
         self._tool.set_tray_clear_check(check)
 
     def set_tray_latch(self, write: Callable[[bool], None], latched: bool) -> None:

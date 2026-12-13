@@ -740,6 +740,12 @@ class TrayClearCheck(BaseModel):
     lip_top_contrast: list[float] = Field(default_factory=list)
     lip_bottom_rows: list[float] = Field(default_factory=list)
     lip_bottom_contrast: list[float] = Field(default_factory=list)
+    # The tool rotation poses the edge and lip were learned at: turning the tool moves both in the
+    # picture, so a different pose relearns them.
+    learned_pose: dict[str, float] = Field(default_factory=dict)
+    # Platform bins each cell's own background hides (a shelf peg standing behind the edge), noted
+    # on its first clear place and left out of its later ones. Keyed by the place coordinate.
+    cell_weak_bins: dict[str, list[int]] = Field(default_factory=dict)
     roi_x0: float = Field(default=0.27, ge=0, lt=1)
     roi_x1: float = Field(default=0.76, gt=0, le=1)
     bins: int = Field(default=24, ge=4, le=128)
