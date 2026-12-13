@@ -74,6 +74,8 @@ DEFAULT_STAGE_RETRACT_TARGET_MM = 3.0
 DEFAULT_Z_RETRACT_TARGET_MM = 1.0
 DEFAULT_ROTATION_STAGE_MAX_EXTENSION_MM = 5.0
 DEFAULT_ROTATION_Z_MAX_EXTENSION_MM = 5.0
+# How often a held stage looks at z's cached position (z's own wait loop refreshes it ~30 ms).
+STAGE_HOLD_POLL_S = 0.005
 Y_STARTUP_HOME_CLEARANCE_MM = 10.0
 # What Tool.home() with no axes homes.
 TOOL_AXES = ("x_axis", "y_axis", "z_axis", "stage", "rotate")
@@ -1357,9 +1359,19 @@ class Tool:
                 "place release", event=place_event("place release", hold=True)
             )
             retracted_event = place_event("place retracted")
+            stage_hold_mm = float(
+                getattr(
+                    getattr(self, "_params", None), "place_retract_stage_hold_mm", 0.0
+                )
+                or 0.0
+            )
+            retracted_event.extra["sh"] = stage_hold_mm
             retracted_event.extra["ret0"] = round(time.monotonic(), 4)
             async with retracted_event.sampling_gripper(coarse=False):
-                await self.retract_empty()
+                if stage_hold_mm > 0:
+                    await self.retract_empty(stage_hold_mm=stage_hold_mm)
+                else:
+                    await self.retract_empty()
             retracted_at = time.monotonic()
             retracted_event.extra["ret1"] = round(retracted_at, 4)
             await self._verify_tray_clear(retracted_at, retracted_event)
@@ -2596,14 +2608,18 @@ class Tool:
 
             raise MovementError(f"Tool retraction failed: {str(e)}") from e
 
-    async def retract_empty(self) -> None:
+    async def retract_empty(self, *, stage_hold_mm: float = 0.0) -> None:
+        """Withdraw the empty tool, z and stage together; with `stage_hold_mm` the stage starts
+        only once z is that far out of the cell."""
         if self._mg is None or self._ms is None:
             raise MotorError(
                 "Tool motors (z_axis, stage) required for empty retraction"
             )
 
         try:
-            await self._retract_to_configured_positions(together=True)
+            await self._retract_to_configured_positions(
+                together=True, stage_hold_mm=stage_hold_mm
+            )
 
         except Exception as e:
             await self._handle_fault(e)
@@ -2611,7 +2627,9 @@ class Tool:
         if self._gs.holding is not True:
             self._clear_tray_latch()
 
-    async def _retract_to_configured_positions(self, *, together: bool) -> None:
+    async def _retract_to_configured_positions(
+        self, *, together: bool, stage_hold_mm: float = 0.0
+    ) -> None:
         if self._mg is None or self._ms is None:
             raise MotorError("Tool motors (z_axis, stage) required for retraction")
 
@@ -2649,12 +2667,37 @@ class Tool:
                 ),
             )
 
-        if together:
+        z_start = getattr(self._mg, "_cur_pos", None)
+        if together and stage_hold_mm > 0 and isinstance(z_start, (int, float)):
+            z_task = asyncio.ensure_future(z_retract())
+
+            async def stage_after_hold() -> None:
+                if await self._wait_z_withdrawn(z_task, z_start, stage_hold_mm):
+                    await stage_retract()
+
+            await run_together(z_task, stage_after_hold())
+        elif together:
             await run_together(z_retract(), stage_retract())
         else:
             await z_retract()
             await stage_retract()
         await self._ms.idle()
+
+    async def _wait_z_withdrawn(
+        self, z_task: asyncio.Future[Any], z_start: float, hold_mm: float
+    ) -> bool:
+        """Until z is `hold_mm` from where it started, by the position its own wait loop caches
+        (no bus read), or its retract ended: True to start the stage, False when z failed and
+        the stage must stay where it is."""
+        while not z_task.done():
+            position = getattr(self._mg, "_cur_pos", None)
+            if (
+                isinstance(position, (int, float))
+                and abs(z_start - position) >= hold_mm
+            ):
+                return True
+            await asyncio.sleep(STAGE_HOLD_POLL_S)
+        return not z_task.cancelled() and z_task.exception() is None
 
     async def is_fully_retracted(self, *, tolerance_mm: float = 1.0) -> bool:
         """Return whether stage and Z are at their configured retract targets."""

@@ -773,6 +773,10 @@ class Tool(BaseModel):
     motion_invariants: MotionInvariants = Field(default_factory=MotionInvariants)
     tray_clear_check: TrayClearCheck = Field(default_factory=TrayClearCheck)
     laser: LaserConfig = Field(default_factory=LaserConfig)  # type: ignore[arg-type]
+    # After a shelf place, start the stage down only once z has withdrawn this far from the cell;
+    # 0 starts both at once. An A/B test of whether the stage dropping 5 mm while z is out only
+    # 2.6 mm drags the tray out of its cell (lb4a-9 pull-outs, 2026-12-13).
+    place_retract_stage_hold_mm: float = Field(default=0.0, ge=0, le=50)
 
     @model_validator(mode="after")
     def _validate_pickup_positions_within_motor_limits(self) -> "Tool":
