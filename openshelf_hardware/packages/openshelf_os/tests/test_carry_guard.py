@@ -78,6 +78,23 @@ async def test_a_tray_lost_in_motion_trips_with_the_grip_code_for_where_it_was(
     assert guard.is_armed is False
 
 
+async def test_a_reseated_tray_is_carried_and_a_drop_past_the_window_trips() -> None:
+    reseated = GripState(0x73, 0, 0x13, 0x40, open_position=0x20)
+    guard, latch = _guard(_Servo(HELD, reseated))
+    guard.arm("grip")
+    await asyncio.sleep(0.35)
+
+    assert latch.tripped is False
+    guard.disarm()
+
+    slipped = GripState(0x73, 0, 0x51, 0x40, open_position=0x20)
+    guard, latch = _guard(_Servo(HELD, slipped, slipped))
+    guard.arm("grip")
+    await _settle(guard)
+
+    assert isinstance(latch.check(), GripVerificationError)
+
+
 async def test_one_moving_or_empty_sample_is_not_a_lost_tray() -> None:
     guard, latch = _guard(_Servo(HELD, EMPTY, HELD, EMPTY, HELD))
     guard.arm("grip")

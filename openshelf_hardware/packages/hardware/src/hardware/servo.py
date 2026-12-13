@@ -77,12 +77,20 @@ class GripState:
 
     @property
     def gripped(self) -> bool:
-        if self.obj not in (GripObject.INNER, GripObject.OUTER) or self.dropped:
+        """Contact within the grip window. The drop flag does not count against it: a tray first
+        caught narrow on one window edge squares up and the fingers move on to the cell's normal
+        width with drop=1 while still holding it (lb4a-9 B:3:0, B:6:0, 2026-12-13)."""
+        if self.obj not in (GripObject.INNER, GripObject.OUTER):
             return False
         return (
             self.open_position is None
             or self.position <= self.open_position + GRIP_POSITION_MARGIN
         )
+
+    @property
+    def reseated(self) -> bool:
+        """Gripped although the drive raised drop: the fingers moved on after first contact."""
+        return self.dropped and self.gripped
 
     def __str__(self) -> str:
         return (

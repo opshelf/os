@@ -307,7 +307,8 @@ def require_grip(
     is_enabled: bool = True,
     failure_code: str = GRIP_DROPPED_CODE,
 ) -> None:
-    """Raise unless the gripper reports object contact with no drop.
+    """Raise unless the gripper reports object contact within the grip window. A drop flag
+    there is a re-seated grip (see GripState.gripped): it passes with a warning.
 
     A machine with gripper.object_detection_enabled false passes is_enabled=False and
     skips the check. failure_code says where the tray was last held, so a pick that never
@@ -323,6 +324,13 @@ def require_grip(
     if not state.gripped:
         raise GripVerificationError(
             f"No grip on {phase}: {state}", failure_code=failure_code
+        )
+    if state.reseated:
+        logging.getLogger(__name__).warning(
+            "grip re-seated on %s: %s",
+            phase,
+            state,
+            extra={"phase": phase, "grip_state": str(state)},
         )
 
 

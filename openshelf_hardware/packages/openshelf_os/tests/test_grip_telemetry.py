@@ -3,6 +3,7 @@ never able to change a verdict or fail motion."""
 
 import asyncio
 import json
+import logging
 import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -28,7 +29,7 @@ from openshelf_os.robot.core import Robot
 from openshelf_os.tool import Tool
 
 GRIPPER, X, Z = 9, 5, 30
-MOVING, INNER, INNER_DROPPED, NONE = 0x39, 0x71, 0x73, 0xF1
+MOVING, INNER, INNER_DROPPED, NONE, NONE_DROPPED = 0x39, 0x71, 0x73, 0xF1, 0xF3
 COMMANDS = {0x080B: "open", 0x090B: "close", 0x0A0B: "safe_open"}
 CONTEXT = {
     "command": "retrieve_item",
@@ -181,10 +182,10 @@ CONTACT = [(MOVING, 0x90, 0x30), (MOVING, 0x40, 0x32), (INNER, 0x24, 0x32)]
 
 
 @pytest.mark.asyncio
-async def test_a_tray_that_reseats_on_retract_fails_as_before_and_both_records_are_written(
-    motion_log,
+async def test_a_tray_that_reseats_on_retract_passes_with_a_warning_and_both_records_are_written(
+    motion_log, caplog
 ):
-    # lb4a-9 B:3:0: contact at 0x24, then drop=1 at the normal 0x13 once the tray moved.
+    # lb4a-9 B:3:0: contact at 0x24, then drop=1 at the normal 0x13 once the tray squared up.
     bus = ToolBus(
         {
             "safe_open": SAFE_OPEN,
@@ -194,13 +195,19 @@ async def test_a_tray_that_reseats_on_retract_fails_as_before_and_both_records_a
     tool = build_tool(bus)
     token = correlation_id_var.set("cid-1")
     try:
-        with pytest.raises(GripVerificationError, match="No grip on retract") as raised:
+        with caplog.at_level(logging.WARNING, logger="openshelf_os.tool"):
             await tool.pick(COORD)
     finally:
         correlation_id_var.reset(token)
 
-    assert raised.value.failure_code == GRIP_DROPPED_CODE
+    tool._handle_fault.assert_not_awaited()
+    (warning,) = [r for r in caplog.records if r.levelno == logging.WARNING]
+    assert warning.getMessage().startswith(
+        "grip re-seated on retract: obj=INNER drop=1"
+    )
+    assert warning.phase == "retract" and "pos=0x13" in warning.grip_state
     (grip,) = motion_log.grip("pick grip")
+    assert "reseated" not in grip
     assert grip["ok"] is True and grip["chk"] == "grip" and grip["op"] == "pick"
     assert (grip["obj"], grip["pos"], grip["cu"], grip["drop"]) == (
         "INNER",
@@ -233,8 +240,9 @@ async def test_a_tray_that_reseats_on_retract_fails_as_before_and_both_records_a
     assert grip["op_pos"] == 0x0A and grip["gf"] == 0x30
 
     (retract,) = motion_log.grip("pick retract")
-    assert retract["ok"] is False and retract["code"] == GRIP_DROPPED_CODE
+    assert retract["ok"] is True and "code" not in retract
     assert (retract["obj"], retract["pos"], retract["drop"]) == ("INNER", 0x13, 1)
+    assert retract["reseated"] is True
     assert "cmd" not in retract
     # The slip is timed against z: still 0x24 near the shelf, 0x13 with drop once z withdrew.
     samples = retract["rs"]
@@ -242,6 +250,40 @@ async def test_a_tray_that_reseats_on_retract_fails_as_before_and_both_records_a
     assert samples[0][2] == 0x24 and samples[-1][2:5] == [0x13, 0x32, 1]
     assert [s[5] for s in samples] == sorted((s[5] for s in samples), reverse=True)
     assert retract["ret0"] <= retract["rs_at"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "retract_state",
+    [(INNER_DROPPED, 0x3B, 0x32), (NONE_DROPPED, 0x13, 0x00), (NONE, 0xFD, 0x00)],
+    ids=["drop_past_the_margin", "drop_without_contact", "no_contact"],
+)
+async def test_a_retract_without_a_grip_in_the_window_still_fails_and_is_recorded_first(
+    motion_log, caplog, retract_state
+):
+    # open_position 0x0A: the window ends at 0x3A.
+    bus = ToolBus({"safe_open": SAFE_OPEN, "open": [*CONTACT, retract_state]})
+    tool = build_tool(bus)
+    seen_at_fault: list[dict] = []
+    tool._handle_fault = AsyncMock(
+        side_effect=lambda _exc: seen_at_fault.extend(motion_log.grip("pick retract"))
+    )
+
+    with caplog.at_level(logging.WARNING, logger="openshelf_os.tool"):
+        with pytest.raises(GripVerificationError, match="No grip on retract") as raised:
+            await tool.pick(COORD)
+
+    assert raised.value.failure_code == GRIP_DROPPED_CODE
+    ((ok, code, pos, reseated),) = [
+        (r["ok"], r["code"], r["pos"], r.get("reseated")) for r in seen_at_fault
+    ]
+    assert (ok, code, pos, reseated) == (
+        False,
+        GRIP_DROPPED_CODE,
+        retract_state[1],
+        None,
+    )
+    assert not [r for r in caplog.records if "re-seated" in r.getMessage()]
 
 
 @pytest.mark.asyncio
@@ -419,7 +461,9 @@ async def test_io_box_check_records_its_failure_with_the_robot_context(motion_lo
     robot._tool = SimpleNamespace(
         is_grip_detection_enabled=True,
         _gs=SimpleNamespace(
-            read_state=AsyncMock(return_value=GripState(INNER_DROPPED, 0, 0x13, 0x32))
+            read_state=AsyncMock(
+                return_value=GripState(INNER_DROPPED, 0, 0x3B, 0x32, open_position=0x0A)
+            )
         ),
         _operation_context_provider=robot.operation_context_snapshot,
     )

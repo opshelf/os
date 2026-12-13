@@ -47,6 +47,7 @@ def _state_fields(state: GripState) -> dict[str, Any]:
         "drop": int(state.dropped),
         "act": int(state.activated),
         "flt": state.fault,
+        "reseated": True if state.reseated else None,
     }
 
 

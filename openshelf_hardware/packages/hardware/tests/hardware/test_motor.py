@@ -120,11 +120,34 @@ async def test_servo_ignores_stale_result_until_motion_seen(mock_controller):
 
 
 @pytest.mark.asyncio
-async def test_servo_drop_flag_is_not_gripped(mock_controller):
-    state = await _configured_servo(
-        mock_controller, (0x31, 0, 0), (0x73, 0x9000, 0)
-    ).open()
-    assert state.dropped and not state.gripped
+@pytest.mark.parametrize(
+    ("position", "gripped"),
+    [(0x13, True), (0x20 + hardware.servo.GRIP_POSITION_MARGIN, True), (0x90, False)],
+)
+async def test_servo_drop_flag_is_a_reseated_grip_only_within_the_grip_window(
+    mock_controller, position, gripped
+):
+    servo = _configured_servo(mock_controller, (0x31, 0, 0), (0x73, position << 8, 0))
+    state = await servo.open()
+
+    assert state.open_position == 0x20 and state.dropped
+    assert state.gripped is gripped and state.reseated is gripped
+    assert state.holding is True
+
+
+@pytest.mark.parametrize(
+    "status", [0xF3, 0x33], ids=["none_with_drop", "moving_with_drop"]
+)
+def test_a_drop_without_contact_is_no_grip(status):
+    state = hardware.servo.GripState(status, 0, 0x13, 0x32, open_position=0x20)
+
+    assert state.dropped and not state.gripped and not state.reseated
+
+
+def test_a_grip_without_drop_is_not_reseated():
+    state = hardware.servo.GripState(0x71, 0, 0x13, 0x32, open_position=0x20)
+
+    assert state.gripped and not state.reseated
 
 
 @pytest.mark.asyncio
