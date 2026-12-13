@@ -1441,6 +1441,7 @@ class Tool:
                     ("x_axis", self._mx, coordinate.x),
                 )
                 if _is_settled_at(motor, target) is False
+                and self._holds_commanded_target(axis, motor, target) is False
             ]
             # A hold already active is waited out here: the starts below run inside the gantry
             # deadline, which must not be spent on a hold that was there before the move began.
@@ -1483,6 +1484,23 @@ class Tool:
             if hasattr(e, "fault_context"):
                 setattr(err, "fault_context", getattr(e, "fault_context"))
             raise err from e
+
+    def _holds_commanded_target(self, axis: str, motor: Motor, target: float) -> bool:
+        """The drive already holds this target's pulses, so re-commanding it sends zero pulses
+        and only waits out a no-op move (lb4a-9: 278/668 places re-commanded x ~0.1 mm short
+        of the cell, ~0.7 s each, and x never moved)."""
+        holds = getattr(motor, "holds_pulse_target", None)
+        if holds is None or holds(target) is not True:
+            return False
+        self._logger.debug(
+            "Gantry axis already holds its commanded pulse target; not re-commanded",
+            extra={
+                "axis": axis,
+                "position_mm": getattr(motor, "_cur_pos", None),
+                "target_mm": target,
+            },
+        )
+        return True
 
     def x_axis_travel_middle_mm(self) -> float:
         """Return the midpoint of the configured X-axis travel."""

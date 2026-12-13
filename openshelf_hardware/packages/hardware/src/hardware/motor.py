@@ -44,6 +44,10 @@ NOOP_POSITION_TOLERANCE_MM = 0.01
 # Drives settle a few hundredths short of a commanded target; a stale complete bit can only pass for
 # done here if the whole move was shorter than this.
 SETTLED_ON_TARGET_TOLERANCE_MM = 0.1
+# A drive that completed its move holds the commanded pulse target; re-commanding that target
+# sends zero pulses. Only an axis read this close to the target is taken to still hold it (lb4a-9
+# x settles up to ~0.19 mm short when travelling +x).
+HELD_PULSE_MAX_OFFSET_MM = 0.5
 HOME_APPROACH_TOLERANCE_MM = 1.0
 DEFAULT_HOME_APPROACH_BACKOFF_MM = 5.0
 # Y following-error trip for homing only, where alarm 32 marks the hard stop; restored to
@@ -424,6 +428,11 @@ class Motor:
         self._move_started_at: float | None = None
         self._move_start_position: float | None = None
         self._move_target_position: float | None = None
+        # Pulse target of the move in flight or last started, and the one the drive reported
+        # reaching with nothing since (stop, disable, alarm clear, jog, home, zero) that could
+        # move its command frame; None otherwise.
+        self._move_pulse: int | None = None
+        self._held_pulse: int | None = None
         self._move_rpm: int | None = None
         self._move_accel: int | None = None
         self._last_raw_position: int | None = None
@@ -500,6 +509,7 @@ class Motor:
             pass
 
     async def configure(self):
+        self._held_pulse = None
         try:
             self._emit_init("configuring")
             self._logger.info(
@@ -623,6 +633,7 @@ class Motor:
         self._hard_stopped = True
         self._cur_pos = None
         self._settled_pos = None
+        self._held_pulse = None
 
     def set_motion_guard(
         self, guard: Optional[Callable[[Optional[float]], Awaitable[None]]]
@@ -1792,6 +1803,8 @@ class Motor:
         rather than raises: a drive that will not de-energise is still holding
         the load, which is not itself dangerous.
         """
+        # A re-enabled drive takes up its command frame from where the axis stands.
+        self._held_pulse = None
         await self.set_param("Forced enable by software", SOFTWARE_ENABLE_OFF)
         self._disabled_at = time.monotonic()
 
@@ -1882,6 +1895,7 @@ class Motor:
         )
 
     async def clear_alarm(self) -> None:
+        self._held_pulse = None
         try:
             await self.set_param("Control word", 0x1111)
             await self._controller.write_single_register(self._motor_id, 0x6000, 0x0000)
@@ -1932,6 +1946,7 @@ class Motor:
         raise error
 
     def set_fault(self) -> None:
+        self._held_pulse = None
         self._simulated_fault = True
         self._status = MotorStatus.FAULT
         self._hard_stopped = True
@@ -1947,6 +1962,7 @@ class Motor:
     # ------------------------------------------------------------------ #
 
     async def move_config(self) -> None:
+        self._held_pulse = None
         try:
             await self.set_param("Control word", 0x1111)
 
@@ -1977,15 +1993,7 @@ class Motor:
         accel: Optional[int] = None,
     ) -> bool:
         original_value = value
-
-        lower_lim = getattr(self._params, "lower_lim", 0)
-        if getattr(self._params, "motor_name", None) == "y_axis":
-            lower_lim = max(lower_lim, Y_MIN_TARGET_MM)
-
-        if value < lower_lim:
-            value = lower_lim
-        if value > self._params.lim:
-            value = self._params.lim
+        value = self._clamp_target(value)
 
         await self._check_position_continuity()
 
@@ -2017,12 +2025,9 @@ class Motor:
             return False
 
         self._target_pos = value
+        self._held_pulse = None
         physical_pos = self._params.logical_to_physical(value)
-
-        ppr = getattr(self._params, "ppr", 10000)
-        pulse = motor_helpers.rev_to_pulse(
-            motor_helpers.mm_to_rev(physical_pos, self._params.mpr), ppr
-        )
+        pulse = self._pulse_words(value)
 
         # Every move writes its own profile: the registers otherwise keep whatever the
         # last move, home or move_config() left, and the logged rpm/accel would lie. That
@@ -2076,6 +2081,7 @@ class Motor:
         self._move_started_at = time.monotonic()
         self._move_start_position = self._cur_pos
         self._move_target_position = value
+        self._move_pulse = (pulse[0] << 16) | pulse[1]
         self._move_rpm = move_rpm
         self._move_accel = move_accel
         self._flight_recorder.clear()
@@ -2100,6 +2106,42 @@ class Motor:
         )
 
         return True
+
+    def _clamp_target(self, value: float) -> float:
+        lower_lim = getattr(self._params, "lower_lim", 0)
+        if getattr(self._params, "motor_name", None) == "y_axis":
+            lower_lim = max(lower_lim, Y_MIN_TARGET_MM)
+        return min(max(value, lower_lim), self._params.lim)
+
+    def _pulse_words(self, value: float) -> tuple[int, int]:
+        """Position High/Low for an already clamped logical target."""
+        return motor_helpers.rev_to_pulse(
+            motor_helpers.mm_to_rev(
+                self._params.logical_to_physical(value), self._params.mpr
+            ),
+            getattr(self._params, "ppr", 10000),
+        )
+
+    def holds_pulse_target(self, value: float) -> bool:
+        """Whether a move to `value` would send the drive zero pulses: its last move to the same
+        pulse target completed, nothing since moved its command frame, and the axis reads within
+        HELD_PULSE_MAX_OFFSET_MM of the target. Never raises."""
+        try:
+            if (
+                self._held_pulse is None
+                or self._is_homed is not True
+                or self._hard_stopped is True
+                or self._status is not MotorStatus.STOPPED
+                or not isinstance(self._cur_pos, (int, float))
+            ):
+                return False
+            value = self._clamp_target(value)
+            if abs(self._cur_pos - value) > HELD_PULSE_MAX_OFFSET_MM:
+                return False
+            high, low = self._pulse_words(value)
+            return (high << 16) | low == self._held_pulse
+        except Exception:
+            return False
 
     # ------------------------------------------------------------------ #
     #  Public movement API
@@ -2223,6 +2265,8 @@ class Motor:
     async def _jog(
         self, dist: float, rpm: Optional[int] = None, homing: bool = False
     ) -> MotorStatus:
+        self._held_pulse = None
+        self._move_pulse = None
         try:
             self.ensure_not_faulted()
 
@@ -2292,6 +2336,7 @@ class Motor:
             raise
 
     async def stop(self) -> MotorStatus:
+        self._held_pulse = None
         priority = port_priority.set(True)
         stop_started = time.monotonic()
         self._release_home_trip_hold()
@@ -3003,6 +3048,7 @@ class Motor:
         # Homing parks in home(), after the trip clear and zero write -- register
         # writes with no motion that want the drive enabled.
         if homing is False:
+            self._held_pulse = self._move_pulse
             await self._park()
 
         elapsed = time.monotonic() - state.start_time
@@ -3424,6 +3470,8 @@ class Motor:
 
     async def _start_path_zero(self) -> None:
         self._clear_pending_motion()
+        self._held_pulse = None
+        self._move_pulse = None
         await self._verify_brake_output_before_motion_trigger()
         await self._enable_for_motion()
         self._settled_pos = None
@@ -3457,6 +3505,7 @@ class Motor:
         self._status = MotorStatus.MOVING
 
     async def _set_zero_position(self) -> None:
+        self._held_pulse = None
         await self._controller.write_single_register(
             self._motor_id,
             motor_helpers.TRIGGER,
