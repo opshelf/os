@@ -1,4 +1,5 @@
 """The carry guard stops the tool when the gripper loses a confirmed tray mid-motion."""
+
 from __future__ import annotations
 
 import asyncio
@@ -15,7 +16,11 @@ from openshelf_os.exceptions import (
     MotionInvariantError,
     MovementError,
 )
-from openshelf_os.motion_invariants import MOTION_BUS_UNRESPONSIVE_CODE, CarryGuard, TripLatch
+from openshelf_os.motion_invariants import (
+    MOTION_BUS_UNRESPONSIVE_CODE,
+    CarryGuard,
+    TripLatch,
+)
 from openshelf_os.robot.commands import RetrieveItemCommand
 from openshelf_os.robot.status import RobotCommandSuccessful
 from openshelf_os.robot.worker import RESET_REQUIRED_CODE, RobotWorker
@@ -57,8 +62,12 @@ async def _settle(guard: CarryGuard, timeout: float = 2.0) -> None:
         await asyncio.sleep(0.02)
 
 
-@pytest.mark.parametrize(("in_io_box", "code"), [(False, GRIP_DROPPED_CODE), (True, GRIP_IO_BOX_FAILED_CODE)])
-async def test_a_tray_lost_in_motion_trips_with_the_grip_code_for_where_it_was(in_io_box, code) -> None:
+@pytest.mark.parametrize(
+    ("in_io_box", "code"), [(False, GRIP_DROPPED_CODE), (True, GRIP_IO_BOX_FAILED_CODE)]
+)
+async def test_a_tray_lost_in_motion_trips_with_the_grip_code_for_where_it_was(
+    in_io_box, code
+) -> None:
     guard, latch = _guard(_Servo(HELD, EMPTY, EMPTY), in_io_box=in_io_box)
     guard.arm("grip")
     await _settle(guard)
@@ -104,7 +113,9 @@ async def test_shadow_mode_logs_the_trip_and_never_stops_motion(caplog) -> None:
         await _settle(guard)
 
     assert latch.tripped is False
-    would_trip = [r for r in caplog.records if r.getMessage() == "grip_watch_would_trip"]
+    would_trip = [
+        r for r in caplog.records if r.getMessage() == "grip_watch_would_trip"
+    ]
     assert len(would_trip) == 1
     assert would_trip[0].phase == "io_place.y_axis_transfer"
 
@@ -131,7 +142,10 @@ class _GripLostInTransit:
     async def handle_command(self, command):
         self.handled.append(command.command)
         if len(self.handled) == 1:
-            trip = GripVerificationError("Grip lost in motion during io_place.move", failure_code=GRIP_DROPPED_CODE)
+            trip = GripVerificationError(
+                "Grip lost in motion during io_place.move",
+                failure_code=GRIP_DROPPED_CODE,
+            )
             try:
                 raise MovementError("Gantry wait failed") from trip
             except MovementError as wrapped:
@@ -139,14 +153,22 @@ class _GripLostInTransit:
         return RobotCommandSuccessful(command=command.command)
 
 
-async def test_a_carry_trip_crashes_with_the_grip_code_homes_nothing_and_empties_the_queue() -> None:
+async def test_a_carry_trip_crashes_with_the_grip_code_homes_nothing_and_empties_the_queue() -> (
+    None
+):
     RobotWorker._instance = None
     robot = _GripLostInTransit()
     worker = RobotWorker(robot)  # type: ignore[arg-type]
     events = await worker.subscribe_events()
     location = {"side": "front_module", "shelf_idx": 0, "cell_idx": 0}
-    await worker.enqueue_command(RetrieveItemCommand(location=location), command_id="00000000-0000-4000-8000-000000000001")
-    await worker.enqueue_command(RetrieveItemCommand(location=location), command_id="00000000-0000-4000-8000-000000000002")
+    await worker.enqueue_command(
+        RetrieveItemCommand(location=location),
+        command_id="00000000-0000-4000-8000-000000000001",
+    )
+    await worker.enqueue_command(
+        RetrieveItemCommand(location=location),
+        command_id="00000000-0000-4000-8000-000000000002",
+    )
     worker._running = True
     task = asyncio.create_task(worker.process_commands())
     try:
