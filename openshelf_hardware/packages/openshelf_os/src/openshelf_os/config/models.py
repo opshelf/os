@@ -732,6 +732,14 @@ class TrayClearCheck(BaseModel):
     mode: InvariantMode = Field(default="off")
     edge_rows: list[float] = Field(default_factory=list)
     edge_contrast: list[float] = Field(default_factory=list)
+    # Also require the shelf's front lip to run unbroken: a tray standing proud of its cell hangs
+    # over it without reaching the platform. Its rows and strengths are learned like the edge's.
+    # Its own mode, capped by `mode`: shadow logs a lip trip without stopping the robot.
+    shelf_lip_check: InvariantMode = Field(default="shadow")
+    lip_top_rows: list[float] = Field(default_factory=list)
+    lip_top_contrast: list[float] = Field(default_factory=list)
+    lip_bottom_rows: list[float] = Field(default_factory=list)
+    lip_bottom_contrast: list[float] = Field(default_factory=list)
     roi_x0: float = Field(default=0.27, ge=0, lt=1)
     roi_x1: float = Field(default=0.76, gt=0, le=1)
     bins: int = Field(default=24, ge=4, le=128)
