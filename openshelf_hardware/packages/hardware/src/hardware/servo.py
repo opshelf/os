@@ -102,12 +102,27 @@ class Servo:
         # An activation since the last full configure() ran with the tool's contents unknown, so the
         # travel it learned is suspect until configure() re-teaches it with the tool known empty.
         self.reteach_owed = False
+        # Activation was withheld because a tray may be on the tool; only a full configure() clears it.
+        self.activation_deferred = False
+        # Called when holding turns True, before the fingers move, so the fact can be made durable.
+        self.on_hold: Optional[Callable[[], None]] = None
         # Last grip command: True from an open() (fingers may hold a tray) until a completed
         # close(); None until either runs. Stands in for gOBJ when that cannot be read.
-        self.holding: Optional[bool] = None
+        self.holding = None
         self._on_init_progress: Optional[Callable[[str, str, Optional[str]], None]] = None
         # Called at the top of every finger command (open, safe_open, close), before it moves.
         self.on_command: Optional[Callable[[], None]] = None
+
+    @property
+    def holding(self) -> bool | None:
+        return getattr(self, "_holding", None)
+
+    @holding.setter
+    def holding(self, value: bool | None) -> None:
+        on_hold = getattr(self, "on_hold", None)
+        if value is True and self.holding is not True and on_hold is not None:
+            on_hold()
+        self._holding = value
 
     def _emit_init(
         self,
@@ -137,6 +152,8 @@ class Servo:
             if reactivate is True or state.activated is False or state.fault & ~FAULT_COMM_LOSS:
                 state = await self._activate(reason, state)
                 self.reteach_owed = reactivate is False
+                if reactivate is True:
+                    self.activation_deferred = False
 
             await self._controller.write_single_register(
                 self._motor_id,

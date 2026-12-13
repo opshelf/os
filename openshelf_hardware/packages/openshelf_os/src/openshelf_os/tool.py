@@ -362,6 +362,9 @@ class Tool:
     motion_invariants: Any = None
     # Post-place camera check, set by the API (see set_tray_clear_check).
     _tray_clear_check: Optional[Callable[[float, Optional[str]], Awaitable[Any]]] = None
+    # Durable "a tray may be on the tool" flag, set by the API (see set_tray_latch).
+    _tray_latch: Callable[[bool], None] | None = None
+    tray_latched = False
 
     # Set from gripper.object_detection_enabled in __init__.
     is_grip_detection_enabled: bool = True
@@ -505,6 +508,23 @@ class Tool:
             logger=self._logger,
         )
 
+    def set_tray_latch(self, write: Callable[[bool], None], latched: bool = False) -> None:
+        """`write(True)` runs before the fingers close on a tray (or the tool is found or assumed to
+        hold one); `write(False)` once the tool is proven empty: withdrawn empty, or re-taught.
+        `latched` is the value that survived the restart."""
+
+        def record(value: bool) -> None:
+            self.tray_latched = value
+            write(value)
+
+        self._tray_latch = record
+        self.tray_latched = latched
+        self._gs.on_hold = lambda: record(True)
+
+    def _clear_tray_latch(self) -> None:
+        if self._tray_latch is not None:
+            self._tray_latch(False)
+
     def set_tray_clear_check(self, check: Callable[[float, Optional[str]], Awaitable[Any]]) -> None:
         """`check(retracted_at, phase)` judges the tool camera after a shelf place; it returns None
         when off, else an outcome with `verdict` and `enforce`."""
@@ -615,6 +635,9 @@ class Tool:
             if isolate is False:
                 raise
             self._logger.warning("init gripper configure failed: %s", e, exc_info=e)
+        else:
+            if reactivate is True:
+                self._clear_tray_latch()
         if reactivate is False:
             self._gs.reteach_owed = True
 
@@ -622,22 +645,37 @@ class Tool:
         """Re-teach the finger travel; only with the tool known empty and out in free air."""
         if self._params.gripper.enabled is True:
             await self._gs.configure(reason)
+            self._clear_tray_latch()
 
     async def reteach_gripper_if_owed(self, reason: str) -> None:
         """After a home: re-teach a travel learned with the tool's contents unknown, unless the tool
         may hold a tray."""
-        if self._params.gripper.enabled is True and self._gs.reteach_owed is True:
-            if await self.may_hold_tray() is True:
-                self._logger.warning("gripper re-teach still owed after %s: the tool may hold a tray", reason)
-                return
-            await self._gs.configure(reason)
+        if self._params.gripper.enabled is False:
+            return
+        if self._gs.reteach_owed is False:
+            # A held hold would never write the latch again on the next grip, so it must be off too.
+            if self._gs.holding is not True and await self._reads_empty() is True:
+                self._clear_tray_latch()
+            return
+        if await self.may_hold_tray() is True:
+            self._logger.warning("gripper re-teach still owed after %s: the tool may hold a tray", reason)
+            return
+        await self._gs.configure(reason)
+        self._clear_tray_latch()
 
     def defer_gripper_activation(self, why: str) -> None:
         """Leave the gripper unactivated and count the tool as holding a tray, so motion stays
         blocked until the operator releases it."""
         self._gs.holding = True
         self._gs.reteach_owed = True
+        self._gs.activation_deferred = True
         self._logger.warning("gripper activation deferred: %s and the tool may hold a tray", why)
+
+    @property
+    def gripper_activation_pending(self) -> bool:
+        """Activation was deferred because a tray may be on the tool, and no re-teach with the tool
+        empty has run since."""
+        return self._params.gripper.enabled is True and self._gs.activation_deferred is True
 
     async def _configure_laser_isolated(self, isolate: bool) -> None:
         if self._laser is None:
@@ -723,6 +761,17 @@ class Tool:
             failed_config_motors=self._failed_config_motors,
             y_pre_home_clearance_mm=Y_STARTUP_HOME_CLEARANCE_MM,
         )
+        # An isolated home carries on past a failed axis; the stroke needs the tool out of any cell.
+        if any(motor is not None and motor.is_homed() is not True for motor in (self._mg, self._ms, self._mr)):
+            if self._gs.reteach_owed is True:
+                self._logger.warning("gripper re-teach still owed after startup: the tool did not home")
+            return
+        try:
+            await self.reteach_gripper_if_owed("startup")
+        except Exception as e:
+            if isolate is False:
+                raise
+            self._logger.warning("startup gripper re-teach failed: %s", e, exc_info=e)
 
     def mark_configured_motors_ready(self, failed_components: Collection[str] = ()) -> None:
         self._mark_configured_motors_ready(self._failed_config_motors, failed_components)
@@ -2094,6 +2143,8 @@ class Tool:
         except Exception as e:
             await self._handle_fault(e)
             raise MovementError(f"Tool empty retraction failed: {str(e)}") from e
+        if self._gs.holding is not True:
+            self._clear_tray_latch()
 
     async def _retract_to_configured_positions(self, *, together: bool) -> None:
         if self._mg is None or self._ms is None:

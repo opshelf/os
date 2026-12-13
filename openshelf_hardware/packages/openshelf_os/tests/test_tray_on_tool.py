@@ -79,6 +79,10 @@ class ToolRobot:
     async def read_tray_held(self) -> bool:
         return await self._tool.read_tray_held()
 
+    @property
+    def gripper_activation_pending(self) -> bool:
+        return self._tool.gripper_activation_pending
+
     async def handle_command(self, command) -> RobotCommandSuccessful:
         self.handled.append(command.command)
         if len(self.handled) == 1:
@@ -141,9 +145,7 @@ async def test_held_tray_after_a_fault_blocks_commands_until_the_gripper_reads_e
     assert robot.handled == ["retrieve_item"]
 
 
-async def test_startup_with_a_held_tray_skips_homing_and_blocks_commands(running_worker):
-    bus = GripperBus(HELD)
-    tool = make_tool(bus)
+def make_startup_robot(tool: Tool) -> Robot:
     robot = Robot.__new__(Robot)
     robot._logger = logging.getLogger("test_tray_on_tool")
     robot._emit_init = lambda *_args, **_kwargs: None
@@ -156,6 +158,13 @@ async def test_startup_with_a_held_tray_skips_homing_and_blocks_commands(running
     robot._tool = tool
     robot._io = SimpleNamespace(configure=AsyncMock())
     robot._get_motor_by_name = lambda _name: None
+    return robot
+
+
+async def test_startup_with_a_held_tray_skips_homing_and_blocks_commands(running_worker):
+    bus = GripperBus(HELD)
+    tool = make_tool(bus)
+    robot = make_startup_robot(tool)
 
     reason = await robot.configure(isolate=True, home_on_init=True)
 
@@ -178,13 +187,25 @@ async def test_startup_after_an_interrupted_motion_defers_activating_an_unpowere
     interrupted motion keeps it unactivated and the tool counted as holding the tray."""
     bus = GripperBus(UNPOWERED)
     tool = make_tool(bus)
+    latch: list[bool] = []
+    tool.set_tray_latch(latch.append)
+    startup = make_startup_robot(tool)
 
-    await tool.configure(isolate=True, home_on_init=False, tray_may_be_on_tool=True)
+    assert await startup.configure(isolate=True, home_on_init=True, tray_may_be_on_tool=True) == (
+        STARTUP_HOME_SKIPPED_TRAY_ON_TOOL
+    )
 
     assert bus.writes == []
+    tool.home.assert_not_awaited()
+    # Durable, so a second restart before the operator acts still defers.
+    assert latch == [True]
     robot = ToolRobot(tool, bus)
     worker, events = await running_worker(robot)
     await worker.refresh_tray_on_tool()
+    await worker.get_status_snapshot(force_refresh=True)
+    status = json.loads(worker._latest_status_payload)
+    assert status["tray_on_tool"] is True
+    assert status["gripper_activation_pending"] is True
 
     assert (await _retrieve(worker, events))["code"] == TRAY_ON_TOOL_CODE
     assert robot.handled == []
@@ -200,6 +221,8 @@ async def test_recover_reactivates_once_the_tray_is_off_the_tool(monkeypatch):
     robot = Robot.__new__(Robot)
     robot._tool = tool
     robot._io = SimpleNamespace(get_door_state=lambda: False, ensure_door_homed=AsyncMock())
+    latch: list[bool] = []
+    tool.set_tray_latch(latch.append)
     await tool.configure(isolate=True, home_on_init=False, tray_may_be_on_tool=True)
 
     with pytest.raises(TrayOnToolError):
@@ -208,6 +231,9 @@ async def test_recover_reactivates_once_the_tray_is_off_the_tool(monkeypatch):
 
     await robot.release_gripper()
     assert await tool.may_hold_tray() is False
+    # Released, but the tray may still be on the tool until the reset proves it empty.
+    assert tool.gripper_activation_pending is True
+    assert latch == [True]
     bus.writes.clear()
 
     await robot.recover()
@@ -215,6 +241,8 @@ async def test_recover_reactivates_once_the_tray_is_off_the_tool(monkeypatch):
     retract = bus.writes.index(("retract",))
     after_retract = [value for _unit, register, value in bus.writes[retract + 1:] if register == ACTIVATION_REG]
     assert after_retract[:2] == [0x0, 0x1]
+    assert tool.gripper_activation_pending is False
+    assert latch == [True, False]
 
 
 async def test_a_release_that_activated_on_a_possible_tray_is_retaught_by_the_reset_home(monkeypatch):
@@ -236,6 +264,7 @@ async def test_a_release_that_activated_on_a_possible_tray_is_retaught_by_the_re
     home = bus.writes.index(("home",))
     assert [value for _unit, register, value in bus.writes[home + 1:] if register == ACTIVATION_REG][:2] == [0x0, 0x1]
     assert tool._gs.reteach_owed is False
+    assert tool.gripper_activation_pending is False
 
 
 async def test_initialize_reteaches_the_gripper_only_after_its_home(monkeypatch):
@@ -251,3 +280,78 @@ async def test_initialize_reteaches_the_gripper_only_after_its_home(monkeypatch)
     home = bus.writes.index(("home",))
     assert [value for _unit, register, value in bus.writes[:home] if register == ACTIVATION_REG] == [0x090B]
     assert [value for _unit, register, value in bus.writes[home + 1:] if register == ACTIVATION_REG][:2] == [0x0, 0x1]
+
+
+async def test_a_startup_with_the_tool_reading_empty_reteaches_after_the_startup_home(monkeypatch):
+    """A set latch with a powered gripper that reads empty: presets only, then the stroke once the
+    startup home has brought the tool out of any cell."""
+    monkeypatch.setattr(hardware.servo, "DEACTIVATE_HOLD_S", 0)
+    bus = GripperBus(EMPTY)
+    tool = make_tool(bus)
+    tool.home = AsyncMock(side_effect=lambda **_: bus.writes.append(("home",)))  # type: ignore[method-assign]
+    tool._failed_config_motors = []
+    latch: list[bool] = []
+    tool.set_tray_latch(latch.append)
+
+    await tool.configure(isolate=True, home_on_init=False, tray_may_be_on_tool=True)
+
+    assert tool.gripper_activation_pending is False
+    assert [value for _unit, register, value in bus.writes if register == ACTIVATION_REG] == [0x090B]
+
+    await tool.startup_home(isolate=True)
+
+    home = bus.writes.index(("home",))
+    assert [value for _unit, register, value in bus.writes[home + 1:] if register == ACTIVATION_REG][:2] == [0x0, 0x1]
+    assert latch == [False]
+
+
+async def test_a_startup_home_that_left_the_tool_out_owes_the_reteach_without_stroking(monkeypatch):
+    """An isolated startup home carries on past a failed Z; a stroke with the tool still in a cell
+    would splay the fingers into a tray window and learn a wrong travel."""
+    monkeypatch.setattr(hardware.servo, "DEACTIVATE_HOLD_S", 0)
+    bus = GripperBus(EMPTY)
+    tool = make_tool(bus)
+    tool._failed_config_motors = []
+    tool._mg = SimpleNamespace(is_homed=lambda: False)  # type: ignore[assignment]
+    latch: list[bool] = []
+    tool.set_tray_latch(latch.append, latched=True)
+    await tool.configure(isolate=True, home_on_init=False, tray_may_be_on_tool=True)
+    bus.writes.clear()
+
+    await tool.startup_home(isolate=True)
+
+    assert [value for _unit, register, value in bus.writes if register == ACTIVATION_REG] == []
+    assert tool._gs.reteach_owed is True
+    assert latch == []
+
+
+async def test_the_latch_clears_only_once_the_tool_is_withdrawn_empty():
+    bus = GripperBus(EMPTY)
+    tool = make_tool(bus)
+    tool._mg = tool._ms = object()  # type: ignore[assignment]
+    tool._retract_to_configured_positions = AsyncMock()  # type: ignore[method-assign]
+    latch: list[bool] = []
+    tool.set_tray_latch(latch.append)
+
+    tool._gs.holding = True
+    await tool.retract_empty()
+    assert latch == [True]
+
+    tool._gs.holding = False
+    await tool.retract_empty()
+    assert latch == [True, False]
+
+
+async def test_a_full_home_clears_a_stale_latch_when_the_gripper_reads_empty():
+    bus = GripperBus(HELD)
+    tool = make_tool(bus)
+    latch: list[bool] = []
+    tool.set_tray_latch(latch.append)
+
+    await tool.reteach_gripper_if_owed("home")
+    assert latch == []
+
+    bus.status = EMPTY
+    await tool.reteach_gripper_if_owed("home")
+    assert latch == [False]
+    assert bus.writes == []

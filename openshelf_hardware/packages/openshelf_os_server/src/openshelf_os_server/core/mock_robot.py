@@ -609,6 +609,8 @@ class MockRobotRuntime:
 			"error_queue": [],
 			"is_crashed": False,
 			"needs_home": False,
+			"tray_on_tool": False,
+			"gripper_activation_pending": False,
 			"robot_status": {
 				"gantry": {"x_axis": axis, "y_axis": axis},
 				"tool": {"z_axis": axis, "stage": axis, "rotate": axis},

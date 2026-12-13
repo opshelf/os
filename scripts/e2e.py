@@ -1148,7 +1148,7 @@ class Run:
             status = self.api.status()
             state = {key: status.get(key) for key in (
                 "is_crashed", "crash_code", "crash_reason", "needs_home", "needs_home_axes", "needs_home_reason",
-                "is_emergency_stopped", "tray_on_tool", "queue_length")}
+                "is_emergency_stopped", "tray_on_tool", "gripper_activation_pending", "queue_length")}
             state["safety"] = (status.get("robot_status") or {}).get("safety")
             state["open_tray_workflows"] = self.api.get("/api/storage/bin-workflows/active").get("workflows")
             items = self.snapshot_inventory()["items"]

@@ -1714,6 +1714,25 @@ async def test_servo_finger_command_on_an_activated_gripper_does_not_stroke(mock
 
 
 @pytest.mark.asyncio
+async def test_servo_reports_a_hold_before_the_fingers_close_on_a_tray(mock_controller):
+    """The hold must be durable before the grip moves: a power cut mid-grip leaves a tray in an
+    unactivated gripper that can no longer say so."""
+    order: list[object] = []
+    mock_controller.write_single_register = AsyncMock(side_effect=lambda *args: order.append(args))
+    servo = Servo(mock_controller)
+    servo._configured = True
+    servo.wait_for_servo = AsyncMock()  # type: ignore[method-assign]
+    servo.on_hold = lambda: order.append("hold")
+
+    await servo.open()
+    await servo.open()
+    await servo.close()
+
+    assert order == ["hold", (0x9, 0x03E8, 0x080B), (0x9, 0x03E8, 0x080B), (0x9, 0x03E8, 0x090B)]
+
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("motor_name", "requested", "expected"),
     [("y_axis", 0.0, 2.0), ("y_axis", 1.0, 2.0), ("y_axis", 3.0, 3.0), ("x_axis", 0.5, 0.5)],

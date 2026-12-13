@@ -71,7 +71,7 @@ def _sync_parent_directory(path: Path) -> None:
         os.close(directory_fd)
 
 
-def _write_json_file_atomically(
+def write_json_file_atomically(
     target_path: Path,
     data: Any,
     *,
@@ -122,6 +122,6 @@ def write_json_file_with_backup(
         version_id=version_id,
     )
 
-    _write_json_file_atomically(resolved_path, data, indent=indent)
+    write_json_file_atomically(resolved_path, data, indent=indent)
 
     return resolved_path

@@ -435,6 +435,7 @@ def _transform_worker_status_payload(payload: Dict[str, Any]) -> Dict[str, Any]:
     transformed["needs_home_reason"] = payload.get("needs_home_reason")
     transformed["needs_home_axes"] = payload.get("needs_home_axes", [])
     transformed["tray_on_tool"] = payload.get("tray_on_tool", False)
+    transformed["gripper_activation_pending"] = payload.get("gripper_activation_pending", False)
 
     return transformed
 
@@ -1982,6 +1983,7 @@ class RobotWorker:
             needs_home_reason=self._needs_home_reason,
             needs_home_axes=self.needs_home_axes(),
             tray_on_tool=self._tray_on_tool,
+            gripper_activation_pending=getattr(self._robot, "gripper_activation_pending", False) is True,
         )
 
         status_payload = status.model_dump(mode="json")

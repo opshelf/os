@@ -749,8 +749,11 @@ class Robot:
         tool = getattr(self, "_tool", None)
         gripper_params = getattr(getattr(tool, "_params", None), "gripper", None)
         gripper = tool._gs if spec.gripper is True and getattr(gripper_params, "enabled", False) is True else None
-        # Asked before the cut: an unpowered gripper reads as possibly holding a tray.
-        gripper_may_hold_tray = gripper is not None and await tool.may_hold_tray() is True
+        # Asked before the cut: an unpowered gripper reads as possibly holding a tray. The latch also
+        # covers fingers released but still in a tray window, e.g. a place whose retract failed.
+        gripper_may_hold_tray = gripper is not None and (
+            tool.tray_latched is True or await tool.may_hold_tray() is True
+        )
         if gripper is not None:
             # Until re-activated below, _ensure_configured() reconfigures it on next use.
             gripper._configured = False
@@ -1450,6 +1453,9 @@ class Robot:
 
     def set_tray_clear_check(self, check: Callable[[float, Optional[str]], Awaitable[Any]]) -> None:
         self._tool.set_tray_clear_check(check)
+
+    def set_tray_latch(self, write: Callable[[bool], None], latched: bool) -> None:
+        self._tool.set_tray_latch(write, latched)
 
     def _invariant_mode(self, name: str) -> str:
         invariants = getattr(self._tool, "motion_invariants", None)
@@ -2390,6 +2396,10 @@ class Robot:
 
     async def read_tray_held(self) -> bool:
         return await self._tool.read_tray_held()
+
+    @property
+    def gripper_activation_pending(self) -> bool:
+        return self._tool.gripper_activation_pending
 
     async def grip(self) -> None:
         await self._tool._gs.open()

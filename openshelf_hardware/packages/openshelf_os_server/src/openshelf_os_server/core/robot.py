@@ -31,7 +31,7 @@ from openshelf_os_server.core.storage import StorageService
 from openshelf_os_server.core.bin_storage import BinStorageService, reserved_bin_locations
 from openshelf_os_server.core.command_lifecycle import handle_worker_lifecycle, interrupted_mid_motion
 from openshelf_os_server.core.manual_motion import get_manual_motion_operation
-from openshelf_os_server.core import tray_clear
+from openshelf_os_server.core import tray_clear, tray_latch
 from openshelf_os_server.database.session import AsyncSessionLocal
 from openshelf_os_server.settings import check_config_requirements, get_root_config
 
@@ -252,12 +252,16 @@ async def init_robot_worker() -> None:
     restarted_mid_motion = interrupted_mid_motion()
     home_on_init = _home_on_init_enabled() and not has_active_bin_workflow and not restarted_mid_motion
     try:
-        # The same durable facts say the gripper may hold a tray: an unactivated one (after a power
-        # cut) cannot show otherwise, and activating it then would teach it a wrong finger travel.
+        # The same durable facts, and the latch the tool keeps across restarts, say the gripper may
+        # hold a tray: an unactivated one (after a power cut) cannot show otherwise, and activating
+        # it then would teach it a wrong finger travel. The latch is wired before configure so a
+        # deferral there is durable too.
+        latched = tray_latch.read()
+        robot.set_tray_latch(tray_latch.write, latched)
         startup_home_skip_reason = await robot.configure(
             isolate=True,
             home_on_init=home_on_init,
-            tray_may_be_on_tool=has_active_bin_workflow or restarted_mid_motion,
+            tray_may_be_on_tool=has_active_bin_workflow or restarted_mid_motion or latched,
         )
         if restarted_mid_motion is True and startup_home_skip_reason is None:
             startup_home_skip_reason = SERVICE_RESTARTED_MID_MOTION_REASON

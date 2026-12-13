@@ -217,18 +217,26 @@ async def test_lifespan_startup_runs_recovery_user_repair_exactly_once(
 
 @pytest.mark.anyio
 @pytest.mark.parametrize(
-    ("has_active_bin_workflow", "restarted_mid_motion", "expected_home_on_init"),
-    [(False, False, True), (True, False, False), (False, True, False)],
+    ("has_active_bin_workflow", "restarted_mid_motion", "latched", "expected_home_on_init"),
+    [
+        (False, False, False, True),
+        (True, False, False, False),
+        (False, True, False, False),
+        (False, False, True, True),
+    ],
 )
 async def test_robot_initialization_checks_recovered_bin_workflows_before_configuring_motion(
     monkeypatch,
     has_active_bin_workflow,
     restarted_mid_motion,
+    latched,
     expected_home_on_init,
 ):
     events: list[str] = []
     robot = MagicMock()
     robot.get_init_component_names.return_value = []
+    robot.set_tray_latch = MagicMock(side_effect=lambda _write, _latched: events.append("latch"))
+    monkeypatch.setattr(robot_module.tray_latch, "read", lambda: latched)
     robot.configure = AsyncMock(
         side_effect=lambda **_kwargs: events.append("configure")
     )
@@ -287,12 +295,15 @@ async def test_robot_initialization_checks_recovered_bin_workflows_before_config
 
     await robot_module.init_robot_worker()
 
-    assert events == ["active_workflow", "configure"]
-    # The durable signs of an interrupted motion also keep the gripper from activating on a tray.
+    # The latch is wired before configure, so a deferral during configure is durable too.
+    assert events == ["active_workflow", "latch", "configure"]
+    robot.set_tray_latch.assert_called_once_with(robot_module.tray_latch.write, latched)
+    # The durable signs of an interrupted motion, or a latched tray, keep the gripper from
+    # activating on a tray; only the motion signs also skip the home (the tool decides on a latch).
     robot.configure.assert_awaited_once_with(
         isolate=True,
         home_on_init=expected_home_on_init,
-        tray_may_be_on_tool=not expected_home_on_init,
+        tray_may_be_on_tool=has_active_bin_workflow or restarted_mid_motion or latched,
     )
     if has_active_bin_workflow:
         worker.set_needs_home.assert_called_once_with(

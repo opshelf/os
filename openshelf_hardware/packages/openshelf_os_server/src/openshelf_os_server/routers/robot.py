@@ -1428,7 +1428,10 @@ async def control_gripper(
 
     Performs an immediate authenticated gripper operation using the `state` query parameter.
     Changes physical hardware. Blocked while laser auto-calibration runs or another operation
-    holds the manual-motion guard.
+    holds the manual-motion guard. While status `gripper_activation_pending` is true the gripper
+    was left unactivated because a tray may be on the tool: a release first activates it, moving
+    the fingers for a few seconds, so the tray must be supported. Recover or a full home then
+    re-teaches the finger travel with the tool empty and clears the flag.
     """
     await _ensure_laser_auto_calibration_not_running()
 
@@ -2141,7 +2144,11 @@ async def power_cycle_rail(
                 if cut_axes:
                     worker.set_needs_home(f"power cycle: {rail}", cut_axes)
 
-            axes = await worker._robot.power_cycle_rail(rail, on_cut=_mark_axes_for_homing)
+            try:
+                axes = await worker._robot.power_cycle_rail(rail, on_cut=_mark_axes_for_homing)
+            finally:
+                # A gripper left unactivated by the cycle now counts as holding a tray.
+                await worker.refresh_tray_on_tool()
 
             await worker.get_status_snapshot(force_refresh=True)
             return {"success": True, "rail": rail, "axes_needing_home": list(axes)}
