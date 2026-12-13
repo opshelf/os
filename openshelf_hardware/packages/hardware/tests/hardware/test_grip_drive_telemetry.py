@@ -5,9 +5,8 @@ import json
 from types import SimpleNamespace
 from unittest.mock import Mock
 
-import pytest
-
 import hardware.servo
+import pytest
 from hardware.exceptions import ModbusError
 from hardware.motor import Motor, MotorStatus
 from hardware.servo import GripObject, Servo
@@ -251,8 +250,25 @@ async def test_hold_snapshot_returns_none_on_failure_and_stops_after_three_in_a_
     results = [await motor.read_hold_snapshot() for _ in range(5)]
 
     assert results == [None] * 5
-    # FE and position each get three tries in a row, then are dropped.
-    assert bus.read_holding_register_block.call_count == 6
+    # The following error gets three tries in a row, then is dropped; a failed one skips the rest.
+    assert bus.read_holding_register_block.call_count == 3
+
+
+@pytest.mark.asyncio
+async def test_hold_snapshot_is_none_when_only_its_position_read_fails():
+    bus = DriveBus(30, 16.0, [172.8], complete_after=0)
+    motor = Motor(bus, motor_params())
+    read = bus.read_holding_register_block
+
+    async def position_dead(unit, address, count=1, **kwargs):
+        if address == POSITION_REGISTER:
+            raise ModbusError("no response")
+        return await read(unit, address, count, **kwargs)
+
+    bus.read_holding_register_block = position_dead
+
+    assert await motor.read_hold_snapshot(position=False) == {"fe": 1.0, "fb": 50.0}
+    assert await motor.read_hold_snapshot() is None
 
 
 @pytest.mark.asyncio
@@ -356,6 +372,31 @@ async def test_a_move_whose_following_error_reads_fail_still_completes(
     assert bus.reads.count(FE_REGISTER) == 3
     (move_end,) = records(motion_log_stays_out_of_the_runtime_data_dir, "move_end")
     assert "fe" not in move_end and move_end["n_fe"] == 0 and move_end["err"] == -0.1
+
+
+@pytest.mark.asyncio
+async def test_stage_reads_following_error_on_every_pass_of_its_move():
+    bus = DriveBus(3, 50.0, [10.0, 25.0, 40.0, 45.95], complete_after=3)
+    motor = moving_motor(
+        bus,
+        motor_params(motor_id=3, motor_name="stage", mpr=50.0),
+        start=3.0,
+        target=46.0,
+    )
+
+    assert await motor.wait_for_move(timeout=5.0) is MotorStatus.STOPPED
+
+    passes = bus.passes()
+    assert (
+        passes[:3]
+        == [[STATUS_REGISTER, POSITION_REGISTER, ALARM_REGISTER, FE_REGISTER]] * 3
+    )
+    assert passes[3] == [
+        STATUS_REGISTER,
+        POSITION_REGISTER,
+        POSITION_REGISTER,
+        FE_REGISTER,
+    ]
 
 
 @pytest.mark.asyncio

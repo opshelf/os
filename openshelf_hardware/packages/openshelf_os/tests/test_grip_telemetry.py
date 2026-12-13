@@ -7,13 +7,12 @@ import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
+import hardware.motion_log
 import pytest
 from hardware.exceptions import ModbusError
 from hardware.motor import Motor
 from hardware.servo import GripState, Servo
-
-import hardware.motion_log
-import openshelf_os.grip_telemetry as grip_telemetry
+from openshelf_os import grip_telemetry
 from openshelf_os.common import AxisCoordinate
 from openshelf_os.correlation import correlation_id_var
 from openshelf_os.exceptions import (
@@ -346,6 +345,15 @@ async def test_place_records_arrival_release_and_the_retracted_tray_clear_outcom
         "looks": ["blocked", "blocked"],
     }
     assert retracted["ret0"] <= retracted["ret1"]
+    # The release adds the same six bounded x and z reads as a pick grip.
+    assert bus.drive_reads() == [
+        (X, 0x1012),
+        (Z, 0x1012),
+        (X, 0x1012),
+        (X, 0x602C),
+        (Z, 0x1012),
+        (Z, 0x602C),
+    ]
 
 
 @pytest.mark.asyncio
@@ -495,6 +503,19 @@ async def test_retract_sampler_never_raises_and_a_failing_retract_keeps_its_exce
         and record["err"] == "RuntimeError"
         and record["rs_fail"] == 2
     )
+
+
+@pytest.mark.asyncio
+async def test_retract_sampler_leaves_a_silent_gripper_alone_after_three_failures(
+    motion_log,
+):
+    read = AsyncMock(side_effect=ModbusError("no response"))
+    event = GripEvent(sampling_tool(read), "pick retract")
+
+    async with event.sampling_gripper():
+        await asyncio.sleep(0.65)
+
+    assert read.await_count == grip_telemetry.RETRACT_SAMPLE_MAX_FAILURES == 3
 
 
 @pytest.mark.asyncio

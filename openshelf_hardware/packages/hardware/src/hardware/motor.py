@@ -949,38 +949,46 @@ class Motor:
         """Following error (fe), encoder feedback since the last move start (fb) and, with
         `position`, the actual position (pos), all mm, for an axis at rest. Bounded like the
         diagnostics, groups dropped after WINDOW_DIAGNOSTIC_MAX_FAILURES failures in a row;
-        None on any failure, never raises, never touches the cached position."""
+        None at the first failed read, never raises, never touches the cached position."""
         try:
             if self.is_bus_busy() is True:
                 return None
-            values: dict[str, float] = {}
             block = await self._read_diagnostic_block(
                 "hold_following_error",
                 PROFILE_FEEDBACK_POSITION_REGISTER,
                 4,
                 max_failures=WINDOW_DIAGNOSTIC_MAX_FAILURES,
             )
-            if block is not None:
-                values["fe"], values["fb"] = self._decode_following_error(block)
+            if block is None:
+                return None
+            values: dict[str, float] = {}
+            values["fe"], values["fb"] = self._decode_following_error(block)
+            if position is False:
+                return values
             reg_high = getattr(self._params, "position_reg_high", 0x602C)
             reg_low = getattr(self._params, "position_reg_low", 0x602D)
-            if position is True and abs(reg_low - reg_high) == 1:
-                registers = await self._read_diagnostic_block(
-                    "hold_position",
-                    min(reg_high, reg_low),
-                    2,
-                    max_failures=WINDOW_DIAGNOSTIC_MAX_FAILURES,
-                )
-                if registers is not None:
-                    pos_h, pos_l = registers if reg_high < reg_low else registers[::-1]
-                    raw = self._decode_raw_position(pos_h, pos_l)
-                    logical = self._params.physical_to_logical(
-                        raw / getattr(self._params, "ppr", 10000) * self._params.mpr
-                    )
-                    if abs(logical) <= self._params.lim * 2:
-                        values["pos"] = round(logical, 3)
-            return values or None
+            if abs(reg_low - reg_high) != 1:
+                return None
+            registers = await self._read_diagnostic_block(
+                "hold_position",
+                min(reg_high, reg_low),
+                2,
+                max_failures=WINDOW_DIAGNOSTIC_MAX_FAILURES,
+            )
+            if registers is None:
+                return None
+            pos_h, pos_l = registers if reg_high < reg_low else registers[::-1]
+            logical = self._params.physical_to_logical(
+                self._decode_raw_position(pos_h, pos_l)
+                / getattr(self._params, "ppr", 10000)
+                * self._params.mpr
+            )
+            if abs(logical) > self._params.lim * 2:
+                return None
+            values["pos"] = round(logical, 3)
+            return values
         except Exception:
+            self._logger.debug("Hold snapshot failed", exc_info=True)
             return None
 
     async def _read_alarm_history(self, context: str) -> None:
@@ -2983,6 +2991,7 @@ class Motor:
                 "settled_following_error_mm": await self._read_window_following_error(),
             }
         except Exception:
+            self._logger.debug("Settled move diagnostics failed", exc_info=True)
             return {}
 
     def _record_move_end(

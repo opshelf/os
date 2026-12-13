@@ -422,7 +422,7 @@ class Tool:
     tray_latched = False
     # The robot's operation context for the grip records, set by the robot (see
     # set_operation_context_provider).
-    _operation_context_provider: Optional[Callable[[], dict[str, Any]]] = None
+    _operation_context_provider: Callable[[], dict[str, Any]] | None = None
 
     # Set from gripper.object_detection_enabled in __init__.
     is_grip_detection_enabled: bool = True
@@ -641,7 +641,7 @@ class Tool:
         self._tray_clear_check = check
 
     async def _verify_tray_clear(
-        self, retracted_at: float, event: Optional[GripEvent] = None
+        self, retracted_at: float, event: GripEvent | None = None
     ) -> None:
         """Stop with the tool retracted when the camera still sees the tray on the platform: the next
         gantry move would drag it out of its cell. A check that fails or times out never stops.
@@ -712,7 +712,7 @@ class Tool:
         phase: str,
         *,
         failure_code: str = GRIP_DROPPED_CODE,
-        event: Optional[GripEvent] = None,
+        event: GripEvent | None = None,
     ) -> GripState:
         """Close on the tray and confirm it; the carry guard then watches it until the next finger
         command. `event` (default: one labelled `phase`) records the grip, pass or fail."""
@@ -1282,7 +1282,7 @@ class Tool:
                 raise
             raise rewrap_gripper_fault(e, "Pick operation failed") from e
 
-    async def release(self, phase: str, *, event: Optional[GripEvent] = None) -> None:
+    async def release(self, phase: str, *, event: GripEvent | None = None) -> None:
         """Open the fingers and confirm they hold nothing before the tool withdraws. `event`
         (default: one labelled `phase`) records the release, pass or fail."""
         event = GripEvent(self, phase) if event is None else event

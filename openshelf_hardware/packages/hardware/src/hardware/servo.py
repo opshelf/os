@@ -101,13 +101,13 @@ class FingerTrace:
     samples: list[tuple[int, int, int, int, int]] = field(default_factory=list)
     # Returned without ever seeing MOVING: gOBJ may still be the previous command's.
     stale_exit: bool = False
-    state: Optional[GripState] = None
+    state: GripState | None = None
 
 
 class Servo:
-    last_trace: Optional[FingerTrace] = None
+    last_trace: FingerTrace | None = None
     activation_count = 0
-    activated_at: Optional[float] = None
+    activated_at: float | None = None
 
     def __init__(self, controller: SharedModbusController, params: dict | None = None):
         if params is None:
@@ -330,7 +330,7 @@ class Servo:
             self.on_command()
 
     async def wait_for_servo(
-        self, timeout: float = 5.0, trace: Optional[FingerTrace] = None
+        self, timeout: float = 5.0, trace: FingerTrace | None = None
     ) -> GripState:
         """Poll until gOBJ reports a result; raise on drive faults."""
         start_time = time.monotonic()
