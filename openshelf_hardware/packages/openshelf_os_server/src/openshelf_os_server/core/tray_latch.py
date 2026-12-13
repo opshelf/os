@@ -28,7 +28,10 @@ def read() -> bool:
     """A missing file means no tray (a fresh install); an unreadable one may hide a set latch."""
     global _written
     try:
-        value = json.loads(latch_path().read_text(encoding="utf-8"))["may_hold_tray"] is True
+        value = (
+            json.loads(latch_path().read_text(encoding="utf-8"))["may_hold_tray"]
+            is True
+        )
     except FileNotFoundError:
         value = False
     except (OSError, ValueError, KeyError, TypeError) as e:

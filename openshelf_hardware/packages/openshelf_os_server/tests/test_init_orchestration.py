@@ -217,7 +217,12 @@ async def test_lifespan_startup_runs_recovery_user_repair_exactly_once(
 
 @pytest.mark.anyio
 @pytest.mark.parametrize(
-    ("has_active_bin_workflow", "restarted_mid_motion", "latched", "expected_home_on_init"),
+    (
+        "has_active_bin_workflow",
+        "restarted_mid_motion",
+        "latched",
+        "expected_home_on_init",
+    ),
     [
         (False, False, False, True),
         (True, False, False, False),
@@ -235,7 +240,9 @@ async def test_robot_initialization_checks_recovered_bin_workflows_before_config
     events: list[str] = []
     robot = MagicMock()
     robot.get_init_component_names.return_value = []
-    robot.set_tray_latch = MagicMock(side_effect=lambda _write, _latched: events.append("latch"))
+    robot.set_tray_latch = MagicMock(
+        side_effect=lambda _write, _latched: events.append("latch")
+    )
     monkeypatch.setattr(robot_module.tray_latch, "read", lambda: latched)
     robot.configure = AsyncMock(
         side_effect=lambda **_kwargs: events.append("configure")

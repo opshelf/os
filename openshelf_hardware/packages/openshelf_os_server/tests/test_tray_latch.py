@@ -1,4 +1,5 @@
 """The durable latch that says a tray may be on the tool across restarts and power cuts."""
+
 import json
 
 import pytest
