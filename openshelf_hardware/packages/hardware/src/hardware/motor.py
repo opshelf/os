@@ -965,7 +965,10 @@ class Motor:
     async def _read_drive_diagnostics_once(self) -> dict[str, Any]:
         values: dict[str, Any] = {}
         positions = await self._read_diagnostic_block(
-            "following_error", PROFILE_FEEDBACK_POSITION_REGISTER, 4
+            "following_error",
+            PROFILE_FEEDBACK_POSITION_REGISTER,
+            4,
+            max_failures=WINDOW_DIAGNOSTIC_MAX_FAILURES,
         )
         if positions is not None:
             values["following_error_mm"] = self._decode_following_error(positions)[0]

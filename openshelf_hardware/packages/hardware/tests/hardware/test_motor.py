@@ -2707,17 +2707,18 @@ async def test_a_failing_diagnostic_group_is_not_read_again(mock_controller):
     mock_controller.read_holding_register_block.side_effect = read_block
     motor = Motor(mock_controller, y_axis_params(mpr=40.0))
 
-    first = await motor._read_drive_diagnostics()
-    second = await motor._read_drive_diagnostics()
+    results = [await motor._read_drive_diagnostics() for _ in range(5)]
 
-    assert first == {"bus_voltage_v": 48.1}
-    assert second == {}
+    # A missed frame on the shared bus is not a missing register: three in a row drop it.
+    assert results[0] == {"bus_voltage_v": 48.1}
+    assert all("following_error_mm" not in result for result in results)
+    assert "following_error" in motor._diagnostic_groups_failed
     error_reads = [
         c
         for c in mock_controller.read_holding_register_block.await_args_list
         if c.args[1] == 0x1012
     ]
-    assert len(error_reads) == 1
+    assert len(error_reads) == 3
     assert (
         error_reads[0].kwargs["attempts"] == 1
         and error_reads[0].kwargs["modbus_retries"] == 0
