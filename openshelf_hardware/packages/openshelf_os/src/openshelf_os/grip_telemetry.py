@@ -1,0 +1,381 @@
+"""Grip event records (motion log kind "grip") for studying the physics of gripping and calibration.
+
+Tracking only: no verdict, motion order or failure depends on anything here, and every failure
+here is swallowed. The only bus reads are the bounded hold snapshots of a pick grip and a place
+release and the bounded gripper samples during a pick retract.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import logging
+import time
+from typing import Any, Callable, Optional
+
+import hardware.motion_log as motion_log
+from hardware.servo import GripObject, GripState
+
+from openshelf_os.correlation import correlation_id_var
+
+logger = logging.getLogger(__name__)
+
+HOLD_AXES = (("x", "_mx"), ("z", "_mg"))
+CACHED_AXES = (("x", "_mx"), ("y", "_my"), ("z", "_mg"), ("s", "_ms"), ("r", "_mr"))
+RETRACT_SAMPLE_PERIOD_S = 0.1
+RETRACT_SAMPLE_TIMEOUT_S = 0.05
+RETRACT_SAMPLE_MAX = 40
+# A stop waits out the sample in flight (one bounded read plus a port lock wait) before cancelling.
+RETRACT_SAMPLER_STOP_TIMEOUT_S = 0.2
+Z_EXTENSION_PARAMS = {"pick": "Z_EXTENSION_PICK", "place": "Z_EXTENSION_PLACE"}
+
+
+def _num(value: Any, digits: int = 3) -> Optional[float]:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return round(value, digits)
+
+
+def _state_fields(state: GripState) -> dict[str, Any]:
+    return {
+        "obj": state.obj.name,
+        "pos": state.position,
+        "cu": state.current,
+        "drop": int(state.dropped),
+        "act": int(state.activated),
+        "flt": state.fault,
+    }
+
+
+def trace_fields(trace: Any, prefix: str = "") -> dict[str, Any]:
+    """Summary and samples of a servo FingerTrace. Onset is the first non-MOVING sample after
+    the first MOVING one, the contact or arrival the command returned on."""
+    samples = list(trace.samples)
+    moving = next((i for i, s in enumerate(samples) if s[1] == GripObject.MOVING), None)
+    onset = (
+        None
+        if moving is None
+        else next((s for s in samples[moving:] if s[1] != GripObject.MOVING), None)
+    )
+    fields: dict[str, Any] = {
+        "cmd": trace.command,
+        "cmd_at": round(trace.written_at, 4),
+        "stale": int(trace.stale_exit),
+        "t_mv": None if moving is None else samples[moving][0],
+        "t_on": None if onset is None else onset[0],
+        "p_on": None if onset is None else onset[2],
+        "p_end": samples[-1][2] if samples else None,
+        "t_end": samples[-1][0] if samples else None,
+        "cu_max": max((s[3] for s in samples), default=None),
+        "tr": [list(s) for s in samples],
+    }
+    return {prefix + key: value for key, value in fields.items()}
+
+
+def safe_open_fields(trace: Any) -> dict[str, Any]:
+    """Where the fingers stopped on the pick's safe open, before they entered the window."""
+    if getattr(trace, "command", None) != "safe_open":
+        return {}
+    try:
+        fields = trace_fields(trace, prefix="so_")
+    except Exception:
+        return {}
+    return {
+        key: fields[key] for key in ("so_t_end", "so_p_end", "so_cu_max", "so_stale")
+    }
+
+
+def tray_clear_fields(outcome: Any) -> Optional[dict[str, Any]]:
+    if outcome is None:
+        return None
+    details = getattr(outcome, "details", None)
+    details = details if isinstance(details, dict) else {}
+    fields = {
+        "v": getattr(outcome, "verdict", None),
+        "enf": getattr(outcome, "enforce", None),
+        "cov": details.get("coverage"),
+        "gap": details.get("longest_gap"),
+        "reason": details.get("reason"),
+        "age_ms": details.get("frame_age_ms"),
+        "looks": details.get("looks"),
+    }
+    return {key: value for key, value in fields.items() if value is not None}
+
+
+async def _hold_snapshot(motor: Any, *, position: bool) -> Optional[dict[str, float]]:
+    read = getattr(motor, "read_hold_snapshot", None)
+    if read is None:
+        return None
+    try:
+        snapshot = await read(position=position)
+    except Exception:
+        return None
+    return snapshot if isinstance(snapshot, dict) else None
+
+
+class GripEvent:
+    """One grip record. Built before the reads it describes, so a failure still writes it."""
+
+    def __init__(
+        self,
+        tool: Any,
+        label: str,
+        *,
+        op: Optional[str] = None,
+        coordinate: Any = None,
+        loaded: Optional[bool] = None,
+        stage_extension_mm: Optional[float] = None,
+        hold: bool = False,
+    ) -> None:
+        self.tool = tool
+        self.label = label
+        self.phase: Optional[str] = None
+        self.op = op
+        self.coordinate = coordinate
+        self.loaded = loaded
+        self.stage_extension_mm = stage_extension_mm
+        self.hold = hold
+        self.created_at = time.monotonic()
+        self.extra: dict[str, Any] = {}
+        self._hold_before: dict[str, Optional[dict[str, float]]] = {}
+        self._cached_before: dict[str, Optional[float]] = {}
+        self._hold_s = 0.0
+        self.samples: list[list[Any]] = []
+        self.sample_failures = 0
+        self.samples_skipped = 0
+
+    async def hold_before(self) -> None:
+        """Following error of x and z just before the finger command (one read each)."""
+        if self.hold is False:
+            return
+        started = time.monotonic()
+        for axis, attr in HOLD_AXES:
+            motor = getattr(self.tool, attr, None)
+            if motor is None:
+                continue
+            self._cached_before[axis] = _num(_cached_position(motor))
+            self._hold_before[axis] = await _hold_snapshot(motor, position=False)
+        self._hold_s += time.monotonic() - started
+
+    async def hold_after(self) -> None:
+        """Following error and actual position of x and z once the fingers stopped (two reads
+        each), skipped for an axis whose first read failed."""
+        if self.hold is False:
+            return
+        started = time.monotonic()
+        for axis, attr in HOLD_AXES:
+            before = self._hold_before.get(axis)
+            if before is None:
+                continue
+            after = await _hold_snapshot(getattr(self.tool, attr, None), position=True)
+            if after is None:
+                continue
+            fields = self.extra
+            fields[f"fe_{axis}0"] = before.get("fe")
+            fields[f"fe_{axis}1"] = after.get("fe")
+            if "fb" in before and "fb" in after:
+                fields[f"dfb_{axis}"] = round(after["fb"] - before["fb"], 4)
+            cached = self._cached_before.get(axis)
+            if "pos" in after:
+                fields[f"{axis}1"] = after["pos"]
+                if cached is not None:
+                    fields[f"d{axis}"] = round(after["pos"] - cached, 3)
+        self._hold_s += time.monotonic() - started
+        self.extra["hold_ms"] = round(self._hold_s * 1000, 1)
+
+    def check(self, state: GripState, verify: Callable[[GripState], None]) -> None:
+        """Run an existing verdict and record it, before any exception propagates."""
+        try:
+            verify(state)
+        except Exception as exc:
+            self.emit(state, exc)
+            raise
+        self.emit(state)
+
+    def emit(
+        self,
+        state: Optional[GripState] = None,
+        exc: Optional[BaseException] = None,
+        **extra: Any,
+    ) -> None:
+        try:
+            motion_log.MOTION_LOG.write("grip", **self._fields(state, exc), **extra)
+        except Exception:
+            logger.debug("grip record failed", exc_info=True)
+
+    def _fields(
+        self, state: Optional[GripState], exc: Optional[BaseException]
+    ) -> dict[str, Any]:
+        tool = self.tool
+        gs = getattr(tool, "_gs", None)
+        fields: dict[str, Any] = {
+            "lbl": self.label,
+            "chk": self.phase if self.phase != self.label else None,
+            "op": self.op,
+            "ok": exc is None,
+            "code": getattr(exc, "failure_code", None),
+            "err": None if exc is None else type(exc).__name__,
+            "det": 0
+            if getattr(tool, "is_grip_detection_enabled", True) is False
+            else None,
+            "ld": self.loaded,
+            "op_pos": getattr(gs, "open_position", None),
+            "gf": getattr(gs, "grip_force", None),
+            "acts": getattr(gs, "activation_count", None),
+            "act_at": _num(getattr(gs, "activated_at", None), 4),
+            "cid": correlation_id_var.get(),
+        }
+        if isinstance(state, GripState):
+            fields.update(_state_fields(state))
+        trace = getattr(gs, "last_trace", None)
+        written_at = getattr(trace, "written_at", None)
+        if isinstance(written_at, float) and written_at >= self.created_at:
+            fields.update(trace_fields(trace))
+        fields.update(self._context_fields())
+        fields["ax"] = {
+            axis: _num(_cached_position(getattr(tool, attr, None)))
+            for axis, attr in CACHED_AXES
+            if getattr(tool, attr, None) is not None
+        }
+        fields["zt"], fields["st"] = self._targets()
+        if self.samples or self.sample_failures:
+            fields["rs"] = self.samples
+            fields["rs_fail"] = self.sample_failures or None
+            fields["rs_skip"] = self.samples_skipped or None
+        fields.update(self.extra)
+        return fields
+
+    def _context_fields(self) -> dict[str, Any]:
+        provider = getattr(self.tool, "_operation_context_provider", None)
+        context = provider() if provider is not None else {}
+        if not isinstance(context, dict):
+            context = {}
+        phase = context.get("phase")
+        if phase is None:
+            phase_provider = getattr(self.tool, "_phase_provider", None)
+            phase = phase_provider() if phase_provider is not None else None
+        fields: dict[str, Any] = {"command": context.get("command"), "phase": phase}
+        cell = context.get("target_cell")
+        if isinstance(cell, dict):
+            side = str(cell.get("side") or "?")[:1].upper()
+            fields["cell"] = f"{side}:{cell.get('shelf_idx')}:{cell.get('cell_idx')}"
+        coordinate = self.coordinate
+        if coordinate is None:
+            coordinate = context.get("target_coordinate")
+        get = (
+            coordinate.get
+            if isinstance(coordinate, dict)
+            else lambda key: getattr(coordinate, key, None)
+        )
+        if coordinate is not None:
+            fields["tgt"] = {
+                "x": _num(get("x")),
+                "y": _num(get("y")),
+                "s": get("s"),
+                "zo": _num(get("z_offset")),
+            }
+        return fields
+
+    def _targets(self) -> tuple[Optional[float], Optional[float]]:
+        """z and stage extension targets: computed from the parameters for a shelf pick or
+        place, else the last commanded target of each motor."""
+        tool = self.tool
+        z_target = getattr(getattr(tool, "_mg", None), "_move_target_position", None)
+        stage_target = getattr(
+            getattr(tool, "_ms", None), "_move_target_position", None
+        )
+        parameters = getattr(getattr(tool, "_params", None), "parameters", None)
+        z_param = Z_EXTENSION_PARAMS.get(self.op or "")
+        if z_param is not None and parameters is not None:
+            base = getattr(parameters, z_param, None)
+            offset = getattr(self.coordinate, "z_offset", 0.0)
+            if _num(base) is not None and _num(offset) is not None:
+                z_target = base + offset
+            if self.stage_extension_mm is not None:
+                stage_target = self.stage_extension_mm
+            else:
+                side = getattr(self.coordinate, "s", 0)
+                stage_target = getattr(
+                    parameters,
+                    "STAGE_EXTENSION_SHELF_FRONT"
+                    if side == 0
+                    else "STAGE_EXTENSION_SHELF_BACK",
+                    stage_target,
+                )
+        return _num(z_target), _num(stage_target)
+
+    @contextlib.asynccontextmanager
+    async def sampling_gripper(self):
+        """Sample the gripper every RETRACT_SAMPLE_PERIOD_S while the body runs. A failing body
+        writes the record with its exception before it propagates."""
+        stop = asyncio.Event()
+        task: Optional[asyncio.Task[None]] = None
+        with contextlib.suppress(Exception):
+            task = asyncio.ensure_future(self._sample(stop))
+        try:
+            yield
+        except asyncio.CancelledError:
+            if task is not None:
+                task.cancel()
+            raise
+        except Exception as exc:
+            await self._stop_sampler(task, stop)
+            self.emit(exc=exc)
+            raise
+        await self._stop_sampler(task, stop)
+
+    async def _stop_sampler(
+        self, task: Optional[asyncio.Task[None]], stop: asyncio.Event
+    ) -> None:
+        if task is None:
+            return
+        stop.set()
+        with contextlib.suppress(Exception):
+            await asyncio.wait({task}, timeout=RETRACT_SAMPLER_STOP_TIMEOUT_S)
+        if not task.done():
+            task.cancel()
+
+    async def _sample(self, stop: asyncio.Event) -> None:
+        tool = self.tool
+        read = getattr(getattr(tool, "_gs", None), "read_state_bounded", None)
+        if read is None:
+            return
+        z = getattr(tool, "_mg", None)
+        stage = getattr(tool, "_ms", None)
+        started = time.monotonic()
+        self.extra["rs_at"] = round(started, 4)
+        next_at = started + RETRACT_SAMPLE_PERIOD_S
+        while len(self.samples) < RETRACT_SAMPLE_MAX:
+            delay = next_at - time.monotonic()
+            if delay > 0:
+                with contextlib.suppress(TimeoutError):
+                    await asyncio.wait_for(stop.wait(), delay)
+            if stop.is_set():
+                return
+            try:
+                state = await read(RETRACT_SAMPLE_TIMEOUT_S)
+                self.samples.append(
+                    [
+                        round((time.monotonic() - started) * 1000),
+                        int(state.obj),
+                        state.position,
+                        state.current,
+                        int(state.dropped),
+                        _num(_cached_position(z)),
+                        _num(_cached_position(stage)),
+                    ]
+                )
+            except Exception:
+                self.sample_failures += 1
+            next_at += RETRACT_SAMPLE_PERIOD_S
+            overrun = time.monotonic() - next_at
+            if overrun > 0:
+                # A slow read covered the next tick(s): skip them instead of reading back to back.
+                skipped = int(overrun / RETRACT_SAMPLE_PERIOD_S) + 1
+                self.samples_skipped += skipped
+                next_at += skipped * RETRACT_SAMPLE_PERIOD_S
+
+
+def _cached_position(motor: Any) -> Any:
+    """Motor.position_mm() without the call, so a test double never hands back a coroutine."""
+    return getattr(motor, "_cur_pos", None)

@@ -115,6 +115,7 @@ from openshelf_os.storage import (
     CellStatus,
     StorageValidationError,
 )
+from openshelf_os.grip_telemetry import GripEvent
 from openshelf_os.tool import (
     TOOL_AXES,
     Tool,
@@ -250,6 +251,7 @@ class Robot:
         )
         self._io.set_tool_clearance_check(self._tool.tool_clearance_problems)
         self._tool.set_phase_provider(lambda: self._operation_context.get("phase"))
+        self._tool.set_operation_context_provider(self.operation_context_snapshot)
         self._cabinet = Cabinet(gpio=self._gpio)
         self._fridge: DemoFridge | None = None
         fridge_motor = self._config.demo.fridge.motor
@@ -1172,6 +1174,10 @@ class Robot:
             return None
         return self._safe_model_dump(self._operation_context)
 
+    def operation_context_snapshot(self) -> dict[str, Any]:
+        """Shallow copy of the stored context; unlike set_operation_context it notifies nobody."""
+        return dict(self._operation_context)
+
     def _capture_fault_context(self, err: BaseException) -> None:
         fault_context = getattr(err, "fault_context", None)
         self._last_fault_context = {
@@ -2046,8 +2052,9 @@ class Robot:
         if self._tool.is_grip_detection_enabled is False:
             return
         try:
-            require_grip(
-                await self._tool._gs.read_state(), phase, failure_code=failure_code
+            GripEvent(self._tool, phase).check(
+                await self._tool._gs.read_state(),
+                lambda state: require_grip(state, phase, failure_code=failure_code),
             )
         except Exception as exc:
             raise rewrap_gripper_fault(exc, "Tray grip verification failed") from exc

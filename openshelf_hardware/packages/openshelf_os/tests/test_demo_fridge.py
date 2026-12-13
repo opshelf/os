@@ -705,7 +705,9 @@ async def test_tool_pick_runs_access_callbacks_around_extension_and_retraction()
 async def test_tool_place_opens_door_before_rotation_and_extension() -> None:
     events: list[str] = []
     tool = Tool.__new__(Tool)
-    tool.release = AsyncMock(side_effect=lambda _phase: events.append("release"))
+    tool.release = AsyncMock(
+        side_effect=lambda _phase, **_kwargs: events.append("release")
+    )
     tool.move = AsyncMock(side_effect=lambda _coord: events.append("move"))
     tool.rotate_to_position = AsyncMock(
         side_effect=lambda _side: events.append("rotate")

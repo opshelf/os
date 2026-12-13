@@ -33,6 +33,7 @@ from hardware.motor import (
 )
 from hardware.servo import GripState, Servo
 from openshelf_os.common import load_config_file
+from openshelf_os.grip_telemetry import GripEvent, safe_open_fields, tray_clear_fields
 from openshelf_os.motion_invariants import (
     AXIS_MOVED_UNEXPECTEDLY_CODE,
     CarryGuard,
@@ -419,6 +420,9 @@ class Tool:
     # Durable "a tray may be on the tool" flag, set by the API (see set_tray_latch).
     _tray_latch: Callable[[bool], None] | None = None
     tray_latched = False
+    # The robot's operation context for the grip records, set by the robot (see
+    # set_operation_context_provider).
+    _operation_context_provider: Optional[Callable[[], dict[str, Any]]] = None
 
     # Set from gripper.object_detection_enabled in __init__.
     is_grip_detection_enabled: bool = True
@@ -636,11 +640,16 @@ class Tool:
         when off, else an outcome with `verdict` and `enforce`."""
         self._tray_clear_check = check
 
-    async def _verify_tray_clear(self, retracted_at: float) -> None:
+    async def _verify_tray_clear(
+        self, retracted_at: float, event: Optional[GripEvent] = None
+    ) -> None:
         """Stop with the tool retracted when the camera still sees the tray on the platform: the next
-        gantry move would drag it out of its cell. A check that fails or times out never stops."""
+        gantry move would drag it out of its cell. A check that fails or times out never stops.
+        `event` is written with the outcome before any stop."""
         check = self._tray_clear_check
         if check is None:
+            if event is not None:
+                event.emit()
             return
         phase = self._phase_provider()
         try:
@@ -649,20 +658,34 @@ class Tool:
             )
         except Exception as e:
             self._logger.warning("tray_clear_check unavailable: %s", e, exc_info=e)
+            if event is not None:
+                event.emit(tc_err=type(e).__name__)
             return
+        error = None
         if (
             outcome is not None
             and outcome.verdict == "blocked"
             and outcome.enforce is True
         ):
-            raise GripVerificationError(
+            error = GripVerificationError(
                 f"Tray still on the tool after placing at {phase}",
                 failure_code=TRAY_LEFT_ON_TOOL_CODE,
             )
+        if event is not None:
+            event.emit(exc=error, tc=tray_clear_fields(outcome))
+        if error is not None:
+            raise error
 
     def set_phase_provider(self, provider: Callable[[], Optional[str]]) -> None:
         """The robot's current operation phase, for the invariant logs."""
         self._phase_provider = provider
+
+    def set_operation_context_provider(
+        self, provider: Callable[[], dict[str, Any]]
+    ) -> None:
+        """A copy of the robot's operation context (command, phase, target cell and coordinate),
+        read without side effects for the grip records."""
+        self._operation_context_provider = provider
 
     def _on_gripper_command(self) -> None:
         # Any finger command ends the carry it was watching and answers an earlier trip.
@@ -685,17 +708,31 @@ class Tool:
             self._in_io_box = False
 
     async def grip_tray(
-        self, phase: str, *, failure_code: str = GRIP_DROPPED_CODE
+        self,
+        phase: str,
+        *,
+        failure_code: str = GRIP_DROPPED_CODE,
+        event: Optional[GripEvent] = None,
     ) -> GripState:
         """Close on the tray and confirm it; the carry guard then watches it until the next finger
-        command."""
-        state = await self._gs.open()
-        require_grip(
-            state,
-            phase,
-            is_enabled=self.is_grip_detection_enabled,
-            failure_code=failure_code,
-        )
+        command. `event` (default: one labelled `phase`) records the grip, pass or fail."""
+        event = GripEvent(self, phase) if event is None else event
+        event.phase = phase
+        await event.hold_before()
+        state = None
+        try:
+            state = await self._gs.open()
+            await event.hold_after()
+            require_grip(
+                state,
+                phase,
+                is_enabled=self.is_grip_detection_enabled,
+                failure_code=failure_code,
+            )
+        except Exception as exc:
+            event.emit(state, exc)
+            raise
+        event.emit(state)
         if self._carry_guard is not None:
             self._carry_guard.arm(phase)
         return state
@@ -1193,6 +1230,7 @@ class Tool:
             )
 
             await self._gs.safe_open()
+            safe_open_trace = getattr(self._gs, "last_trace", None)
             await self._rotate_before_move(coordinate, target_position)
             await self.move(coordinate)
             # Open any door gating the cell before rotating: rotation may extend
@@ -1201,12 +1239,37 @@ class Tool:
                 await before_approach()
             await self.rotate_to_position(target_position)
             await self.extend_empty(coordinate, stage_extension_mm=stage_extension_mm)
-            await self.grip_tray("grip", failure_code=GRIP_PICK_FAILED_CODE)
-            await self.retract(loaded=loaded)
-            require_grip(
+            grip_event = GripEvent(
+                self,
+                "pick grip",
+                op="pick",
+                coordinate=coordinate,
+                loaded=loaded,
+                stage_extension_mm=stage_extension_mm,
+                hold=True,
+            )
+            grip_event.extra.update(safe_open_fields(safe_open_trace))
+            await self.grip_tray(
+                "grip", failure_code=GRIP_PICK_FAILED_CODE, event=grip_event
+            )
+            retract_event = GripEvent(
+                self,
+                "pick retract",
+                op="pick",
+                coordinate=coordinate,
+                loaded=loaded,
+                stage_extension_mm=stage_extension_mm,
+            )
+            retract_event.phase = "retract"
+            retract_event.extra["ret0"] = round(time.monotonic(), 4)
+            async with retract_event.sampling_gripper():
+                await self.retract(loaded=loaded)
+            retract_event.extra["ret1"] = round(time.monotonic(), 4)
+            retract_event.check(
                 await self._gs.read_state(),
-                "retract",
-                is_enabled=self.is_grip_detection_enabled,
+                lambda state: require_grip(
+                    state, "retract", is_enabled=self.is_grip_detection_enabled
+                ),
             )
             if after_retract is not None:
                 await after_retract()
@@ -1219,11 +1282,21 @@ class Tool:
                 raise
             raise rewrap_gripper_fault(e, "Pick operation failed") from e
 
-    async def release(self, phase: str) -> None:
-        """Open the fingers and confirm they hold nothing before the tool withdraws."""
-        require_release(
-            await self._gs.close(), phase, is_enabled=self.is_grip_detection_enabled
-        )
+    async def release(self, phase: str, *, event: Optional[GripEvent] = None) -> None:
+        """Open the fingers and confirm they hold nothing before the tool withdraws. `event`
+        (default: one labelled `phase`) records the release, pass or fail."""
+        event = GripEvent(self, phase) if event is None else event
+        event.phase = phase
+        await event.hold_before()
+        state = None
+        try:
+            state = await self._gs.close()
+            await event.hold_after()
+            require_release(state, phase, is_enabled=self.is_grip_detection_enabled)
+        except Exception as exc:
+            event.emit(state, exc)
+            raise
+        event.emit(state)
 
     async def place(
         self,
@@ -1247,18 +1320,39 @@ class Tool:
             if before_approach is not None:
                 await before_approach()
             await self.rotate_to_position(target_position)
+
+            def place_event(label: str, *, hold: bool = False) -> GripEvent:
+                return GripEvent(
+                    self,
+                    label,
+                    op="place",
+                    coordinate=coordinate,
+                    loaded=loaded,
+                    stage_extension_mm=stage_extension_mm,
+                    hold=hold,
+                )
+
             # A tray lost on the way would pass the release check and read as placed.
-            require_grip(
+            place_event("place arrival").check(
                 await self._gs.read_state(),
-                "place arrival",
-                is_enabled=self.is_grip_detection_enabled,
+                lambda state: require_grip(
+                    state,
+                    "place arrival",
+                    is_enabled=self.is_grip_detection_enabled,
+                ),
             )
             await self.extend(
                 coordinate, loaded=loaded, stage_extension_mm=stage_extension_mm
             )
-            await self.release("place release")
+            await self.release(
+                "place release", event=place_event("place release", hold=True)
+            )
+            retracted_event = place_event("place retracted")
+            retracted_event.extra["ret0"] = round(time.monotonic(), 4)
             await self.retract_empty()
-            await self._verify_tray_clear(time.monotonic())
+            retracted_at = time.monotonic()
+            retracted_event.extra["ret1"] = round(retracted_at, 4)
+            await self._verify_tray_clear(retracted_at, retracted_event)
             if after_retract is not None:
                 await after_retract()
 
