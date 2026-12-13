@@ -886,9 +886,13 @@ class Motor:
         """Signed encoder counts per revolution in the 0x1014 feedback register. CL2B firmware
         224 counts the configured 4000, firmware 202 counts 65536 and x counts backwards
         (lb4a-9, 2026-12-13), so it is learned from the first block at least a quarter turn
-        from zero and snapped to a known resolution."""
+        from zero and snapped to a known resolution. Never while homing: lb4a-6 y (firmware 224)
+        reads -3902 per turn on its homing seek but +4000 on every commanded move after it, and a
+        sign learned there doubled the following error of each later move (2026-12-13)."""
         if self._feedback_cpr is not None:
             return self._feedback_cpr
+        if self._is_homing is True:
+            return None
         ppr = int(getattr(self._params, "ppr", 10000))
         if abs(profile) < ppr * FEEDBACK_LEARN_MIN_REV or feedback == 0:
             return None

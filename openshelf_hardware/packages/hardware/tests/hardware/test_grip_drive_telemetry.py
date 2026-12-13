@@ -459,6 +459,23 @@ def test_a_window_drive_reports_nothing_until_its_resolution_is_known():
     assert motor._feedback_cpr is None
 
 
+def test_the_resolution_is_not_learned_on_a_homing_seek():
+    """lb4a-6 y counts backwards against its profile while homing, forwards on moves."""
+    motor = Motor(
+        DriveBus(2, 40.0, [0.0], 0),
+        motor_params(motor_id=2, motor_name="y_axis", mpr=40.0),
+    )
+    motor._is_homing = True
+
+    motor._decode_following_error(fe_block(940.0, 939.75, 40.0, -3902))
+
+    assert motor._feedback_cpr is None
+    motor._is_homing = False
+    fe, _ = motor._decode_following_error(fe_block(500.0, 499.8, 40.0, 4000))
+    assert motor._feedback_cpr == 4000
+    assert fe == pytest.approx(0.2, abs=0.01)
+
+
 def test_y_keeps_the_configured_resolution_until_it_learns_one():
     motor = Motor(
         DriveBus(2, 40.0, [0.0], 0),
