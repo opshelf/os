@@ -426,7 +426,9 @@ class Tool:
     _in_io_box = False
     motion_invariants: Any = None
     # Post-place camera check, set by the API (see set_tray_clear_check).
-    _tray_clear_check: Optional[Callable[[float, Optional[str], str], Awaitable[Any]]] = None
+    _tray_clear_check: Optional[
+        Callable[[float, Optional[str], str], Awaitable[Any]]
+    ] = None
     # Durable "a tray may be on the tool" flag, set by the API (see set_tray_latch).
     _tray_latch: Callable[[bool], None] | None = None
     tray_latched = False
