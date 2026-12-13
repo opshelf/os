@@ -73,9 +73,10 @@ ALARM_HISTORY_RESET = 0x1122
 ALARM_HISTORY_RESET_BUSY_S = 0.6
 # Diagnostic reads for the power-loss/belt investigation. Addresses from the CL2B-RS808AC
 # manual (5.8 status monitoring, 5.10 alarms) and the CL2B series table (Pr4.27, Pr6.15/16);
-# the RS507 is unconfirmed for some, so each group gets one bounded attempt per read and is
-# dropped for the process after its first failure. Profile/feedback position scale as in
-# y_descent_trial.peak_following_error.
+# the RS507 is unconfirmed for some, so each group gets one bounded attempt per read. Following
+# error and bus voltage are dropped for the process after WINDOW_DIAGNOSTIC_MAX_FAILURES failures
+# in a row, the firmware and other one-shot groups after their first failure. Profile/feedback
+# position scale as in y_descent_trial.peak_following_error.
 DIAGNOSTIC_MOTORS = frozenset({"y_axis"})
 DIAGNOSTIC_READ_TIMEOUT_S = 0.1
 PROFILE_FEEDBACK_POSITION_REGISTER = 0x1012
