@@ -430,7 +430,7 @@ def _tool_for_place(
     tool._handle_fault = AsyncMock()
     tool.get_param = AsyncMock(side_effect=lambda name: {"ROTATION_FRONT": 4.0, "ROTATION_BACK": 184.0}[name])
 
-    async def retract_empty() -> None:
+    async def retract_empty(**_kwargs) -> None:
         events.append("retract")
         axes["stage"] = axes["z"] = 0.0
 

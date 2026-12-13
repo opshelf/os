@@ -715,7 +715,7 @@ async def test_tool_place_opens_door_before_rotation_and_extension() -> None:
     tool.extend = AsyncMock(
         side_effect=lambda *_args, **_kwargs: events.append("extend")
     )
-    tool.retract_empty = AsyncMock(side_effect=lambda: events.append("retract"))
+    tool.retract_empty = AsyncMock(side_effect=lambda **_: events.append("retract"))
     tool._handle_fault = AsyncMock()
     tool.is_grip_detection_enabled = True
     tool._gs = SimpleNamespace(
