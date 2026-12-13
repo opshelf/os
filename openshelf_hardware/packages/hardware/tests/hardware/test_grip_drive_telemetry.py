@@ -611,6 +611,8 @@ async def test_torn_reads_are_counted_per_move(
     motor._cur_pos = 46.0
     bus.positions, bus.status_reads, bus.errors_mm = [30.0, 10.0, 3.05], 0, [0.2]
     assert await motor._start_absolute_move(3.0) is True
+    # The trigger time comes before the 0.1 s settle that _move_started_at waits out.
+    assert motor._move_started_at - motor._move_triggered_at >= 0.09
     assert await motor.wait_for_move(timeout=5.0) is MotorStatus.STOPPED
 
     first, second = records(motion_log_stays_out_of_the_runtime_data_dir, "move_end")

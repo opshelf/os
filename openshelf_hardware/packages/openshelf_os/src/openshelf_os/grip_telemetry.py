@@ -33,7 +33,8 @@ RETRACT_SAMPLE_MAX_FAILURES = 3
 # A stop waits out the sample in flight (one bounded read plus a port lock wait) before cancelling.
 RETRACT_SAMPLER_STOP_TIMEOUT_S = 0.2
 # Dense samples over the first RETRACT_DENSE_WINDOW_MM of z travel, where magnet breakaway and a
-# finger catching the tray would show (the 100 ms samples come every ~13.5 mm of z). The window
+# finger catching the tray would show (the 100 ms samples come every ~13.5 mm of z). They start
+# once z's move trigger is written, so they never interleave with its setup writes. The window
 # also ends after RETRACT_DENSE_MAX samples or RETRACT_DENSE_MAX_S, so a z that never moves does
 # not keep the bus busy. Shares the failure budget with the 100 ms samples.
 RETRACT_DENSE_PERIOD_S = 0.02
@@ -41,6 +42,9 @@ RETRACT_DENSE_TIMEOUT_S = 0.03
 RETRACT_DENSE_WINDOW_MM = 20.0
 RETRACT_DENSE_MAX = 40
 RETRACT_DENSE_MAX_S = 1.0
+RETRACT_TRIGGER_POLL_S = 0.005
+# A z without a trigger time (not a Motor): dense samples start at once.
+_NO_TRIGGER = object()
 Z_EXTENSION_PARAMS = {"pick": "Z_EXTENSION_PICK", "place": "Z_EXTENSION_PLACE"}
 # Per-cell pick-grip width baseline: median of the last GRIP_BASELINE_WINDOW passed grips. A grip
 # GRIP_BASELINE_WARN_COUNTS or more off it, once the cell has GRIP_BASELINE_MIN_PRIOR, is logged:
@@ -177,7 +181,10 @@ def _baseline_key(fields: dict[str, Any]) -> str | None:
 
 
 class _Series:
-    """Gripper samples [t_ms, obj, pos, cu, drop, z, stage] of one sampler phase."""
+    """Gripper samples [t_ms, obj, pos, cu, drop, z, stage] of one sampler phase. t_ms (from
+    rs_at) is when the gripper read completed; z and stage are the positions their own wait
+    loops last cached (z every ~40 ms), not read with the sample, so consecutive rows can repeat
+    a z. For z at a row, join rs_at + t_ms to the mono of z's `sample` records."""
 
     def __init__(self) -> None:
         self.samples: list[list[Any]] = []
@@ -465,9 +472,15 @@ class GripEvent:
         task: asyncio.Task[None] | None = None
         with contextlib.suppress(Exception):
             # z before the body starts it: a cached position read later may already have moved.
-            z_start = _num(_cached_position(getattr(self.tool, "_mg", None)))
+            z = getattr(self.tool, "_mg", None)
+            z_start = _num(_cached_position(z))
             task = asyncio.ensure_future(
-                self._sample(stop, z_start if dense else None, coarse)
+                self._sample(
+                    stop,
+                    z_start if dense else None,
+                    coarse,
+                    getattr(z, "_move_triggered_at", _NO_TRIGGER),
+                )
             )
         try:
             yield
@@ -493,7 +506,11 @@ class GripEvent:
             task.cancel()
 
     async def _sample(
-        self, stop: asyncio.Event, z_start: float | None, coarse: bool
+        self,
+        stop: asyncio.Event,
+        z_start: float | None,
+        coarse: bool,
+        z_triggered_at: Any = None,
     ) -> None:
         tool = self.tool
         read = getattr(getattr(tool, "_gs", None), "read_state_bounded", None)
@@ -503,6 +520,14 @@ class GripEvent:
         started = time.monotonic()
         self.extra["rs_at"] = round(started, 4)
         if z_start is not None:
+            if z_triggered_at is None or isinstance(z_triggered_at, float):
+                # Until z's trigger lands: its move setup holds the shared port until then.
+                while (
+                    getattr(z, "_move_triggered_at", z_triggered_at) == z_triggered_at
+                    and not stop.is_set()
+                    and time.monotonic() - started < RETRACT_DENSE_MAX_S
+                ):
+                    await asyncio.sleep(RETRACT_TRIGGER_POLL_S)
 
             def left_window() -> bool:
                 position = _cached_position(z)

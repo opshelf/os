@@ -433,6 +433,8 @@ class Motor:
         self._diagnostic_run_id: str | None = None
         self._diagnostic_correlation_id: str | None = None
         self._move_started_at: float | None = None
+        # When the last move's trigger was written: its setup writes are done by then.
+        self._move_triggered_at: float | None = None
         self._move_start_position: float | None = None
         self._move_target_position: float | None = None
         # Pulse target of the move in flight or last started, and the one the drive reported
@@ -2093,6 +2095,7 @@ class Motor:
             await self._controller.write_single_register(
                 self._motor_id, motor_helpers.TRIGGER, 0x10
             )
+            self._move_triggered_at = time.monotonic()
 
             await asyncio.sleep(0.1)
         except asyncio.CancelledError:

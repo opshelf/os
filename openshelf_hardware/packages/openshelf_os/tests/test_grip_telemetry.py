@@ -170,6 +170,7 @@ def build_tool(bus: ToolBus) -> Tool:
         setattr(tool, name, AsyncMock())
 
     async def retract(**_kwargs):
+        tool._mg._move_triggered_at = time.monotonic()
         for z in (120.0, 60.0, 1.0):
             tool._mg._cur_pos = z
             await asyncio.sleep(0.12)
@@ -673,10 +674,12 @@ def test_grip_baselines_key_by_target_restart_per_activation_and_stay_bounded(
 
 
 async def withdraw_z(
-    tool, *, start: float, mm_per_10ms: float, to: float, **_kwargs
+    tool, *, start: float, mm_per_10ms: float, to: float, setup_s=0.0, **_kwargs
 ) -> None:
-    """z leaving the cell as the motor's wait loop caches it, one position per 10 ms over the
-    first 25 mm, then the rest in 0.3 s."""
+    """z leaving the cell as the motor's wait loop caches it: `setup_s` of move setup writes up
+    to its trigger, then one position per 10 ms over the first 25 mm, then the rest in 0.3 s."""
+    await asyncio.sleep(setup_s)
+    tool._mg._move_triggered_at = time.monotonic()
     z = start
     while z > start - 25.0:
         z -= mm_per_10ms
@@ -749,6 +752,35 @@ async def test_a_place_retract_samples_only_the_first_20mm(motion_log):
 
 
 @pytest.mark.asyncio
+async def test_the_dense_samples_wait_for_zs_trigger_and_never_meet_its_setup_writes(
+    motion_log,
+):
+    """lb4a-9: z's ~12 setup writes take ~150-200 ms after ret0; gripper frames there would push
+    z's trigger back and change the relative z/stage start of the control arm."""
+    bus = ToolBus(
+        {
+            "idle": [(INNER, 0x12, 0x30)],
+            "close": [(MOVING, 0x60, 0x20), (NONE, 0xFD, 0x00)],
+        }
+    )
+    tool = build_tool(bus)
+    reads_at_trigger = []
+
+    async def retract_empty(**kwargs):
+        await asyncio.sleep(0.15)
+        reads_at_trigger.append(len(bus.reads))
+        await withdraw_z(tool, start=171.0, mm_per_10ms=0.5, to=1.0)
+
+    tool.retract_empty = AsyncMock(side_effect=retract_empty)
+
+    await tool.place(COORD, loaded=False)
+
+    (retracted,) = motion_log.grip("place retracted")
+    assert not [r for r in bus.reads[: reads_at_trigger[0]] if r[0] == GRIPPER and r[2]]
+    assert 12 <= len(retracted["rd"]) <= 26 and retracted["rd"][0][0] >= 150
+
+
+@pytest.mark.asyncio
 async def test_a_failing_place_retract_is_recorded_with_its_samples_before_it_raises(
     motion_log,
 ):
@@ -761,6 +793,7 @@ async def test_a_failing_place_retract_is_recorded_with_its_samples_before_it_ra
     tool = build_tool(bus)
 
     async def stalls(**_kwargs):
+        tool._mg._move_triggered_at = time.monotonic()
         await asyncio.sleep(0.07)
         raise RuntimeError("z stalled")
 
