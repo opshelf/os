@@ -496,3 +496,98 @@ async def test_hold_snapshot_is_none_while_the_resolution_is_unknown():
     motor = Motor(bus, motor_params())
 
     assert await motor.read_hold_snapshot() is None
+
+
+class TornBus(DriveBus):
+    """A drive whose profile/feedback block answers from a list of following errors in mm, one
+    per read; the last repeats."""
+
+    def __init__(self, motor_id, mpr, positions_mm, complete_after, errors_mm):
+        super().__init__(motor_id, mpr, positions_mm, complete_after)
+        self.errors_mm = list(errors_mm)
+
+    async def read_holding_register_block(self, unit, address, count=1, **kwargs):
+        if address == FE_REGISTER:
+            self.reads.append(address)
+            error = (
+                self.errors_mm.pop(0) if len(self.errors_mm) > 1 else self.errors_mm[0]
+            )
+            return fe_block(100.0 + error, 100.0, self.mpr, 4000)
+        return await super().read_holding_register_block(unit, address, count, **kwargs)
+
+
+@pytest.mark.asyncio
+async def test_a_following_error_a_revolution_off_is_discarded_as_a_torn_read():
+    """lb4a-9 z B:3:4: -16.949 mm = -0.85 mm less one 16.1 mm revolution, once in 38,585."""
+    bus = TornBus(30, 16.1, [150.0], 0, [0.85, -16.949, 0.84, 8.1])
+    motor = moving_motor(bus, motor_params(mpr=16.1), start=172.0, target=1.0)
+
+    results = [await motor._read_drive_diagnostics() for _ in range(4)]
+
+    assert [None if r is None else r["following_error_mm"] for r in results] == [
+        pytest.approx(0.85, abs=0.002),
+        None,
+        pytest.approx(0.84, abs=0.002),
+        None,
+    ]
+    assert motor._torn_following_error_reads == 2
+    # A torn read is an answer, not a failure: the group keeps being read.
+    assert motor._diagnostic_failures == {} and not motor._diagnostic_groups_failed
+
+
+@pytest.mark.asyncio
+async def test_a_torn_read_never_reaches_the_move_summary_or_the_hold_snapshot(
+    motion_log_stays_out_of_the_runtime_data_dir,
+):
+    bus = TornBus(3, 50.0, [10.0, 25.0, 40.0, 45.95], 3, [0.3, -49.2, 0.2, 0.1])
+    motor = moving_motor(
+        bus,
+        motor_params(motor_id=3, motor_name="stage", mpr=50.0),
+        start=3.0,
+        target=46.0,
+    )
+
+    assert await motor.wait_for_move(timeout=5.0) is MotorStatus.STOPPED
+
+    (move_end,) = records(motion_log_stays_out_of_the_runtime_data_dir, "move_end")
+    assert move_end["fe_pk"] == 0.3 and move_end["n_fe"] == 2
+    assert move_end["fe"] == 0.1 and move_end["n_torn"] == 1
+    bus.errors_mm = [26.0]
+    assert await motor.read_hold_snapshot(position=False) is None
+    assert motor._torn_following_error_reads == 2
+
+
+class VoltageBus(DriveBus):
+    def __init__(self, fail_pattern: list[bool]):
+        super().__init__(2, 40.0, [500.0], 0)
+        self.voltage_fail_pattern = list(fail_pattern)
+
+    async def read_holding_register_block(self, unit, address, count=1, **kwargs):
+        if address == 0x0177:
+            self.reads.append(address)
+            if self.voltage_fail_pattern and self.voltage_fail_pattern.pop(0):
+                raise ModbusError("no response")
+            return (3100,)
+        return await super().read_holding_register_block(unit, address, count, **kwargs)
+
+
+@pytest.mark.asyncio
+async def test_y_bus_voltage_survives_two_missed_frames_and_drops_after_three_in_a_row():
+    """lb4a-9 10:01:06.955: one missed frame ended y bus voltage reads for the whole boot."""
+    bus = VoltageBus([True, False, True, True, False, True, True, True, False])
+    motor = moving_motor(
+        bus,
+        motor_params(motor_id=2, motor_name="y_axis", mpr=40.0),
+        start=400.0,
+        target=500.0,
+    )
+
+    # Bus voltage is read on every other pass: passes 1, 3, 5, ... 17.
+    volts = [
+        (await motor._read_drive_diagnostics()).get("bus_voltage_v") for _ in range(18)
+    ][::2]
+
+    assert volts == [None, 310.0, None, None, 310.0, None, None, None, None]
+    assert bus.reads.count(0x0177) == 8
+    assert "bus_voltage" in motor._diagnostic_groups_failed
+    assert "following_error" not in motor._diagnostic_groups_failed

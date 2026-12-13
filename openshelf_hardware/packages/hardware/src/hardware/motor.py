@@ -439,6 +439,8 @@ class Motor:
             getattr(params, "motor_name", None) in WINDOW_DIAGNOSTIC_MOTORS
         )
         self._diagnostic_failures: dict[str, int] = {}
+        # Window and diagnostic following-error reads discarded as torn, this process.
+        self._torn_following_error_reads = 0
         self._feedback_cpr: int | None = None
         # None until probed; 0 when the drive answers no history read.
         self._alarm_history_count: int | None = None
@@ -941,7 +943,28 @@ class Motor:
             4,
             max_failures=WINDOW_DIAGNOSTIC_MAX_FAILURES,
         )
-        return None if block is None else self._decode_following_error(block)[0]
+        return None if block is None else self._plausible_following_error(block)
+
+    def _plausible_following_error(self, block: tuple[int, ...]) -> float | None:
+        """Following error of a window or diagnostic read, None for a torn read: beyond half a
+        revolution, profile and feedback were taken a revolution apart (lb4a-9 z, -16.949 mm
+        once in 38,585 samples). Not a read failure: the group's failure count is untouched."""
+        following_error = self._decode_following_error(block)[0]
+        return None if self._is_torn_read(following_error) else following_error
+
+    def _is_torn_read(self, following_error: float | None) -> bool:
+        if following_error is None or abs(following_error) <= self._params.mpr / 2:
+            return False
+        self._torn_following_error_reads += 1
+        self._logger.debug(
+            "Torn following-error read discarded",
+            extra={
+                "motor_id": self._motor_id,
+                "following_error_mm": following_error,
+                "torn_reads": self._torn_following_error_reads,
+            },
+        )
+        return True
 
     async def _read_drive_diagnostics(
         self, homing: bool = False
@@ -975,12 +998,17 @@ class Motor:
             max_failures=WINDOW_DIAGNOSTIC_MAX_FAILURES,
         )
         if positions is not None:
-            values["following_error_mm"] = self._decode_following_error(positions)[0]
+            following_error = self._plausible_following_error(positions)
+            if following_error is not None:
+                values["following_error_mm"] = following_error
         self._diagnostic_passes += 1
         if self._diagnostic_passes % BUS_VOLTAGE_EVERY_N_PASSES != 1:
             return values
         voltage = await self._read_diagnostic_block(
-            "bus_voltage", BUS_VOLTAGE_REGISTER, 1
+            "bus_voltage",
+            BUS_VOLTAGE_REGISTER,
+            1,
+            max_failures=WINDOW_DIAGNOSTIC_MAX_FAILURES,
         )
         if voltage is not None:
             if voltage[0] == 0:
@@ -1013,7 +1041,7 @@ class Motor:
             if block is None:
                 return None
             fe, fb = self._decode_following_error(block)
-            if fe is None or fb is None:
+            if fe is None or fb is None or self._is_torn_read(fe):
                 return None
             values: dict[str, float] = {"fe": fe, "fb": fb}
             if position is False:
@@ -3071,6 +3099,7 @@ class Motor:
                 fe_pk=summary.get("following_error_peak_mm"),
                 fe_pk_pos=summary.get("following_error_peak_position_mm"),
                 n_fe=summary.get("following_error_samples"),
+                n_torn=self._torn_following_error_reads or None,
                 passes=state.iterations,
                 ms=round(elapsed * 1000),
                 loop_ms=loop_period_ms,
