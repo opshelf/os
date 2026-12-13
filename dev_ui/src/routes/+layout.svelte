@@ -19,6 +19,7 @@
 	import { devicePath, stripDeviceId } from '$lib/nav';
 	import { t } from '$lib/i18n.svelte';
 	import { createToastSource, postToast } from '$lib/toasts';
+	import GripperActivationToast from '$lib/components/GripperActivationToast.svelte';
 	import NeedsHomeToast from '$lib/components/NeedsHomeToast.svelte';
 	import RemoteStopButton from '$lib/components/RemoteStopButton.svelte';
 	import SafetyAckAlert from '$lib/components/SafetyAckAlert.svelte';
@@ -248,6 +249,7 @@
 	{@render children?.()}
 </main>
 
+<GripperActivationToast />
 <NeedsHomeToast />
 <SafetyAckAlert />
 

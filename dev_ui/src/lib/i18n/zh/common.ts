@@ -19,6 +19,9 @@ export const zhCommon: Record<string, string> = {
 	'The home command failed.': '回零指令失败。',
 	'The developer sign-in failed.': '开发者登录失败。',
 	'Recovering the tool.': '正在回收工具。',
+	'The gripper may still hold a tray: hold it, then press release; the fingers move for a few seconds.':
+		'夹爪可能仍夹着托盘：扶住托盘，再按松开；夹爪手指会动作几秒。',
+	'Take any tray off the tool, then press recover.': '如工具上有托盘，请取下，再按恢复。',
 	'STOP': '停止',
 	'Motors stopped.': '电机已停止。',
 	'The remote stop did not reach the robot. Use the emergency stop at the machine.': '远程停止未送达机器人。使用设备上的急停。',

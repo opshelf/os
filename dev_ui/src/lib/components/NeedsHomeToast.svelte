@@ -229,9 +229,11 @@
 	// While any homing runs the prompt steps aside for a progress toast; each home republishes
 	// status, and the prompt would otherwise pop back with the motors still waiting their turn.
 	// Once homing is done it returns only if something is still unhomed. Both stay up until
-	// their condition is over.
+	// their condition is over. While gripper activation is pending the gripper toast owns the
+	// state: its Recover homes the lost axes.
 	$effect(() => {
-		const shown = needsHome === true && isHoming === false;
+		const shown =
+			needsHome === true && isHoming === false && $robotStatus?.gripper_activation_pending !== true;
 		needsHomeSource.report(shown ? message : '', {
 			key: shown ? `needs-home:${motorsKey}` : '',
 			actions: shown ? toastActions() : undefined,

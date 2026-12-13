@@ -12,6 +12,8 @@ export type WorkerStatusPayload = {
 	needs_home?: boolean;
 	needs_home_reason?: string | null;
 	needs_home_axes?: string[];
+	tray_on_tool?: boolean;
+	gripper_activation_pending?: boolean;
 };
 
 export type RobotInitComponent = {

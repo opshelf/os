@@ -962,7 +962,8 @@
 			disabled={isTesting === true ||
 				activeMotor !== null ||
 				movingMotor !== null ||
-				isHomingAll === true}
+				isHomingAll === true ||
+				$robotStatus?.gripper_activation_pending === true}
 		>
 			{t('TEST ALL')}
 		</button>
@@ -1111,7 +1112,10 @@
 									on:click={() => didClickMoveSection('tool', toolMotors())}
 									disabled={isActionDisabled()}>{t('MOVE')}</button
 								>
-								<button type="button" on:click={didClickRecoverTool} disabled={isActionDisabled()}
+								<button
+									type="button"
+									on:click={didClickRecoverTool}
+									disabled={isActionDisabled() || $robotStatus?.tray_on_tool === true}
 									>{t('RECOVER')}</button
 								>
 							</span>
@@ -1222,7 +1226,11 @@
 					<td>-</td>
 					<td>-</td>
 					<td>
-						<button type="button" on:click={didClickTestGripper} disabled={isActionDisabled()}>
+						<button
+							type="button"
+							on:click={didClickTestGripper}
+							disabled={isActionDisabled() || $robotStatus?.gripper_activation_pending === true}
+						>
 							{t('TEST')}
 						</button>
 						<button
@@ -1231,7 +1239,8 @@
 							disabled={gripperAction !== null ||
 								activeMotor !== null ||
 								movingMotor !== null ||
-								isTesting === true}
+								isTesting === true ||
+								$robotStatus?.gripper_activation_pending === true}
 						>
 							{t('grip')}
 						</button>
