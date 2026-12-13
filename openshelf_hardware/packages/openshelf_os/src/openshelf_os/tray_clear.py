@@ -32,11 +32,15 @@ _STEP_HALF = 3
 # Calibration search band for the platform edge, as fractions of the frame height. The shelf lip
 # higher up gives a stronger step that moves with every cell.
 CALIBRATION_SEARCH = (0.75, 0.97)
-# Shelf lip geometry, as fractions of the frame: the band it is searched in, the columns judged
-# (inside the tool's side rails) and its bins.
+# Shelf lip geometry, as fractions of the frame: the band it is searched in, the columns it is
+# measured across (inside the tool's side rails) and its bins. Only the bins in LIP_JUDGE, the
+# placed tray's own width, are judged: the lip beside it varies with the neighbours (a shelf end,
+# an empty cell, a cell label) and a neighbour standing proud is not this place's doing. The
+# bins around it still place the lip's height when the placed tray covers all of LIP_JUDGE.
 LIP_SEARCH = (0.55, 0.82)
 LIP_ROI = (0.22, 0.84)
 LIP_BINS = 16
+LIP_JUDGE = (0.36, 0.70)
 # How far the lip may sit from its learned row (cells differ by about 15 px of 576 on LB4a-9), and
 # the row tolerance per bin once the frame's own lip height is known.
 LIP_FIND = 0.035
@@ -259,9 +263,13 @@ def _judge_lip_edge(
     found = window.argmax(axis=0) + base
     strength = window.max(axis=0) / np.maximum(calibrated, 1e-6)
     # The lip's height in this frame, from the bins that show it best relative to this frame's
-    # light: a tray covers some bins, never the lip's height.
+    # light, beside the placed tray when they can: a tray standing proud covers the judged bins,
+    # and its own lower edge there must not set the height it is judged at.
     strong = used & (strength >= 0.5 * float(np.percentile(strength[used], 90)))
-    if int(strong.sum()) < max(3, int(used.sum()) // 4):
+    beside = strong & ~_lip_judged_bins()
+    if int(beside.sum()) >= 3:
+        strong = beside
+    elif int(strong.sum()) < max(3, int(used.sum()) // 4):
         return None
     judged = expected + float(np.median((found - expected)[strong]))
     near = np.abs(image_rows - judged[None, :]) <= max(2.0, LIP_TOLERANCE * height)
@@ -277,6 +285,12 @@ def _judge_lip_edge(
         )
     )
     return ok, used, judged / height
+
+
+def _lip_judged_bins() -> np.ndarray:
+    edges = np.linspace(LIP_ROI[0], LIP_ROI[1], LIP_BINS + 1)
+    centers = (edges[:-1] + edges[1:]) / 2
+    return (centers >= LIP_JUDGE[0]) & (centers <= LIP_JUDGE[1])
 
 
 def score_lip(gray: np.ndarray, cfg: Any) -> TrayClearScore:
@@ -304,7 +318,9 @@ def score_lip(gray: np.ndarray, cfg: Any) -> TrayClearScore:
     if not judged:
         return TrayClearScore("unknown", "lip_not_found")
     ok = np.logical_or.reduce([j[0] for j in judged])
-    used = np.logical_or.reduce([j[1] for j in judged])
+    used = np.logical_or.reduce([j[1] for j in judged]) & _lip_judged_bins()
+    if int(used.sum()) < 4:
+        return TrayClearScore("unknown", "lip_not_found")
     coverage, longest_gap = _coverage(ok, used)
     blocked = coverage < cfg.min_coverage or longest_gap > cfg.max_gap
     return TrayClearScore(

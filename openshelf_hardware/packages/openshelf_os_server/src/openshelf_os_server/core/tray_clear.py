@@ -67,7 +67,7 @@ _background: set[asyncio.Task] = set()
 _learning: deque[np.ndarray] = deque(maxlen=LEARN_FRAMES)
 # Clear post-place frames for learning the shelf lip on a machine whose edge is calibrated.
 _lip_learning: deque[np.ndarray] = deque(maxlen=LEARN_FRAMES)
-# Fits of a full window in a row that were rejected; see _learn_after_place.
+# Fits of a full window in a row that were rejected; see _learn_platform.
 _failed_fits = 0
 _unknown_streak = 0
 _inactive = False
@@ -359,21 +359,21 @@ async def _shadow_late_look(
 async def check_after_place(
     retracted_at: float, phase: Optional[str]
 ) -> Optional[TrayClearOutcome]:
-    """Tool.place's post-retract hook. None when the check is off."""
+    """Tool.place's post-retract hook. None when the check is off.
+
+    One frame per place: the platform edge and the shelf lip judge it as far as each is learned,
+    and it feeds whichever of them is still learning. Each learns on its own, so a platform edge
+    a machine's cells keep from learning never holds up the lip, or the other way round."""
     cfg = check_config()
     if cfg.mode == "off":
         return None
     # Switched on by a config write that did not restart the API.
     register_health()
-    learning = is_calibrated(cfg) is False
     after = retracted_at + cfg.settle_s
     started = time.monotonic()
     try:
         outcome = await asyncio.wait_for(
-            _learn_after_place(after, phase, cfg)
-            if learning
-            else check_now(after=after, source="place", phase=phase),
-            PLACE_CHECK_BUDGET_S,
+            check_now(after=after, source="place", phase=phase), PLACE_CHECK_BUDGET_S
         )
     except asyncio.TimeoutError:
         # The Tool abandons the check at TRAY_CLEAR_CHECK_TIMEOUT_S and drops it; ending first
@@ -388,17 +388,15 @@ async def check_after_place(
         }
         logger.warning("tray_clear_check", **details)
         outcome = TrayClearOutcome("unknown", cfg.mode == "enforce", details)
+    learning = is_calibrated(cfg) is False
+    # A frame that tripped either check never teaches either one.
+    if outcome.gray is not None and outcome.verdict != "blocked":
+        if learning:
+            await _learn_platform(outcome, cfg)
+        if cfg.shelf_lip_check != "off" and tray_clear.lip_calibrated(cfg) is False:
+            await _learn_lip(outcome.gray, cfg)
     _track_place_outcome(outcome, cfg)
-    if learning:
-        return outcome
-    if (
-        cfg.shelf_lip_check != "off"
-        and tray_clear.lip_calibrated(cfg) is False
-        and outcome.verdict == "clear"
-        and outcome.gray is not None
-    ):
-        await _learn_lip(outcome.gray, cfg)
-    if cfg.mode == "shadow":
+    if cfg.mode == "shadow" and learning is False:
         if outcome.verdict == "blocked":
             logger.warning("tray_left_on_tool_would_trip", **outcome.details)
         _spawn(_shadow_late_look(retracted_at, outcome, phase))
@@ -406,12 +404,10 @@ async def check_after_place(
 
 
 async def _fit_and_save(
-    frames: list[np.ndarray], cfg: Any, source: str, *, lip: bool = False
+    frames: list[np.ndarray], cfg: Any, source: str
 ) -> dict[str, Any]:
     """Fit the edge to `frames` and store it, only when every frame then scores clear: frames
-    that disagree (a tray or hand in some, the tool moving) give per-bin medians that fit none.
-    With `lip` (post-place frames) the shelf lip is fitted from the same frames and stored on its
-    own terms, so a lip that cannot be learned never holds up the edge."""
+    that disagree (a tray or hand in some, the tool moving) give per-bin medians that fit none."""
     result = await asyncio.to_thread(tray_clear.calibrate, frames, cfg)
     if result is None:
         return {"calibrated": False, "reason": "no_edge", "frames": len(frames)}
@@ -434,13 +430,10 @@ async def _fit_and_save(
             "coverage": coverage,
             "verdicts": verdicts,
         }
-    lip_fields = await _fit_lip(frames, candidate, source) if lip is True else None
 
     def apply(draft: Any) -> None:
         draft.robot.tool.tray_clear_check.edge_rows = rows
         draft.robot.tool.tray_clear_check.edge_contrast = contrast
-        for key, value in (lip_fields or {}).items():
-            setattr(draft.robot.tool.tray_clear_check, key, value)
 
     update_root_config(apply)
     cfg = check_config()
@@ -450,7 +443,6 @@ async def _fit_and_save(
         edge_rows=rows,
         edge_contrast=contrast,
         coverage=coverage,
-        lip=lip_fields is not None,
     )
     _record(frames[-1], scores[-1], {**scores[-1].summary(), "source": source}, cfg)
     _report_health()
@@ -509,46 +501,25 @@ async def _learn_lip(gray: np.ndarray, cfg: Any) -> None:
     logger.info("tray_clear_lip_learned", **fields)
 
 
-async def _learn_after_place(
-    after: float, phase: Optional[str], cfg: Any
-) -> "TrayClearOutcome":
-    """Before a calibration exists, keep each post-place frame and fit the edge once the last
+async def _learn_platform(outcome: TrayClearOutcome, cfg: Any) -> None:
+    """Before the edge is calibrated, keep each post-place frame and fit the edge once the last
     LEARN_FRAMES of them agree. A frame with a tray on the tool fails the fit's own check, and the
-    window slides past it. Never stops the robot: nothing can be judged yet."""
-    started = time.monotonic()
-    details: dict[str, Any] = {"source": "place", "phase": phase, "mode": cfg.mode}
-    try:
-        frame = await grab(after, cfg)
-    except Exception as exc:
-        logger.warning("tray_clear_learn_failed", exc_info=exc)
-        frame = None
-    if frame is None:
-        details.update(
-            verdict="unknown",
-            reason="no_frame",
-            wait_ms=round((time.monotonic() - started) * 1000),
-        )
-        logger.warning("tray_clear_check", **details)
-        return TrayClearOutcome("unknown", cfg.mode == "enforce", details)
+    window slides past it. Marks the outcome as learning: nothing can be judged against the edge
+    yet, and the place never stops the robot on it."""
     global _failed_fits
-    _learning.append(frame.gray)
+    _learning.append(outcome.gray)
+    details = outcome.details
     details.update(
-        verdict="unknown",
         # A full window of rejected fits means the edge cannot be learned from these frames (a
-        # covered or misaimed camera): from then on learning places count toward the inactive
-        # report, instead of reading as a camera that just has nothing to judge by yet.
+        # covered or misaimed camera, or cells too unlike each other): from then on learning
+        # places count toward the inactive report, instead of reading as a camera that just has
+        # nothing to judge by yet.
         reason="learning" if _failed_fits < LEARN_FRAMES else "learning_stuck",
         learned=len(_learning),
-        wait_ms=round((time.monotonic() - started) * 1000),
     )
-    logger.info("tray_clear_check", **details)
-    if cfg.save_frames == "all" and cfg.max_saved_frames > 0:
-        _spawn(_save_evidence_async(frame.gray, dict(details), cfg.max_saved_frames))
     if len(_learning) == LEARN_FRAMES:
         try:
-            result = await _fit_and_save(
-                list(_learning), cfg, "learn", lip=cfg.shelf_lip_check != "off"
-            )
+            result = await _fit_and_save(list(_learning), cfg, "learn")
         except Exception as exc:
             logger.warning("tray_clear_learn_failed", exc_info=exc)
             result = {"calibrated": False, "reason": "error"}
@@ -562,7 +533,6 @@ async def _learn_after_place(
         else:
             _failed_fits += 1
     _report_health()
-    return TrayClearOutcome("unknown", cfg.mode == "enforce", details)
 
 
 def forget_calibration() -> None:
