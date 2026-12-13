@@ -1649,7 +1649,7 @@ class Robot:
                 yield
 
     def set_tray_clear_check(
-        self, check: Callable[[float, Optional[str]], Awaitable[Any]]
+        self, check: Callable[[float, Optional[str], str], Awaitable[Any]]
     ) -> None:
         self._tool.set_tray_clear_check(check)
 

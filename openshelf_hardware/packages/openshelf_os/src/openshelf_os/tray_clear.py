@@ -110,7 +110,9 @@ def _bin_steps(
     ) / k
 
 
-def score(gray: np.ndarray, cfg: Any) -> TrayClearScore:
+def score(
+    gray: np.ndarray, cfg: Any, ignore: frozenset[int] = frozenset()
+) -> TrayClearScore:
     """Score one grayscale frame against the calibrated edge. `cfg` is a TrayClearCheck config;
     `edge_rows` hold the edge's row per column bin as fractions of the frame height (the lens
     bends the platform edge and its chamfer steps, so one row does not fit it) and
@@ -144,8 +146,11 @@ def score(gray: np.ndarray, cfg: Any) -> TrayClearScore:
     peak = step[peak_index, np.arange(bins)]
     bin_rows = (peak_index + top + k) / height
 
-    # Bins the empty tool itself barely showed (chamfered ends, a cable) would fail at random.
-    used = calibrated >= 2 * cfg.min_contrast
+    # Bins the empty tool itself barely showed (chamfered ends, a cable) would fail at random, and
+    # `ignore` are the bins this cell's own background hides (a shelf peg behind the edge).
+    used = (calibrated >= 2 * cfg.min_contrast) & ~np.isin(
+        np.arange(bins), list(ignore)
+    )
     used_count = int(used.sum())
     if used_count < max(4, bins // 2):
         return TrayClearScore("unknown", "calibration_too_weak")
@@ -335,12 +340,16 @@ def score_lip(gray: np.ndarray, cfg: Any) -> TrayClearScore:
 
 
 def judge(
-    gray: np.ndarray, cfg: Any, *, lip: Literal["off", "shadow", "enforce"]
+    gray: np.ndarray,
+    cfg: Any,
+    *,
+    lip: Literal["off", "shadow", "enforce"],
+    ignore: frozenset[int] = frozenset(),
 ) -> TrayClearScore:
     """The platform edge's score, and unless `lip` is off the shelf lip's too: blocked when either
     is. A lip that cannot be judged makes a clear platform unknown only when the lip is enforced;
     in shadow it is reported in `lip` and changes nothing."""
-    platform = score(gray, cfg)
+    platform = score(gray, cfg, ignore)
     if lip == "off" or platform.verdict == "blocked":
         return platform
     shelf = score_lip(gray, cfg)
