@@ -3238,14 +3238,20 @@ class TrayClearCalibration(BaseModel):
     summary="Judge the tool camera for a tray left on the tool",
     responses=response_docs(errors=(401, 403)),
 )
-async def run_tray_clear_check() -> TrayClearCheckResult:
+async def run_tray_clear_check(
+	shelf_lip: bool = Query(
+		False,
+		description="Also judge the shelf lip, as after a place: run with the tool retracted at a cell",
+	),
+) -> TrayClearCheckResult:
 	"""Judge the next tool camera frame as the post-place check would, whatever its mode.
 
 	Returns the verdict (`clear`, `blocked` or `unknown`) with its scores and saves the frame
 	under `data/tray_clear_check` per `save_frames`. Read the annotated frame from
-	`GET /tray-clear/frame`. Does not move and never stops the robot.
+	`GET /tray-clear/frame`. The shelf lip is judged only with `shelf_lip` and once it is learned.
+	Does not move and never stops the robot.
 	"""
-	outcome = await tray_clear_check.check_now(source="manual")
+	outcome = await tray_clear_check.check_now(source="manual", shelf_lip=shelf_lip)
 	return TrayClearCheckResult(verdict=outcome.verdict, details=outcome.details)
 
 

@@ -254,13 +254,14 @@ async def check_now(
     after: Optional[float] = None,
     source: str = "manual",
     phase: Optional[str] = None,
+    shelf_lip: bool = False,
 ) -> TrayClearOutcome:
     """Judge the first frame received after `after` (default: now). Never raises for a camera or
     scoring problem: those return `unknown`."""
     cfg = check_config()
     started = time.monotonic()
     after = started if after is None else after
-    lip_mode = _lip_mode(cfg, source)
+    lip_mode = _lip_mode(cfg, "place" if shelf_lip is True else source)
     details: dict[str, Any] = {"source": source, "phase": phase, "mode": cfg.mode}
     try:
         frame = await grab(after, cfg)
