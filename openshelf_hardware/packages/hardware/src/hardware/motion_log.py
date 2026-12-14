@@ -3,7 +3,7 @@
 The flight recorder keeps its samples in RAM and writes them only on a software fault, so a
 power cut loses them. Every record here goes to a writer thread that fsyncs at most
 FSYNC_INTERVAL_S after it was queued, so a cut loses at most that much. One file per boot and
-UTC hour under data/motion_log; the oldest files from earlier boots are deleted past MAX_BYTES.
+UTC hour under data/motion_log; past MAX_BYTES the oldest files go, earlier boots' first.
 
 Off unless robot.telemetry.enabled: ENABLED is set once at startup, before the motors and the
 gripper are built, and gates every telemetry-only drive read as well as the writes here.
@@ -157,8 +157,9 @@ class MotionLog:
                 time.sleep(1.0)
 
     def _prune(self, keep: str) -> None:
-        # Wall time is wrong until chrony steps it (no RTC battery), so order by mtime and never
-        # delete this boot's files: a file named for the boot-time clock would otherwise sort oldest.
+        # Wall time is wrong until chrony steps it (no RTC battery), so order by mtime, and spend
+        # earlier boots before this one's: a file named for the boot-time clock would otherwise
+        # sort oldest. One long boot still stays under the cap; only the open file is never deleted.
         files = []
         for path in self.directory.glob("motion-*.jsonl"):
             try:
@@ -168,10 +169,11 @@ class MotionLog:
             files.append((stat.st_mtime, stat.st_size, path))
         total = sum(size for _, size, _ in files)
         current_boot = f"-{self.boot_id[:8]}.jsonl"
-        for _, size, path in sorted(files):
+        files.sort(key=lambda f: (f[2].name.endswith(current_boot), f[0]))
+        for _, size, path in files:
             if total <= self.max_bytes:
                 break
-            if path.name == keep or path.name.endswith(current_boot):
+            if path.name == keep:
                 continue
             try:
                 path.unlink()
