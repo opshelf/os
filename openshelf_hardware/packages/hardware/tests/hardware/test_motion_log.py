@@ -58,3 +58,18 @@ def test_prune_caps_one_long_boot_and_keeps_the_open_file(tmp_path):
     assert len(opened) == 1
     assert json.loads(opened[0].read_text())["kind"] == "sample"
     assert [path.exists() for path in earlier] == [False, False, False, True, True]
+
+
+def test_formatted_lines_land_under_their_own_prefix(tmp_path):
+    # The API log shares this writer: its files must not count against, or prune, motion files.
+    motion = tmp_path / "motion-2026041319-deadbeef.jsonl"
+    motion.write_text("x" * 1000)
+    log = MotionLog(tmp_path, max_bytes=100, prefix="api")
+    log.write_line('{"message": "Motor move started"}')
+    log.close()
+
+    (written,) = tmp_path.glob("api-*.jsonl")
+    assert written.read_text() == '{"message": "Motor move started"}\n'
+    assert written.name.endswith(f"-{log.boot_id[:8]}.jsonl")
+    assert motion.exists()
+

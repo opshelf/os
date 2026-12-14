@@ -29,6 +29,9 @@ def bootstrap_runtime_state() -> None:
 
 def uvicorn_log_config() -> dict:
     log_config = copy.deepcopy(uvicorn.config.LOGGING_CONFIG)
+    # Through the root handlers like every other logger, so uvicorn's warnings and ASGI
+    # tracebacks reach the persistent log as JSON instead of only uvicorn's stderr handler.
+    log_config["loggers"]["uvicorn"] = {"handlers": [], "level": "INFO", "propagate": True}
     log_config["loggers"]["uvicorn.access"]["level"] = "ERROR"
     # uvicorn applies this dict after configure_logging, so the WARNING set there would be undone:
     # at INFO it prints every WebSocket handshake with its query string, auth tokens included.
@@ -43,6 +46,10 @@ def start() -> None:
     # otherwise load FastAPI, SQLAlchemy, Sentry, and every router twice).
     bootstrap_runtime_state()
 
+    # Only the service keeps the persistent log: tests, scripts and `docker compose run`
+    # one-offs import main too, and must not write into it.
+    # (logging_config.PERSISTENT_LOG_ENV; not imported, to keep the reloader parent light.)
+    os.environ["OPENSHELF_API_LOG"] = "1"
     log_config = uvicorn_log_config()
 
     reload_enabled = os.environ.get("UVICORN_RELOAD", "false").lower() == "true"

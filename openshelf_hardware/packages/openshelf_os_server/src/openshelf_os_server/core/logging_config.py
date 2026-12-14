@@ -9,6 +9,9 @@ import structlog
 from structlog.typing import WrappedLogger
 from pythonjsonlogger.json import JsonFormatter
 
+from pathlib import Path
+
+from hardware.motion_log import MotionLog
 from openshelf_os.correlation import correlation_id_var
 
 user_id_var: ContextVar[int | None] = ContextVar("user_id", default=None)
@@ -23,8 +26,8 @@ class CustomJsonFormatter(JsonFormatter):
 		record: logging.LogRecord,
 		message_dict: dict[str, Any]
 	) -> None:
-		# No per-line service/environment/device_id: they are constant for the container, and
-		# the journal entry already carries the host (the device id). They were ~30% of each line.
+		# No per-line service/environment/device_id: they are constant on a device (the host and
+		# the file name say which one), and they were ~30% of each line.
 		super().add_fields(log_record, record, message_dict)
 
 		correlation_id = correlation_id_var.get()
@@ -73,6 +76,36 @@ def render_to_log_kwargs_preserve_event(
 	return log_kwargs
 
 
+# Persistent copy of the log under data/api_log, written by the service process only (the
+# launcher sets PERSISTENT_LOG_ENV). docker drops a container's log when the container is
+# recreated, which every deploy does, and writes it without fsync, so a power cut can leave
+# its tail lost or unreadable. Files per UTC hour and boot, fsynced every 5 s, 1 GiB in all,
+# about a week of continuous cycling. Not the journal: on these Pis (16 KiB pages) each
+# journal entry costs 50-125 KB of SD writes, where an appended line costs its own size.
+PERSISTENT_LOG_ENV = "OPENSHELF_API_LOG"
+PERSISTENT_LOG_DIR = Path(os.getenv("OPENSHELF_DATA_DIR", "data")) / "api_log"
+PERSISTENT_LOG_MAX_BYTES = 1024**3
+PERSISTENT_LOG_FSYNC_S = 5.0
+
+
+class PersistentLogHandler(logging.Handler):
+	def __init__(self, sink: MotionLog) -> None:
+		super().__init__()
+		self.sink = sink
+
+	def emit(self, record: logging.LogRecord) -> None:
+		try:
+			self.sink.write_line(self.format(record))
+		except Exception:
+			self.handleError(record)
+
+	def close(self) -> None:
+		# logging.shutdown() calls this at exit: a deploy stops the container with SIGTERM, and
+		# the lines of the last fsync interval would otherwise die with the writer thread.
+		self.sink.close()
+		super().close()
+
+
 def configure_logging() -> None:
 	"""Configure structured logging for the application."""
 	# INFO by default: DEBUG (per-poll door clamps, httpx, SSE echoes) filled the 50 MB container
@@ -86,6 +119,18 @@ def configure_logging() -> None:
 			logging.StreamHandler(sys.stdout)
 		]
 	)
+
+	if os.getenv(PERSISTENT_LOG_ENV) == "1":
+		logging.root.addHandler(
+			PersistentLogHandler(
+				MotionLog(
+					PERSISTENT_LOG_DIR,
+					max_bytes=PERSISTENT_LOG_MAX_BYTES,
+					prefix="api",
+					fsync_interval_s=PERSISTENT_LOG_FSYNC_S,
+				)
+			)
+		)
 
 	for handler in logging.root.handlers:
 		handler.setFormatter(

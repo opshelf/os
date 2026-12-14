@@ -7,6 +7,7 @@ UTC hour under data/motion_log; past MAX_BYTES the oldest files go, earlier boot
 
 Off unless robot.telemetry.enabled: ENABLED is set once at startup, before the motors and the
 gripper are built, and gates every telemetry-only drive read as well as the writes here.
+write_line() is not gated: the API log reuses this writer for its persistent copy.
 """
 
 from __future__ import annotations
@@ -51,13 +52,20 @@ def _find_undervoltage_alarm() -> Path | None:
 
 class MotionLog:
     def __init__(
-        self, directory: Path = MOTION_LOG_DIR, *, max_bytes: int = MAX_BYTES
+        self,
+        directory: Path = MOTION_LOG_DIR,
+        *,
+        max_bytes: int = MAX_BYTES,
+        prefix: str = "motion",
+        fsync_interval_s: float = FSYNC_INTERVAL_S,
     ) -> None:
         self.directory = directory
         self.max_bytes = max_bytes
+        self.prefix = prefix
+        self.fsync_interval_s = fsync_interval_s
         self.boot_id = _read_boot_id()
         self.dropped = 0
-        self._queue: queue.Queue[dict[str, Any] | None] = queue.Queue(QUEUE_MAX)
+        self._queue: queue.Queue[dict[str, Any] | str | None] = queue.Queue(QUEUE_MAX)
         self._thread: threading.Thread | None = None
         self._start_lock = threading.Lock()
         self._undervoltage_path = _find_undervoltage_alarm()
@@ -82,6 +90,13 @@ class MotionLog:
         record.update(
             (key, value) for key, value in fields.items() if value is not None
         )
+        self._put(record)
+
+    def write_line(self, line: str) -> None:
+        """Queue one already formatted line (no trailing newline)."""
+        self._put(line)
+
+    def _put(self, record: dict[str, Any] | str) -> None:
         if self._thread is None:
             with self._start_lock:
                 if self._thread is None:
@@ -109,7 +124,7 @@ class MotionLog:
         last_sync = 0.0
         while True:
             try:
-                record = self._queue.get(timeout=FSYNC_INTERVAL_S)
+                record = self._queue.get(timeout=self.fsync_interval_s)
             except queue.Empty:
                 record = {}
             try:
@@ -120,7 +135,12 @@ class MotionLog:
                         handle.close()
                     return
                 if record:
-                    wanted = f"motion-{record['t'][:13].replace('-', '')}-{self.boot_id[:8]}.jsonl"
+                    stamp = (
+                        record["t"]
+                        if isinstance(record, dict)
+                        else datetime.now(UTC).isoformat()
+                    )
+                    wanted = f"{self.prefix}-{stamp[:13].replace('-', '')}-{self.boot_id[:8]}.jsonl"
                     if wanted != name:
                         if handle is not None:
                             handle.flush()
@@ -133,14 +153,23 @@ class MotionLog:
                         name = wanted
                         self._prune(keep=wanted)
                     handle.write(
-                        json.dumps(record, default=str, separators=(",", ":")) + "\n"
+                        (
+                            record
+                            if isinstance(record, str)
+                            else json.dumps(record, default=str, separators=(",", ":"))
+                        )
+                        + "\n"
                     )
                     dirty = True
+                    # Hand each batch to the kernel at once, so a crashed or killed process
+                    # loses nothing; only a power cut is bounded by the fsync interval.
+                    if self._queue.empty():
+                        handle.flush()
                 now = time.monotonic()
                 if (
                     dirty
                     and handle is not None
-                    and (not record or now - last_sync >= FSYNC_INTERVAL_S)
+                    and (not record or now - last_sync >= self.fsync_interval_s)
                 ):
                     handle.flush()
                     os.fsync(handle.fileno())
@@ -161,7 +190,7 @@ class MotionLog:
         # earlier boots before this one's: a file named for the boot-time clock would otherwise
         # sort oldest. One long boot still stays under the cap; only the open file is never deleted.
         files = []
-        for path in self.directory.glob("motion-*.jsonl"):
+        for path in self.directory.glob(f"{self.prefix}-*.jsonl"):
             try:
                 stat = path.stat()
             except OSError:
