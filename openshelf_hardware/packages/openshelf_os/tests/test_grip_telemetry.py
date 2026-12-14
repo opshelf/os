@@ -329,6 +329,38 @@ async def test_a_pick_grip_adds_six_bounded_drive_reads_and_low_rate_retract_sam
 
 
 @pytest.mark.asyncio
+async def test_telemetry_off_a_pick_and_place_read_what_the_checks_need_and_record_nothing(
+    motion_log, monkeypatch, caplog
+):
+    monkeypatch.setattr(hardware.motion_log, "ENABLED", False)
+    # The tray re-seats before the retract check: that check, the place arrival check and their
+    # warnings do not depend on telemetry.
+    bus = ToolBus(
+        {
+            "safe_open": SAFE_OPEN,
+            "open": [*CONTACT, (INNER_DROPPED, 0x13, 0x32)],
+            "close": [(MOVING, 0x60, 0x20), (NONE, 0xFD, 0x00)],
+        }
+    )
+    tool = build_tool(bus)
+
+    with caplog.at_level(logging.WARNING, logger="openshelf_os"):
+        await tool.pick(COORD)
+        await tool.place(COORD)
+
+    tool._handle_fault.assert_not_awaited()
+    assert [r.getMessage().split(":")[0] for r in caplog.records] == [
+        "grip re-seated on retract",
+        "grip re-seated on place arrival",
+    ]
+    # main's gripper reads, each unbounded: safe open 2, grip 3, retract check 1, place arrival
+    # 1, release 2. No x or z drive read, no retract sample, trace or record.
+    assert [(unit, kwargs) for unit, _, kwargs in bus.reads] == [(GRIPPER, {})] * 9
+    assert tool._gs.last_trace is None
+    assert motion_log.records == []
+
+
+@pytest.mark.asyncio
 async def test_telemetry_failures_leave_the_pick_untouched(monkeypatch):
     bus = ToolBus({"safe_open": SAFE_OPEN, "open": [*CONTACT, (INNER, 0x24, 0x32)]})
     tool = build_tool(bus)

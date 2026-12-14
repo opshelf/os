@@ -5,6 +5,7 @@ import time
 from dataclasses import dataclass, field
 from enum import IntEnum
 from typing import Callable, Optional
+from hardware import motion_log
 from hardware.controller import SharedModbusController
 from hardware.exceptions import MotorError, MotorTimeoutError
 
@@ -375,7 +376,9 @@ class Servo:
 
             await asyncio.sleep(0.01)
 
-    def _start_trace(self, command: str) -> FingerTrace:
+    def _start_trace(self, command: str) -> FingerTrace | None:
+        if motion_log.ENABLED is False:
+            return None
         self.last_trace = FingerTrace(command, time.monotonic())
         return self.last_trace
 

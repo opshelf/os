@@ -2,7 +2,8 @@
 
 Tracking only: no verdict, motion order or failure depends on anything here, and every failure
 here is swallowed. The only bus reads are the bounded hold snapshots of a pick grip and a place
-release and the bounded gripper samples during a pick or place retract.
+release and the bounded gripper samples during a pick or place retract. With robot.telemetry off
+(motion_log.ENABLED) a GripEvent reads nothing and writes nothing; check() still runs its verdict.
 """
 
 from __future__ import annotations
@@ -223,7 +224,8 @@ class GripEvent:
         self.coordinate = coordinate
         self.loaded = loaded
         self.stage_extension_mm = stage_extension_mm
-        self.hold = hold
+        self.enabled = motion_log.ENABLED
+        self.hold = hold and self.enabled
         self.baseline = baseline
         self.created_at = time.monotonic()
         self.extra: dict[str, Any] = {}
@@ -298,6 +300,8 @@ class GripEvent:
         exc: BaseException | None = None,
         **extra: Any,
     ) -> None:
+        if self.enabled is False:
+            return
         try:
             fields = self._fields(state, exc)
             if self.baseline is True:
@@ -468,6 +472,9 @@ class GripEvent:
         RETRACT_DENSE_WINDOW_MM of z travel (`dense`), then every RETRACT_SAMPLE_PERIOD_S
         (`coarse`) until the body ends. A failing body writes the record with its exception
         before it propagates."""
+        if self.enabled is False:
+            yield
+            return
         stop = asyncio.Event()
         task: asyncio.Task[None] | None = None
         with contextlib.suppress(Exception):
