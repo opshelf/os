@@ -15,7 +15,7 @@ from openshelf_os.robot.models import WorkerError
 from openshelf_os.robot.worker import RobotWorker
 from sentry_sdk.envelope import Envelope
 from sentry_sdk.transport import Transport
-from openshelf_os.scale_manager import DisabledScaleManager
+from openshelf_os.iobox.scale_manager import DisabledScaleManager
 
 DOOR_FAULT = "Failed to close door: Failed during pre-home approach: Movement failed for motor 31 (status=FAULT)"
 

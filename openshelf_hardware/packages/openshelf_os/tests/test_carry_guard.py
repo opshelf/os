@@ -24,7 +24,7 @@ from openshelf_os.motion_invariants import (
 from openshelf_os.robot.commands import RetrieveItemCommand
 from openshelf_os.robot.status import RobotCommandSuccessful
 from openshelf_os.robot.worker import RESET_REQUIRED_CODE, RobotWorker
-from openshelf_os.scale_manager import DisabledScaleManager
+from openshelf_os.iobox.scale_manager import DisabledScaleManager
 
 HELD = GripState(0x71, 0, 0x20, 0x40, open_position=0x20)
 EMPTY = GripState(0xF1, 0, 0xFD, 0x00, open_position=0x20)

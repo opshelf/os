@@ -105,7 +105,7 @@ def test_only_the_io_door_holds_its_drive_through_the_homing_trip() -> None:
     # door's hold, and home only when nothing is carried.
     from types import SimpleNamespace
 
-    from openshelf_os.iobox import DOOR_HOME_TRIP_HOLD_S, IOBox
+    from openshelf_os.iobox.iobox import DOOR_HOME_TRIP_HOLD_S, IOBox
 
     motors = c.Motors.model_validate([motor_entry("door", 31), motor_entry("stage", 3)])
     gpio = FakeGpio()

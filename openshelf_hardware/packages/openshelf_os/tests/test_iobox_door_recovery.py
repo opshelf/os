@@ -11,7 +11,7 @@ from hardware.exceptions import MotorError as HardwareMotorError
 
 from openshelf_os.exceptions import IODoorClearanceError, MotorError
 from openshelf_os.common import AxisCoordinate
-from openshelf_os.iobox import IOBox, IOBoxStatus
+from openshelf_os.iobox.iobox import IOBox, IOBoxStatus
 from openshelf_os.robot.core import Robot
 
 

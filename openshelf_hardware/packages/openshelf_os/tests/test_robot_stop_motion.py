@@ -1,7 +1,7 @@
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
-from openshelf_os.iobox import IOBox
+from openshelf_os.iobox.iobox import IOBox
 from openshelf_os.robot.commands import StopCommand
 from openshelf_os.robot.core import Robot
 from openshelf_os.robot.status import RobotCommandSuccessful

@@ -69,7 +69,7 @@ from openshelf_os.robot.status import (
     RobotResponse,
     SafetyStatus,
 )
-from openshelf_os.scale_manager import (
+from openshelf_os.iobox.scale_manager import (
     SCALE_OCCUPIED_THRESHOLD_GRAMS,
     SCALE_STATUS_FRESH_SECONDS,
     SCALE_ZERO_ON_SCAN_TIMEOUT_SECONDS,

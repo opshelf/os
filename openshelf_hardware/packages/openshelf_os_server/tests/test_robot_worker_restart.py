@@ -11,7 +11,7 @@ from httpx import AsyncClient
 
 from hardware.gpio.manager import GpioManager
 from openshelf_os.robot.worker import RobotWorker
-from openshelf_os.scale_manager import DisabledScaleManager
+from openshelf_os.iobox.scale_manager import DisabledScaleManager
 
 
 class GpioRobot:

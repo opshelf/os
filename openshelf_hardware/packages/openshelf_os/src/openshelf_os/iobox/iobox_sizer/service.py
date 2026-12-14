@@ -10,12 +10,12 @@ import cv2
 from hardware.tof import ToFReading, ToFSensorBus
 from hardware.uvc_camera import UvcCamera
 from openshelf_os.config.models import IOBoxSizerConfig
-from openshelf_os.iobox_sizer.models import (
+from openshelf_os.iobox.iobox_sizer.models import (
     IOBoxSizerDimensions,
     IOBoxSizerMeasurement,
     IOBoxSizerToFReading,
 )
-from openshelf_os.iobox_sizer.vision import detect_object
+from openshelf_os.iobox.iobox_sizer.vision import detect_object
 
 logger = logging.getLogger(__name__)
 

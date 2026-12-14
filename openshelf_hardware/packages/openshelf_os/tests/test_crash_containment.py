@@ -12,13 +12,13 @@ from hardware.exceptions import MotorError as HardwareMotorError
 
 from openshelf_os.common import AxisCoordinate
 from openshelf_os.exceptions import MovementError
-from openshelf_os.iobox import IOBox
+from openshelf_os.iobox.iobox import IOBox
 from openshelf_os.robot.commands import InitializeCommand, RetrieveItemCommand
 from openshelf_os.robot.core import Robot
 from openshelf_os.robot.status import RobotCommandSuccessful
 from openshelf_os.robot.worker import RESET_REQUIRED_CODE, TRAY_ON_TOOL_CODE, RobotWorker, axis_named_in
 from openshelf_os.tool import TOOL_AXES, Tool
-from openshelf_os.scale_manager import DisabledScaleManager
+from openshelf_os.iobox.scale_manager import DisabledScaleManager
 
 LOCATION = {"side": "front_module", "shelf_idx": 0, "cell_idx": 0}
 

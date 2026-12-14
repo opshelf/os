@@ -6,7 +6,7 @@ from unittest.mock import patch, MagicMock, AsyncMock
 
 from openshelf_os.exceptions import MotorError
 from openshelf_os.fridge import FridgeSafetyError
-from openshelf_os.iobox import IOBox
+from openshelf_os.iobox.iobox import IOBox
 
 
 def _mock_settings():

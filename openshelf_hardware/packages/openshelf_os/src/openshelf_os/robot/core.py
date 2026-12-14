@@ -32,7 +32,7 @@ from hardware.scale.scale_configs import (
     ScaleReading,
 )
 from openshelf_os.cabinet import Cabinet
-from openshelf_os.scale_manager import (
+from openshelf_os.iobox.scale_manager import (
     SCALE_OCCUPIED_THRESHOLD_GRAMS,
     DisabledScaleManager,
     ScaleManager,
@@ -82,7 +82,7 @@ from openshelf_os.motion_invariants import (
     report_invariant,
 )
 from openshelf_os.fridge import DemoFridge
-from openshelf_os.iobox import IOBox
+from openshelf_os.iobox.iobox import IOBox
 from openshelf_os.operating_mode import should_enable_demo_features
 from openshelf_os.robot.commands import (
     RobotCommands,

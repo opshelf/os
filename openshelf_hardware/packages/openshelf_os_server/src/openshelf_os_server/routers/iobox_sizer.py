@@ -20,7 +20,7 @@ from openshelf_os_server.settings import get_root_config, update_root_config
 from openshelf_os_server.errors import api_error
 from .auth_deps import get_current_user, require_permissions
 
-from openshelf_os.iobox_sizer.models import IOBoxSizerMeasurement
+from openshelf_os.iobox.iobox_sizer.models import IOBoxSizerMeasurement
 from openshelf_os.common import IOBoxSizerCameraConfig
 
 class SizerStatusResponse(BaseModel):

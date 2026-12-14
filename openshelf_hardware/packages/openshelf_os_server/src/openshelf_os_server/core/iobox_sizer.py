@@ -10,8 +10,8 @@ from sqlalchemy import select
 from hardware.tof import ToFSensorBus
 from hardware.uvc_camera import UvcCamera
 from openshelf_os.config.models import IOBoxSizerConfig
-from openshelf_os.iobox_sizer.models import IOBoxSizerMeasurement
-from openshelf_os.iobox_sizer.service import IOBoxSizerService
+from openshelf_os.iobox.iobox_sizer.models import IOBoxSizerMeasurement
+from openshelf_os.iobox.iobox_sizer.service import IOBoxSizerService
 from openshelf_os.runtime_state import RuntimeStatePaths
 from openshelf_os_server.core.camera import init_sizer_camera_manager, unregister_camera_manager
 from openshelf_os_server.database.models import Item, ItemSizerMeasurement

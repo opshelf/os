@@ -14,7 +14,7 @@ from hardware.motor import Motor
 from openshelf_os.common import load_config_file
 from openshelf_os.config.motor_models import MotorName
 from openshelf_os.exceptions import ConfigError, IOBoxError, IODoorClearanceError, MotorError
-from openshelf_os.scale_manager import DisabledScaleManager, ScaleManager
+from openshelf_os.iobox.scale_manager import DisabledScaleManager, ScaleManager
 
 DOOR_LIMIT_ALARM_CODE = 32
 DOOR_HOME_VERIFY_TOLERANCE_MM = 1.0
@@ -24,7 +24,7 @@ DOOR_ZERO_POSITION_TOLERANCE_MM = 0.01
 # or 2 s when the drive dropped the frame, at the end of every IO cycle while Z carried a tray.
 DOOR_HOME_TRIP_HOLD_S = 0.8
 
-
+LOG = logging.getLogger(__name__).getChild("IOBox")
 def _create_motor_if_enabled(
     controller: Controller,
     motors: c.Motors,

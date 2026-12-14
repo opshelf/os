@@ -27,7 +27,7 @@ from openshelf_os.robot.status import RobotCommandError
 from openshelf_os.robot.worker import RobotWorker
 from openshelf_os.storage import StorageModuleCellLocation, StorageModuleSide
 from openshelf_os.tool import Tool
-from openshelf_os.scale_manager import DisabledScaleManager
+from openshelf_os.iobox.scale_manager import DisabledScaleManager
 
 
 def _robot(*, invariants: MotionInvariants, weight_grams: float = 0.0) -> tuple[Robot, list[str]]:
