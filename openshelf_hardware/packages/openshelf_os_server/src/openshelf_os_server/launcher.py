@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import copy
 import os
 
 import uvicorn
@@ -26,15 +27,23 @@ def bootstrap_runtime_state() -> None:
     ensure_mode_workspace()
 
 
+def uvicorn_log_config() -> dict:
+    log_config = copy.deepcopy(uvicorn.config.LOGGING_CONFIG)
+    log_config["loggers"]["uvicorn.access"]["level"] = "ERROR"
+    # uvicorn applies this dict after configure_logging, so the WARNING set there would be undone:
+    # at INFO it prints every WebSocket handshake with its query string, auth tokens included.
+    log_config["loggers"]["uvicorn.error"]["level"] = "WARNING"
+    log_config["loggers"]["watchfiles"] = {"level": "ERROR"}
+    return log_config
+
+
 def start() -> None:
     # Fork the production runtime state before serving, and keep uvicorn's
     # reloader parent from importing openshelf_os_server.main (which would
     # otherwise load FastAPI, SQLAlchemy, Sentry, and every router twice).
     bootstrap_runtime_state()
 
-    log_config = uvicorn.config.LOGGING_CONFIG
-    log_config["loggers"]["uvicorn.access"]["level"] = "ERROR"
-    log_config["loggers"]["watchfiles"] = {"level": "ERROR"}
+    log_config = uvicorn_log_config()
 
     reload_enabled = os.environ.get("UVICORN_RELOAD", "false").lower() == "true"
     reload_dirs = None
