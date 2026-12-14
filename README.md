@@ -193,6 +193,10 @@ docker compose -f docker-compose.yml logs -f api
 docker compose -f docker-compose.yml logs -f dev_ui
 ```
 
+`docker logs` holds only the current api container (5 x 10 MB), and each recreate (every deploy) drops it. the api also keeps a persistent copy of the same JSON lines in `openshelf_hardware/data/api_log/api-<UTC hour>-<boot id>.jsonl`: fsynced every 5 s, 1 GiB in all with earlier boots pruned first, about ten days of continuous cycling. on a device, read history across deploys and reboots with `cat openshelf_hardware/data/api_log/api-*.jsonl | grep ...`. it lacks plain `print()` output and crash tracebacks written straight to stderr, which only `docker logs` has. lines carry `timestamp` (ISO, UTC), not `asctime`.
+
+the api logs at INFO. for a tracing session, add `LOG_LEVEL=DEBUG` to the checkout `.env` and recreate the api container (`./remote <device> -c api:restart` on a device); remove it afterwards.
+
 in development mode, api source under `openshelf_hardware/packages/*/src` and ui source under `dev_ui/src` are bind-mounted into the containers. the overlay does not mount `scripts/` or the test directories, so a one-off container that needs a script needs its own `-v` for the scripts (see the `migrate_config.py` docker example below).
 
 dependency changes, dockerfile changes, or mode switches across the development/non-development boundary need a rebuild on laptops:
