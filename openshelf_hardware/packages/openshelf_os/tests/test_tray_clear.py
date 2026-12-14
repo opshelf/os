@@ -153,11 +153,7 @@ def expected(lip: str, platform: str, shelf: str) -> tuple[str, str]:
     if platform in ("too_weak", "not_calibrated"):
         if (lip, shelf) == ("enforce", "clear"):
             return ("clear", "lip_continuous")
-        return (
-            ("unknown", "platform_unjudged")
-            if platform == "too_weak"
-            else PLATFORM[platform]
-        )
+        return PLATFORM[platform]
     if lip == "enforce" and shelf == "unknown":
         return SHELF["unknown"]
     return PLATFORM["clear"]

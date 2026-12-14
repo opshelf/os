@@ -808,10 +808,12 @@ class TrayClearCheck(BaseModel):
     # picture, so a different pose relearns them.
     learned_pose: dict[str, float] = Field(default_factory=dict)
     # Platform bins each cell's own background hides (a shelf peg standing behind the edge), noted
-    # on its first clear place and left out of its later ones; with the lip enforced a cell can
-    # learn more, and those apply only while it stays enforced. Keyed by the place coordinate.
-    # Clear it before running an older build, which applies every entry whatever the lip's mode.
+    # on its first clear place (none when it hid more than four) and left out of its later ones,
+    # in every lip mode. Keyed by the place coordinate.
     cell_weak_bins: dict[str, list[int]] = Field(default_factory=dict)
+    # Further bins a cell's background hides, learned only under an enforced lip (a lit shelf
+    # below can hide the whole edge) and applied only while the lip stays enforced.
+    cell_lip_bins: dict[str, list[int]] = Field(default_factory=dict)
     roi_x0: float = Field(default=0.27, ge=0, lt=1)
     roi_x1: float = Field(default=0.76, gt=0, le=1)
     bins: int = Field(default=24, ge=4, le=128)

@@ -613,7 +613,7 @@ async def test_an_enforced_lip_lets_a_lit_cell_learn_its_background_and_still_st
     first = await place_at(camera, cell, lit_below(80))
     assert (first.verdict, first.details["reason"]) == ("clear", "platform_unconfirmed")
     await place_at(camera, cell, lit_below(81))
-    assert len(camera.cfg.cell_weak_bins[cell]) > tray_clear.MAX_CELL_WEAK_BINS
+    assert len(camera.cfg.cell_lip_bins[cell]) > tray_clear.MAX_CELL_WEAK_BINS
     later = await place_at(camera, cell, lit_below(82))
     assert (later.verdict, later.details["reason"]) == ("clear", "lip_continuous")
 
@@ -636,13 +636,13 @@ async def test_a_waiting_cell_confirms_only_a_matching_background(camera, monkey
     await place_at(camera, cell, pegged(shelf_view(90), list(range(0, 12))))
     await place_at(camera, cell, shelf_view(91))
     await place_at(camera, cell, pegged(shelf_view(92), list(range(0, 12))))
-    assert cell not in camera.cfg.cell_weak_bins or not camera.cfg.cell_weak_bins[cell]
+    assert cell not in camera.cfg.cell_lip_bins
 
     await place_at(camera, cell, pegged(shelf_view(93), list(range(12, 24))))
-    assert len(camera.cfg.cell_weak_bins.get(cell, [])) <= tray_clear.MAX_CELL_WEAK_BINS
+    assert cell not in camera.cfg.cell_lip_bins
 
     await place_at(camera, cell, pegged(shelf_view(94), list(range(12, 24))))
-    assert camera.cfg.cell_weak_bins[cell] == list(range(12, 24))
+    assert camera.cfg.cell_lip_bins[cell] == list(range(12, 24))
 
 
 @pytest.mark.asyncio
@@ -705,3 +705,63 @@ async def test_a_place_with_a_tray_in_either_look_teaches_the_cell_nothing(
 
     assert outcome.details["looks"] == ["blocked", "clear"]
     assert cell not in tray_clear._cell_pending
+
+
+@pytest.mark.asyncio
+async def test_a_platform_that_stops_judging_with_the_lip_in_shadow_reports_itself_inactive(
+    camera,
+):
+    """Re-check: a live min_contrast raise left the platform unable to judge any cell; with the
+    lip in shadow nothing else judges, so the check must report itself inactive, as on main."""
+    await learned_machine(camera)
+    camera.cfg = camera.cfg.model_copy(
+        update={"min_contrast": max(camera.cfg.edge_contrast) / 2 + 1}
+    )
+
+    for i in range(tray_clear.INACTIVE_AFTER):
+        outcome = await place_at(camera, f"1:{i}:13", shelf_view(300 + i))
+        assert (outcome.verdict, outcome.details["reason"]) == (
+            "unknown",
+            "calibration_too_weak",
+        )
+    assert health(camera) == ("failed", "tray_clear_inactive")
+
+
+@pytest.mark.asyncio
+async def test_a_first_place_hiding_many_bins_freezes_the_cell_fully_judged(camera):
+    """Re-check repro at 0:314:36: a first clear place hiding 5 bins must freeze the cell with
+    none, so a later place hiding 4 does not teach it and 7 hidden bins still block."""
+    camera.cfg = TrayClearCheck(
+        mode="enforce", shelf_lip_check="off", min_coverage=0.75
+    )
+    tray_clear.register_health()
+    for seed in range(tray_clear.LEARN_FRAMES):
+        await place(camera, shelf_view(seed))
+    cell = "0:314:36"
+
+    await place_at(camera, cell, pegged(shelf_view(70), [3, 6, 9, 12, 15]))
+    await place_at(camera, cell, pegged(shelf_view(71), [3, 6, 9, 12]))
+    assert camera.cfg.cell_weak_bins[cell] == []
+
+    hidden = await place_at(
+        camera, cell, pegged(shelf_view(72), [3, 6, 9, 12, 15, 18, 21])
+    )
+    assert (hidden.verdict, hidden.enforce) == ("blocked", True)
+
+
+@pytest.mark.asyncio
+async def test_back_in_shadow_a_cell_keeps_the_pegs_its_first_place_taught(
+    camera, monkeypatch
+):
+    """Re-check: leaving an enforced lip dropped all of a cell's bins, its first place's pegs too,
+    and the cell false-stopped on them from then on (the F:3:0 class)."""
+    monkeypatch.setattr(tray_clear, "_cell_pending", {})
+    await learned_machine(camera, shelf_lip_check="enforce")
+    cell = "0:314:36"
+    await place_at(camera, cell, pegged(shelf_view(73), [7, 17]))
+    assert camera.cfg.cell_weak_bins[cell] == [7, 17]
+
+    camera.cfg = camera.cfg.model_copy(update={"shelf_lip_check": "shadow"})
+    pegs = await place_at(camera, cell, pegged(shelf_view(74), [5, 7, 11, 17]))
+
+    assert (pegs.verdict, pegs.enforce) == ("clear", True)

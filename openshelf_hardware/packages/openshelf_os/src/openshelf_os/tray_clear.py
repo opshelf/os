@@ -385,10 +385,9 @@ def judge(
     ):
         # The platform cannot judge here (this cell's background, or a cabinet whose cells keep
         # the edge from learning): an enforced lip that read the place clear has judged it.
+        # Otherwise nothing has, and the place stays unknown for what it is.
         if shelf.verdict == "clear" and lip == "enforce":
             platform.verdict, platform.reason = "clear", "lip_continuous"
-        elif platform.reason == "calibration_too_weak":
-            platform.reason = "platform_unjudged"
         return platform
     if lip == "enforce" and platform.verdict == "clear" and shelf.verdict == "unknown":
         platform.verdict, platform.reason = "unknown", shelf.reason
