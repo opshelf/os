@@ -350,11 +350,12 @@ def judge(
 
     The lip catches a tray on the tool as well as one standing proud of its cell, at every cell
     (every tray on the tool seen on three machines covered it entirely); the platform edge only
-    where the cabinet behind it stays dark, which a lit shelf below or ambient light undo. So a
-    platform block the judged lip reads clear is unconfirmed, not a stop: the place teaches the
-    cell its background instead. Both blocked is a platform stop, whatever the lip's mode. A
-    platform the cell's background leaves too few bins to judge (`calibration_too_weak`) defers
-    to an enforced lip."""
+    where the cabinet behind it stays dark, which a lit shelf below or ambient light undo. So with
+    the lip enforced, a platform block the lip reads clear is unconfirmed, not a stop: the lip has
+    judged the place, and it teaches the cell its background. A lip in shadow judges nothing, so
+    there a platform block stays a stop, as without the lip. Both blocked is a platform stop
+    whatever the lip's mode. A platform the cell's background, or a cabinet that keeps the edge
+    from learning, leaves unable to judge defers to an enforced lip."""
     platform = score(gray, cfg, ignore)
     if lip == "off":
         return platform
@@ -375,10 +376,8 @@ def judge(
             lip=shelf,
         )
     if platform.verdict == "blocked":
-        if shelf.verdict == "clear":
-            # An enforced lip has judged the place; in shadow nothing has.
-            platform.verdict = "clear" if lip == "enforce" else "unknown"
-            platform.reason = "platform_unconfirmed"
+        if shelf.verdict == "clear" and lip == "enforce":
+            platform.verdict, platform.reason = "clear", "platform_unconfirmed"
         return platform
     if platform.verdict == "unknown" and platform.reason in (
         "calibration_too_weak",

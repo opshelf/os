@@ -83,10 +83,14 @@ def check_config() -> Any:
 # weak bins on a clear place is noted with none, so a dragged tray is never learned as background.
 MAX_CELL_WEAK_BINS = 4
 _NEUTRAL_REASONS = ("learning", "platform_unconfirmed", "platform_unjudged")
-# Health reports the check as partly protecting once over this share of cells, out of at least
-# PARTIAL_MIN_CELLS, leave the platform too few bins and the lip is not enforced to cover them.
-PARTIAL_SHARE = 0.2
+# With the lip enforced, health reports the platform as lost once over this share of cells, out
+# of at least PARTIAL_MIN_CELLS, leave it too few bins: more than a cabinet's own shelves explain
+# (a third on LB4a-6), the mark of a knocked camera or a stale edge. The lip still guards them.
+PARTIAL_SHARE = 0.5
 PARTIAL_MIN_CELLS = 10
+# A second unconfirmed place confirms a cell's background only when its failing bins match the
+# first one's this closely (Jaccard index): a background repeats, a tray does not.
+PENDING_MATCH = 0.7
 # A cell's first platform bins, from a place the lip read clear but the platform did not, until a
 # second such place confirms which of them are the cell's own background.
 _cell_pending: dict[str, set[int]] = {}
@@ -138,8 +142,7 @@ def _report_health() -> None:
         cells = len(cfg.cell_weak_bins)
         unjudged = _unjudged_cells(cfg)
         if (
-            cfg.mode == "enforce"
-            and cfg.shelf_lip_check != "enforce"
+            cfg.shelf_lip_check == "enforce"
             and cells >= PARTIAL_MIN_CELLS
             and unjudged > PARTIAL_SHARE * cells
         ):
@@ -328,8 +331,13 @@ async def check_now(
     started = time.monotonic()
     after = started if after is None else after
     lip_mode = _lip_mode(cfg, "place" if shelf_lip is True else source)
+    weak = cfg.cell_weak_bins.get(cell, ()) if cell is not None else ()
+    # Only an enforced lip covers a cell its background blinds; otherwise a cell keeps no more
+    # weak bins than a clean first place teaches, so the platform still judges it.
     ignore = (
-        frozenset(cfg.cell_weak_bins.get(cell, ())) if cell is not None else frozenset()
+        frozenset(weak)
+        if lip_mode == "enforce" or len(weak) <= MAX_CELL_WEAK_BINS
+        else frozenset()
     )
     details: dict[str, Any] = {"source": source, "phase": phase, "mode": cfg.mode}
     try:
@@ -368,11 +376,18 @@ async def check_now(
                     second.gray, cfg, lip=lip_mode, ignore=ignore
                 )
                 looks.append(second_score.verdict)
-                # A second look tripped only by a shadow lip still overrules a platform stop.
-                if second_score.verdict != "blocked" or (
-                    _stops(cfg, final, lip_mode)
-                    and not _stops(cfg, second_score, lip_mode)
-                ):
+                first_stops = _stops(cfg, final, lip_mode)
+                second_stops = _stops(cfg, second_score, lip_mode)
+                if second_score.verdict != "blocked":
+                    # The lip losing the tray in the second look does not clear a platform that
+                    # still blocks: an unconfirmed second look keeps a stopping first one.
+                    if not (
+                        first_stops and second_score.reason == "platform_unconfirmed"
+                    ):
+                        shown, final = second, second_score
+                elif first_stops != second_stops:
+                    # Both looks blocked: a platform block that went away in the second look (a
+                    # shadow lip alone still blocking) clears the stop; one that appeared takes it.
                     shown, final = second, second_score
         details.update(final.summary())
         details.update(
@@ -474,10 +489,13 @@ async def check_after_place(
         logger.warning("tray_clear_check", **details)
         outcome = TrayClearOutcome("unknown", cfg.mode == "enforce", details)
     learning = is_calibrated(cfg) is False
-    if learning is False and outcome.verdict != "blocked" and cell is not None:
+    # A frame that tripped either check, in either look, never teaches either one.
+    teaches = outcome.verdict != "blocked" and "blocked" not in (
+        outcome.details.get("looks") or ()
+    )
+    if learning is False and teaches and cell is not None:
         _note_cell(cell, outcome, cfg)
-    # A frame that tripped either check never teaches either one.
-    if outcome.gray is not None and outcome.verdict != "blocked":
+    if outcome.gray is not None and teaches:
         if learning:
             await _learn_platform(outcome, cfg)
         if cfg.shelf_lip_check != "off" and tray_clear.lip_calibrated(cfg) is False:
@@ -487,6 +505,8 @@ async def check_after_place(
         if outcome.verdict == "blocked":
             logger.warning("tray_left_on_tool_would_trip", **outcome.details)
         _spawn(_shadow_late_look(retracted_at, outcome, phase, cell))
+    # Mode, lip mode and the cells' backgrounds all feed health; re-read them every place.
+    _report_health()
     return outcome
 
 
@@ -494,36 +514,36 @@ def _note_cell(cell: str, outcome: TrayClearOutcome, cfg: Any) -> None:
     """Learn the platform bins a cell's own background hides (a shelf peg behind the edge, the
     lit cabinet below on an irregularly spaced shelf, ambient light), never a tray.
 
-    With the shelf lip learned, only places the lip reads clear teach: it blocks on a tray on the
-    tool as well as one standing proud. A cell's clean first place teaches up to
-    MAX_CELL_WEAK_BINS at once. A place the platform did not pass waits for a second one, and the
-    bins that failed both times join the cell's background, however many; a cell already known
-    keeps growing that way when its light changes. Without the lip, only a clean first place
-    teaches, and at most MAX_CELL_WEAK_BINS."""
+    A cell's clean first place teaches up to MAX_CELL_WEAK_BINS at once, as without the lip. Only
+    an enforced lip, which has judged a place the platform blocked as clear, teaches more: such
+    a place waits for a second one whose failing bins match it, and those join the cell's
+    background, however many; a cell already known keeps growing that way when its light
+    changes. A clean place at the cell drops a waiting one: what it saw is gone."""
     known = cell in cfg.cell_weak_bins
     bad = {int(b) for b in outcome.details.get("bad_bins") or []}
     lip = outcome.details.get("lip") or {}
-    if cfg.shelf_lip_check != "off" and tray_clear.lip_calibrated(cfg):
-        if lip.get("verdict") != "clear":
+    unconfirmed = outcome.details.get("reason") == "platform_unconfirmed"
+    lip_judges = cfg.shelf_lip_check == "enforce" and tray_clear.lip_calibrated(cfg)
+    if unconfirmed is False:
+        _cell_pending.pop(cell, None)
+        if outcome.verdict != "clear" or known or len(bad) > MAX_CELL_WEAK_BINS:
             return
-        unconfirmed = outcome.details.get("reason") == "platform_unconfirmed"
-        if outcome.verdict == "clear" and unconfirmed is False:
-            if known or len(bad) > MAX_CELL_WEAK_BINS:
-                return
-            weak = bad
-        elif unconfirmed is False:
+        if tray_clear.lip_calibrated(cfg) and lip.get("verdict") not in (None, "clear"):
             return
-        elif cell not in _cell_pending:
+        weak = bad
+    elif lip_judges is False or lip.get("verdict") != "clear":
+        return
+    else:
+        first = _cell_pending.get(cell)
+        if (
+            first is None
+            or len(first | bad) == 0
+            or (len(first & bad) / len(first | bad) < PENDING_MATCH)
+        ):
             _cell_pending[cell] = bad
             return
-        else:
-            weak = set(cfg.cell_weak_bins.get(cell, ())) | (
-                _cell_pending.pop(cell) & bad
-            )
-    elif outcome.verdict == "clear" and known is False:
-        weak = bad if len(bad) <= MAX_CELL_WEAK_BINS else set()
-    else:
-        return
+        del _cell_pending[cell]
+        weak = set(cfg.cell_weak_bins.get(cell, ())) | (first & bad)
 
     def apply(draft: Any) -> None:
         draft.robot.tool.tray_clear_check.cell_weak_bins = {
@@ -534,7 +554,6 @@ def _note_cell(cell: str, outcome: TrayClearOutcome, cfg: Any) -> None:
     update_root_config(apply)
     if weak:
         logger.info("tray_clear_cell_weak_bins", cell=cell, bins=sorted(weak))
-    _report_health()
 
 
 def _unjudged_cells(cfg: Any) -> int:

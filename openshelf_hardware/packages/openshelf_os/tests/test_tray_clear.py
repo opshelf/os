@@ -121,3 +121,68 @@ def test_the_lip_passes_on_a_shelf_lower_in_the_picture_with_a_label_and_an_empt
     frame[int(0.20 * HEIGHT) : lip - 4, int(0.22 * WIDTH) : int(0.33 * WIDTH)] = 150
 
     assert tray_clear.judge(frame, shelf, lip="enforce").verdict == "clear"
+
+
+PLATFORM = {
+    "clear": ("clear", "edge_continuous"),
+    "blocked": ("blocked", "edge_interrupted"),
+    "too_weak": ("unknown", "calibration_too_weak"),
+    "not_calibrated": ("unknown", "not_calibrated"),
+}
+SHELF = {
+    "clear": ("clear", "lip_continuous"),
+    "blocked": ("blocked", "lip_interrupted"),
+    "unknown": ("unknown", "lip_not_found"),
+}
+
+
+def expected(lip: str, platform: str, shelf: str) -> tuple[str, str]:
+    """Who decides a place: the platform alone without the lip; with it, both blocked is a
+    platform stop, a lip block is the lip's, and only an enforced lip judges a place the
+    platform blocked alone or cannot judge."""
+    if lip == "off":
+        return PLATFORM[platform]
+    if shelf == "blocked":
+        return PLATFORM["blocked"] if platform == "blocked" else SHELF["blocked"]
+    if platform == "blocked":
+        return (
+            ("clear", "platform_unconfirmed")
+            if (lip, shelf) == ("enforce", "clear")
+            else PLATFORM["blocked"]
+        )
+    if platform in ("too_weak", "not_calibrated"):
+        if (lip, shelf) == ("enforce", "clear"):
+            return ("clear", "lip_continuous")
+        return (
+            ("unknown", "platform_unjudged")
+            if platform == "too_weak"
+            else PLATFORM[platform]
+        )
+    if lip == "enforce" and shelf == "unknown":
+        return SHELF["unknown"]
+    return PLATFORM["clear"]
+
+
+@pytest.mark.parametrize("lip", ["off", "shadow", "enforce"])
+@pytest.mark.parametrize("platform", list(PLATFORM))
+@pytest.mark.parametrize("shelf", list(SHELF))
+def test_judge_decides_every_combination_of_platform_lip_and_lip_mode(
+    monkeypatch, lip, platform, shelf
+):
+    """The decision table of what stops a place, the safety core of the check."""
+    monkeypatch.setattr(
+        tray_clear,
+        "score",
+        lambda gray, cfg, ignore=frozenset(): tray_clear.TrayClearScore(
+            *PLATFORM[platform]
+        ),
+    )
+    monkeypatch.setattr(
+        tray_clear,
+        "score_lip",
+        lambda gray, cfg: tray_clear.TrayClearScore(*SHELF[shelf]),
+    )
+
+    result = tray_clear.judge(np.zeros((4, 4), np.uint8), TrayClearCheck(), lip=lip)
+
+    assert (result.verdict, result.reason) == expected(lip, platform, shelf)

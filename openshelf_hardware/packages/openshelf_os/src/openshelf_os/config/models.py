@@ -794,7 +794,11 @@ class TrayClearCheck(BaseModel):
     edge_contrast: list[float] = Field(default_factory=list)
     # Also require the shelf's front lip to run unbroken: a tray standing proud of its cell hangs
     # over it without reaching the platform. Its rows and strengths are learned like the edge's.
-    # Its own mode, capped by `mode`: shadow logs a lip trip without stopping the robot.
+    # Its own mode, capped by `mode`. shadow: a lip trip is logged, never stops, and the platform
+    # decides exactly as without the lip. enforce: a lip trip stops; a platform block the lip
+    # reads clear is judged clear (a lit shelf below or ambient light can hide the edge, never a
+    # tray, which covers the lip) and teaches the cell its background; and the lip judges cells
+    # whose platform cannot. A tray on the tool blocks both and stops in either mode.
     shelf_lip_check: InvariantMode = Field(default="shadow")
     lip_top_rows: list[float] = Field(default_factory=list)
     lip_top_contrast: list[float] = Field(default_factory=list)
@@ -804,7 +808,9 @@ class TrayClearCheck(BaseModel):
     # picture, so a different pose relearns them.
     learned_pose: dict[str, float] = Field(default_factory=dict)
     # Platform bins each cell's own background hides (a shelf peg standing behind the edge), noted
-    # on its first clear place and left out of its later ones. Keyed by the place coordinate.
+    # on its first clear place and left out of its later ones; with the lip enforced a cell can
+    # learn more, and those apply only while it stays enforced. Keyed by the place coordinate.
+    # Clear it before running an older build, which applies every entry whatever the lip's mode.
     cell_weak_bins: dict[str, list[int]] = Field(default_factory=dict)
     roi_x0: float = Field(default=0.27, ge=0, lt=1)
     roi_x1: float = Field(default=0.76, gt=0, le=1)
