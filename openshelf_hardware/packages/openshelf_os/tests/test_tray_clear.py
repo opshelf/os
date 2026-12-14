@@ -136,34 +136,31 @@ SHELF = {
 }
 
 
-def expected(lip: str, platform: str, shelf: str) -> tuple[str, str]:
-    """Who decides a place: the platform alone without the lip; with it, both blocked is a
-    platform stop, a lip block is the lip's, and only an enforced lip judges a place the
-    platform blocked alone or cannot judge."""
-    if lip == "off":
-        return PLATFORM[platform]
-    if shelf == "blocked":
-        return PLATFORM["blocked"] if platform == "blocked" else SHELF["blocked"]
-    if platform == "blocked":
-        return (
-            ("clear", "platform_unconfirmed")
-            if (lip, shelf) == ("enforce", "clear")
-            else PLATFORM["blocked"]
-        )
-    if platform in ("too_weak", "not_calibrated"):
-        if (lip, shelf) == ("enforce", "clear"):
+def expected(lip: str, platform: str, shelf: str, surface: bool) -> tuple[str, str]:
+    """An enforced lip that reads the place clear clears it, a platform block only while the
+    platform's surface still looks empty; everything else decides as before the lip could clear
+    anything: the platform first, then a lip trip."""
+    if lip == "enforce" and shelf == "clear":
+        if platform == "blocked":
+            return ("clear", "platform_unconfirmed") if surface else PLATFORM["blocked"]
+        if platform in ("too_weak", "not_calibrated"):
             return ("clear", "lip_continuous")
         return PLATFORM[platform]
-    if lip == "enforce" and shelf == "unknown":
+    if lip == "off" or platform == "blocked":
+        return PLATFORM[platform]
+    if shelf == "blocked":
+        return SHELF["blocked"]
+    if lip == "enforce" and platform == "clear" and shelf == "unknown":
         return SHELF["unknown"]
-    return PLATFORM["clear"]
+    return PLATFORM[platform]
 
 
 @pytest.mark.parametrize("lip", ["off", "shadow", "enforce"])
 @pytest.mark.parametrize("platform", list(PLATFORM))
 @pytest.mark.parametrize("shelf", list(SHELF))
+@pytest.mark.parametrize("surface", [True, False])
 def test_judge_decides_every_combination_of_platform_lip_and_lip_mode(
-    monkeypatch, lip, platform, shelf
+    monkeypatch, lip, platform, shelf, surface
 ):
     """The decision table of what stops a place, the safety core of the check."""
     monkeypatch.setattr(
@@ -179,6 +176,8 @@ def test_judge_decides_every_combination_of_platform_lip_and_lip_mode(
         lambda gray, cfg: tray_clear.TrayClearScore(*SHELF[shelf]),
     )
 
+    monkeypatch.setattr(tray_clear, "surface_matches", lambda gray, cfg: surface)
+
     result = tray_clear.judge(np.zeros((4, 4), np.uint8), TrayClearCheck(), lip=lip)
 
-    assert (result.verdict, result.reason) == expected(lip, platform, shelf)
+    assert (result.verdict, result.reason) == expected(lip, platform, shelf, surface)

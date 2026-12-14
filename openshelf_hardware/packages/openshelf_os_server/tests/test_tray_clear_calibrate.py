@@ -46,6 +46,11 @@ def camera(monkeypatch):
 
     monkeypatch.setattr(tray_clear, "get_init_tracker", lambda: tracker)
     monkeypatch.setattr(tray_clear, "_learning", deque(maxlen=tray_clear.LEARN_FRAMES))
+    monkeypatch.setattr(tray_clear, "_lip_cleared", deque(maxlen=60))
+    monkeypatch.setattr(tray_clear, "_platform_lost_shown", False)
+    monkeypatch.setattr(
+        tray_clear, "_surface_learning", deque(maxlen=tray_clear.LEARN_FRAMES)
+    )
     monkeypatch.setattr(tray_clear, "_unknown_streak", 0)
     monkeypatch.setattr(tray_clear, "_inactive", False)
     monkeypatch.setattr(tray_clear, "_registered", False)
@@ -453,9 +458,6 @@ async def test_the_lip_learns_and_stops_a_tray_where_the_cells_keep_the_platform
 
     assert tray_clear.is_calibrated(camera.cfg) is False
     assert tray_clear.tray_clear.lip_calibrated(camera.cfg)
-    # The enforced lip judges the places the platform cannot: the check is not inactive.
-    assert (await place(camera, shelf_view(299))).verdict == "clear"
-    assert health(camera)[1] != "tray_clear_inactive"
     camera.frames = [shelf_view(300, proud=True), shelf_view(301, proud=True)]
     outcome = await tray_clear.check_after_place(0.0, "place")
     assert (outcome.verdict, outcome.details["reason"], outcome.enforce) == (
@@ -570,198 +572,167 @@ async def learned_machine(camera, **settings):
         await place(camera, shelf_view(seed))
     assert tray_clear.is_calibrated(camera.cfg)
     assert tray_clear.tray_clear.lip_calibrated(camera.cfg)
+    if camera.cfg.shelf_lip_check == "enforce":
+        # The empty platform's surface, learned from places the platform judged clear.
+        for seed in range(tray_clear.LEARN_FRAMES):
+            await place(camera, shelf_view(40 + seed))
+        assert len(camera.cfg.platform_surface) == camera.cfg.bins
 
 
-async def place_at(camera, cell, frame):
-    camera.frames = [frame, frame]
+async def place_at(camera, cell, first, second=None):
+    camera.frames = [first, first if second is None else second]
     return await tray_clear.check_after_place(0.0, "place", cell)
 
 
 @pytest.mark.asyncio
-async def test_a_lip_in_shadow_never_teaches_a_cell_out_of_stopping_a_tray(
+async def test_an_enforced_lip_clears_a_lit_cell_but_never_a_tray_covering_the_lip(
     camera, monkeypatch
 ):
-    """Review blocker: with the lip in shadow (LB4a-9: enforce, min_coverage 0.75) a platform
-    block the lip did not share taught the cell its background without limit, and a tray on the
-    tool there stopped no more. A shadow lip judges nothing: the platform block stays a stop, as
-    without the lip, and the cell learns no more than a clean first place teaches."""
-    monkeypatch.setattr(tray_clear, "_cell_pending", {})
-    await learned_machine(camera, min_coverage=0.75)
+    """LB4a-6 false-tripped in enforce at 30 of 89 cells: their lit shelf below hides the platform
+    edge. An enforced lip that reads such a place clear clears it, and teaches the cell nothing.
+    A tray on the tool covers the lip too, and stops on the platform as before, whatever the lip
+    shows (a review found 691f4423 missing it at cells it had blinded)."""
+    monkeypatch.setattr(tray_clear, "_lip_cleared", deque(maxlen=60))
+    await learned_machine(camera, shelf_lip_check="enforce")
     cell = "1:500:860"
 
     for seed in (80, 81, 82):
         lit = await place_at(camera, cell, lit_below(seed))
-        assert (lit.verdict, lit.enforce) == ("blocked", True)
-    assert len(camera.cfg.cell_weak_bins.get(cell, [])) <= tray_clear.MAX_CELL_WEAK_BINS
+        assert (lit.verdict, lit.details["reason"]) == ("clear", "platform_unconfirmed")
+    assert cell not in camera.cfg.cell_weak_bins
 
     dragged = await place_at(camera, cell, on_the_tool(lit_below(83)))
-    assert (dragged.verdict, dragged.enforce) == ("blocked", True)
+    assert (dragged.verdict, dragged.details["reason"], dragged.enforce) == (
+        "blocked",
+        "edge_interrupted",
+        True,
+    )
 
 
 @pytest.mark.asyncio
-async def test_an_enforced_lip_lets_a_lit_cell_learn_its_background_and_still_stops_a_tray(
-    camera, monkeypatch
+async def test_a_lip_in_shadow_or_off_leaves_a_lit_cell_to_the_platform_as_before(
+    camera,
 ):
-    """LB4a-6 false-tripped in enforce at 30 of 89 cells with seated trays. With the lip enforced,
-    a platform block the lip reads clear is judged clear by the lip and teaches the cell its
-    background over two matching places; a tray on the tool there stops on the lip, and after
-    the lip goes back to shadow the cell's learned bins no longer blind the platform."""
-    monkeypatch.setattr(tray_clear, "_cell_pending", {})
-    await learned_machine(camera, shelf_lip_check="enforce")
-    cell = "1:500:860"
-
-    first = await place_at(camera, cell, lit_below(80))
-    assert (first.verdict, first.details["reason"]) == ("clear", "platform_unconfirmed")
-    await place_at(camera, cell, lit_below(81))
-    assert len(camera.cfg.cell_lip_bins[cell]) > tray_clear.MAX_CELL_WEAK_BINS
-    later = await place_at(camera, cell, lit_below(82))
-    assert (later.verdict, later.details["reason"]) == ("clear", "lip_continuous")
-
-    dragged = await place_at(camera, cell, on_the_tool(lit_below(83)))
-    assert (dragged.verdict, dragged.enforce) == ("blocked", True)
-
-    camera.cfg = camera.cfg.model_copy(update={"shelf_lip_check": "shadow"})
-    dragged = await place_at(camera, cell, on_the_tool(lit_below(84)))
-    assert (dragged.verdict, dragged.enforce) == ("blocked", True)
+    """Shadow is the fleet's setting: there the lip judges nothing and a lit cell stops as it did
+    before the lip could clear anything."""
+    await learned_machine(camera, min_coverage=0.75)
+    for lip in ("shadow", "off"):
+        camera.cfg = camera.cfg.model_copy(update={"shelf_lip_check": lip})
+        lit = await place_at(camera, "1:500:860", lit_below(90))
+        assert (lit.verdict, lit.enforce) == ("blocked", True)
 
 
 @pytest.mark.asyncio
-async def test_a_waiting_cell_confirms_only_a_matching_background(camera, monkeypatch):
-    """A first unconfirmed place waits for a second whose failing bins match it: a clean place
-    in between, or a different set of failing bins, does not confirm it."""
-    monkeypatch.setattr(tray_clear, "_cell_pending", {})
-    await learned_machine(camera, shelf_lip_check="enforce")
-    cell = "1:500:860"
-
-    await place_at(camera, cell, pegged(shelf_view(90), list(range(0, 12))))
-    await place_at(camera, cell, shelf_view(91))
-    await place_at(camera, cell, pegged(shelf_view(92), list(range(0, 12))))
-    assert cell not in camera.cfg.cell_lip_bins
-
-    await place_at(camera, cell, pegged(shelf_view(93), list(range(12, 24))))
-    assert cell not in camera.cfg.cell_lip_bins
-
-    await place_at(camera, cell, pegged(shelf_view(94), list(range(12, 24))))
-    assert camera.cfg.cell_lip_bins[cell] == list(range(12, 24))
+async def test_a_test_builds_blind_cells_read_as_fully_judged(camera):
+    """n30g30/tray-check-per-cell at 691f4423 (lb4a-6) stored whole-platform bins per cell in
+    cell_weak_bins. Loaded under a shadow or no lip, such a cell would judge nothing and let a
+    tray on the tool through; it must read as a cell with none."""
+    await learned_machine(camera)
+    legacy = {f"1:{i}:13": list(range(24)) for i in range(12)}
+    for lip in ("shadow", "off"):
+        camera.cfg = TrayClearCheck(
+            **{
+                **camera.cfg.model_dump(),
+                "cell_weak_bins": legacy,
+                "shelf_lip_check": lip,
+            }
+        )
+        assert set(map(len, camera.cfg.cell_weak_bins.values())) == {0}
+        dragged = await place_at(camera, "1:3:13", on_the_tool(shelf_view(91)))
+        assert (dragged.verdict, dragged.enforce) == ("blocked", True)
 
 
 @pytest.mark.asyncio
 async def test_a_second_look_the_lip_lost_keeps_a_stop_both_signals_gave(camera):
-    """Review: both blocked in the first look, then the lip clear but the platform still blocked
-    in the second, dropped the stop and seeded the cell's learning with the tray's bins."""
+    """Both blocked in the first look, then the enforced lip clear but the platform still blocked
+    in the second: the stop stands."""
     await learned_machine(camera, shelf_lip_check="enforce")
-    cell = "1:500:13"
-    camera.frames = [
-        on_the_tool(shelf_view(95)),
-        pegged(shelf_view(96), list(range(24))),
-    ]
 
-    outcome = await tray_clear.check_after_place(0.0, "place", cell)
+    outcome = await place_at(
+        camera, "1:500:13", on_the_tool(shelf_view(95)), lit_below(96)
+    )
 
     assert (outcome.verdict, outcome.enforce) == ("blocked", True)
     assert outcome.details["looks"] == ["blocked", "clear"]
-    assert cell not in tray_clear._cell_pending
-    assert cell not in camera.cfg.cell_weak_bins
 
 
 @pytest.mark.asyncio
-async def test_health_reports_a_platform_lost_at_most_cells_and_follows_the_lip_setting(
+async def test_health_reports_a_platform_the_lip_has_to_clear_at_most_places(
     camera, monkeypatch
 ):
-    """A knocked camera or a stale edge leaves the platform unable to judge most cells; with the
-    lip enforced that is learned per cell, so health must say so, from the places themselves,
-    and stop saying so once the lip is no longer what guards them."""
-    monkeypatch.setattr(tray_clear, "_cell_pending", {})
+    """A knocked camera or a stale edge leaves the platform failing nearly everywhere; with the
+    lip enforced the places still clear, so health must say so, and stop once the platform judges
+    again or the lip no longer clears for it."""
+    monkeypatch.setattr(tray_clear, "_lip_cleared", deque(maxlen=60))
     await learned_machine(camera, shelf_lip_check="enforce")
-    for i in range(4):
-        await place_at(camera, f"1:{i}:13", shelf_view(90 + i))
-    for i in range(7):
-        for seed in (0, 1):
-            await place_at(camera, f"1:{i}:860", lit_below(100 + 2 * i + seed))
+    for i in range(tray_clear.PLATFORM_LOST_MIN):
+        await place_at(camera, f"1:{i}:860", lit_below(100 + i))
     assert health(camera) == ("failed", "tray_clear_partial")
     assert camera.tracker.failed_components(degrading_only=True) == []
 
     camera.cfg = camera.cfg.model_copy(update={"shelf_lip_check": "shadow"})
-    await place_at(camera, "1:0:13", shelf_view(120))
+    await place_at(camera, "1:0:13", shelf_view(129))
+    assert health(camera) == ("ready", None)
+
+    camera.cfg = camera.cfg.model_copy(update={"shelf_lip_check": "enforce"})
+    for i in range(tray_clear.PLATFORM_LOST_MIN):
+        await place_at(camera, f"1:{i}:860", lit_below(150 + i))
+    assert health(camera) == ("failed", "tray_clear_partial")
+    for i in range(tray_clear.PLATFORM_LOST_MIN + 1):
+        await place_at(camera, f"1:{i}:13", shelf_view(130 + i))
     assert health(camera) == ("ready", None)
 
 
 @pytest.mark.asyncio
-async def test_a_place_with_a_tray_in_either_look_teaches_the_cell_nothing(
-    camera, monkeypatch
-):
-    """In shadow a first look with a tray on the tool stops nothing, so a second look the lip
-    reads clear wins the place; the tray's bins must not seed the cell's background."""
-    monkeypatch.setattr(tray_clear, "_cell_pending", {})
-    await learned_machine(camera, shelf_lip_check="enforce")
-    camera.cfg = camera.cfg.model_copy(update={"mode": "shadow"})
-    cell = "1:500:13"
-    camera.frames = [
-        on_the_tool(shelf_view(97)),
-        pegged(shelf_view(98), list(range(24))),
-    ]
-
-    outcome = await tray_clear.check_after_place(0.0, "place", cell)
-
-    assert outcome.details["looks"] == ["blocked", "clear"]
-    assert cell not in tray_clear._cell_pending
-
-
-@pytest.mark.asyncio
-async def test_a_platform_that_stops_judging_with_the_lip_in_shadow_reports_itself_inactive(
+async def test_a_cells_pegs_are_noted_from_its_platforms_own_clear_across_a_lip_flip(
     camera,
 ):
-    """Re-check: a live min_contrast raise left the platform unable to judge any cell; with the
-    lip in shadow nothing else judges, so the check must report itself inactive, as on main."""
-    await learned_machine(camera)
-    camera.cfg = camera.cfg.model_copy(
-        update={"min_contrast": max(camera.cfg.edge_contrast) / 2 + 1}
-    )
-
-    for i in range(tray_clear.INACTIVE_AFTER):
-        outcome = await place_at(camera, f"1:{i}:13", shelf_view(300 + i))
-        assert (outcome.verdict, outcome.details["reason"]) == (
-            "unknown",
-            "calibration_too_weak",
-        )
-    assert health(camera) == ("failed", "tray_clear_inactive")
-
-
-@pytest.mark.asyncio
-async def test_a_first_place_hiding_many_bins_freezes_the_cell_fully_judged(camera):
-    """Re-check repro at 0:314:36: a first clear place hiding 5 bins must freeze the cell with
-    none, so a later place hiding 4 does not teach it and 7 hidden bins still block."""
-    camera.cfg = TrayClearCheck(
-        mode="enforce", shelf_lip_check="off", min_coverage=0.75
-    )
-    tray_clear.register_health()
-    for seed in range(tray_clear.LEARN_FRAMES):
-        await place(camera, shelf_view(seed))
-    cell = "0:314:36"
-
-    await place_at(camera, cell, pegged(shelf_view(70), [3, 6, 9, 12, 15]))
-    await place_at(camera, cell, pegged(shelf_view(71), [3, 6, 9, 12]))
-    assert camera.cfg.cell_weak_bins[cell] == []
-
-    hidden = await place_at(
-        camera, cell, pegged(shelf_view(72), [3, 6, 9, 12, 15, 18, 21])
-    )
-    assert (hidden.verdict, hidden.enforce) == ("blocked", True)
-
-
-@pytest.mark.asyncio
-async def test_back_in_shadow_a_cell_keeps_the_pegs_its_first_place_taught(
-    camera, monkeypatch
-):
-    """Re-check: leaving an enforced lip dropped all of a cell's bins, its first place's pegs too,
-    and the cell false-stopped on them from then on (the F:3:0 class)."""
-    monkeypatch.setattr(tray_clear, "_cell_pending", {})
-    await learned_machine(camera, shelf_lip_check="enforce")
-    cell = "0:314:36"
-    await place_at(camera, cell, pegged(shelf_view(73), [7, 17]))
-    assert camera.cfg.cell_weak_bins[cell] == [7, 17]
+    """Final review: under an enforced lip a cell was noted from a place the lip cleared, missing
+    its pegs, and back in shadow a seated tray there false-stopped. A cell is noted only from the
+    platform's own clear, as before, so its pegs survive the flip."""
+    await learned_machine(camera, shelf_lip_check="enforce", min_coverage=0.75)
+    cell = "1:1:13"
+    knocked = np.roll(pegged(shelf_view(140), [3, 9]), 12, axis=0)
+    for seed in (0, 1):
+        await place_at(camera, cell, knocked)
+    await place_at(camera, cell, pegged(shelf_view(142), [3, 9]))
+    assert camera.cfg.cell_weak_bins[cell] == [3, 9]
 
     camera.cfg = camera.cfg.model_copy(update={"shelf_lip_check": "shadow"})
-    pegs = await place_at(camera, cell, pegged(shelf_view(74), [5, 7, 11, 17]))
+    seated = await place_at(camera, cell, pegged(shelf_view(143), [3, 9, 12, 15]))
+    assert (seated.verdict, seated.enforce) == ("clear", True)
 
-    assert (pegs.verdict, pegs.enforce) == ("clear", True)
+
+def lying_flat(frame: np.ndarray) -> np.ndarray:
+    """A tray tipped flat onto the platform: it covers the platform, not the lip."""
+    out = frame.copy()
+    out[
+        int(0.84 * HEIGHT) : int(0.95 * HEIGHT), int(0.20 * WIDTH) : int(0.80 * WIDTH)
+    ] = 70
+    return out
+
+
+@pytest.mark.asyncio
+async def test_an_enforced_lip_never_clears_something_lying_on_the_platform(camera):
+    """Final review: a tray lying flat on the platform leaves the lip clear. The lip clears a
+    platform block only while the platform's own surface still looks empty, so this stops as it
+    did before the lip, at a lit cell too; and a place the lip cleared still takes its second look,
+    stopping on whatever that look shows."""
+    await learned_machine(camera, shelf_lip_check="enforce")
+
+    for frame in (lying_flat(shelf_view(160)), lying_flat(lit_below(161))):
+        flat = await place_at(camera, "1:500:860", frame)
+        assert (flat.verdict, flat.details["reason"], flat.enforce) == (
+            "blocked",
+            "edge_interrupted",
+            True,
+        )
+
+    late = await place_at(
+        camera, "1:500:860", lit_below(162), on_the_tool(lit_below(163))
+    )
+    assert (late.verdict, late.enforce, late.details["looks"]) == (
+        "blocked",
+        True,
+        ["clear", "blocked"],
+    )

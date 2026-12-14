@@ -779,6 +779,10 @@ class MotionInvariants(BaseModel):
     io_box_outcome: InvariantMode = Field(default="shadow")
 
 
+# Most platform bins a cell's first clear place notes in TrayClearCheck.cell_weak_bins.
+MAX_CELL_WEAK_BINS = 4
+
+
 class TrayClearCheck(BaseModel):
     """Tool camera check after every shelf place that the tray stayed on its shelf: the front edge
     of the empty tool platform must run unbroken across the bottom of the frame. Read live by the
@@ -795,10 +799,10 @@ class TrayClearCheck(BaseModel):
     # Also require the shelf's front lip to run unbroken: a tray standing proud of its cell hangs
     # over it without reaching the platform. Its rows and strengths are learned like the edge's.
     # Its own mode, capped by `mode`. shadow: a lip trip is logged, never stops, and the platform
-    # decides exactly as without the lip. enforce: a lip trip stops; a platform block the lip
-    # reads clear is judged clear (a lit shelf below or ambient light can hide the edge, never a
-    # tray, which covers the lip) and teaches the cell its background; and the lip judges cells
-    # whose platform cannot. A tray on the tool blocks both and stops in either mode.
+    # decides exactly as without the lip. enforce: a lip trip stops, and a lip that reads a place
+    # clear clears a platform block it does not share (a lit shelf below or ambient light can hide
+    # the edge, never a tray, which covers the lip) and a platform unable to judge the cell; a lip
+    # that is blocked or unreadable leaves the platform to decide as before.
     shelf_lip_check: InvariantMode = Field(default="shadow")
     lip_top_rows: list[float] = Field(default_factory=list)
     lip_top_contrast: list[float] = Field(default_factory=list)
@@ -808,12 +812,12 @@ class TrayClearCheck(BaseModel):
     # picture, so a different pose relearns them.
     learned_pose: dict[str, float] = Field(default_factory=dict)
     # Platform bins each cell's own background hides (a shelf peg standing behind the edge), noted
-    # on its first clear place (none when it hid more than four) and left out of its later ones,
-    # in every lip mode. Keyed by the place coordinate.
+    # on its first clear place and left out of its later ones. Keyed by the place coordinate.
     cell_weak_bins: dict[str, list[int]] = Field(default_factory=dict)
-    # Further bins a cell's background hides, learned only under an enforced lip (a lit shelf
-    # below can hide the whole edge) and applied only while the lip stays enforced.
-    cell_lip_bins: dict[str, list[int]] = Field(default_factory=dict)
+    # The empty platform's brightness per bin just below its edge, learned from places the platform
+    # judged clear while the lip is enforced; the lip clears a platform block only while the
+    # surface still matches it.
+    platform_surface: list[float] = Field(default_factory=list)
     roi_x0: float = Field(default=0.27, ge=0, lt=1)
     roi_x1: float = Field(default=0.76, gt=0, le=1)
     bins: int = Field(default=24, ge=4, le=128)
@@ -836,6 +840,13 @@ class TrayClearCheck(BaseModel):
     def _validate_roi(self) -> "TrayClearCheck":
         if self.roi_x1 <= self.roi_x0:
             raise ValueError("roi_x1 must be greater than roi_x0")
+        # A test build (n30g30/tray-check-per-cell before 4ddaf511) stored any number of bins per
+        # cell here. A cell's first place notes at most four, and none when it hid more, so a
+        # longer entry reads as none: the platform judges the whole cell again.
+        self.cell_weak_bins = {
+            cell: (bins if len(bins) <= MAX_CELL_WEAK_BINS else [])
+            for cell, bins in self.cell_weak_bins.items()
+        }
         return self
 
 

@@ -43,6 +43,12 @@ LIP_BINS = 16
 LIP_JUDGE = (0.36, 0.70)
 # How far the lip may sit from its learned row (cells differ by about 15 px of 576 on LB4a-9), and
 # the row tolerance per bin once the frame's own lip height is known.
+# The platform's own surface just below its edge, as fractions of the frame height from each bin's
+# edge row, and how far a bin's brightness may drift from the learned empty platform (ambient
+# light moved LB4a-6's by 0.78-1.29). A lit shelf behind the edge leaves the surface alone; a tray
+# or anything else on the platform covers it.
+SURFACE_BAND = (0.012, 0.07)
+SURFACE_RATIO = (0.7, 1.4)
 LIP_FIND = 0.035
 LIP_TOLERANCE = 0.007
 
@@ -339,6 +345,34 @@ def score_lip(gray: np.ndarray, cfg: Any) -> TrayClearScore:
     )
 
 
+def platform_surface(gray: np.ndarray, cfg: Any) -> list[float] | None:
+    """Mean brightness per column bin of the platform just below its learned edge."""
+    bins = int(cfg.bins)
+    if gray.ndim != 2 or len(cfg.edge_rows) != bins:
+        return None
+    height, width = gray.shape
+    edges = np.linspace(cfg.roi_x0 * width, cfg.roi_x1 * width, bins + 1).astype(int)
+    values = []
+    for row, a, b in zip(cfg.edge_rows, edges[:-1], edges[1:]):
+        top = int((row + SURFACE_BAND[0]) * height)
+        bottom = min(height, int((row + SURFACE_BAND[1]) * height))
+        if bottom <= top or b <= a:
+            return None
+        values.append(round(float(gray[top:bottom, a:b].mean()), 1))
+    return values
+
+
+def surface_matches(gray: np.ndarray, cfg: Any) -> bool:
+    """Whether the platform surface looks like the learned empty platform: nothing lies on it."""
+    reference = np.asarray(cfg.platform_surface, dtype=np.float64)
+    current = platform_surface(gray, cfg)
+    if current is None or reference.size != len(current):
+        return False
+    ratio = np.asarray(current) / np.maximum(reference, 1.0)
+    # Every bin: a tray caught by only a few of them must not pass as an empty platform.
+    return bool(((ratio >= SURFACE_RATIO[0]) & (ratio <= SURFACE_RATIO[1])).all())
+
+
 def judge(
     gray: np.ndarray,
     cfg: Any,
@@ -346,23 +380,39 @@ def judge(
     lip: Literal["off", "shadow", "enforce"],
     ignore: frozenset[int] = frozenset(),
 ) -> TrayClearScore:
-    """The platform edge's score and, unless `lip` is off, the shelf lip's.
+    """The platform edge's score, and unless `lip` is off the shelf lip's too: blocked when either
+    is. A lip that cannot be judged makes a clear platform unknown only when the lip is enforced;
+    in shadow it is reported in `lip` and changes nothing.
 
-    The lip catches a tray on the tool as well as one standing proud of its cell, at every cell
-    (every tray on the tool seen on three machines covered it entirely); the platform edge only
-    where the cabinet behind it stays dark, which a lit shelf below or ambient light undo. So with
-    the lip enforced, a platform block the lip reads clear is unconfirmed, not a stop: the lip has
-    judged the place, and it teaches the cell its background. A lip in shadow judges nothing, so
-    there a platform block stays a stop, as without the lip. Both blocked is a platform stop
-    whatever the lip's mode. A platform the cell's background, or a cabinet that keeps the edge
-    from learning, leaves unable to judge defers to an enforced lip."""
+    An enforced lip that positively reads the place clear has judged it: a tray on the tool covers
+    the lip as well as one standing proud of its cell, while a lit shelf below or ambient light
+    can hide the platform edge at a cell without any tray. So it clears a platform that cannot
+    judge here, and a platform block it does not share when the platform's own surface still looks
+    like the learned empty platform (`platform_unconfirmed`): something lying flat on the platform
+    leaves the lip clear but covers the surface. Everywhere else, including an enforced lip that is
+    blocked or unreadable, the platform decides as before."""
     platform = score(gray, cfg, ignore)
     if lip == "off":
         return platform
-    shelf = score_lip(gray, cfg)
-    platform.lip = shelf
-    if shelf.verdict == "blocked" and platform.verdict == "blocked":
+    shelf = None
+    if lip == "enforce":
+        shelf = score_lip(gray, cfg)
+        if shelf.verdict == "clear":
+            platform.lip = shelf
+            if platform.verdict == "blocked":
+                if surface_matches(gray, cfg) is False:
+                    return platform
+                platform.verdict, platform.reason = "clear", "platform_unconfirmed"
+            elif platform.verdict == "unknown" and platform.reason in (
+                "calibration_too_weak",
+                "not_calibrated",
+            ):
+                platform.verdict, platform.reason = "clear", "lip_continuous"
+            return platform
+    if platform.verdict == "blocked":
         return platform
+    if shelf is None:
+        shelf = score_lip(gray, cfg)
     if shelf.verdict == "blocked":
         return TrayClearScore(
             "blocked",
@@ -375,20 +425,7 @@ def judge(
             platform.bin_contrast,
             lip=shelf,
         )
-    if platform.verdict == "blocked":
-        if shelf.verdict == "clear" and lip == "enforce":
-            platform.verdict, platform.reason = "clear", "platform_unconfirmed"
-        return platform
-    if platform.verdict == "unknown" and platform.reason in (
-        "calibration_too_weak",
-        "not_calibrated",
-    ):
-        # The platform cannot judge here (this cell's background, or a cabinet whose cells keep
-        # the edge from learning): an enforced lip that read the place clear has judged it.
-        # Otherwise nothing has, and the place stays unknown for what it is.
-        if shelf.verdict == "clear" and lip == "enforce":
-            platform.verdict, platform.reason = "clear", "lip_continuous"
-        return platform
+    platform.lip = shelf
     if lip == "enforce" and platform.verdict == "clear" and shelf.verdict == "unknown":
         platform.verdict, platform.reason = "unknown", shelf.reason
     return platform
