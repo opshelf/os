@@ -400,6 +400,42 @@ async def test_a_calibrated_machine_learns_the_shelf_lip_and_stops_on_it_only_wh
 
 
 @pytest.mark.asyncio
+async def test_a_platform_stop_overturned_by_a_second_look_tripping_only_a_shadow_lip_does_not_stop(
+    camera, monkeypatch
+):
+    """Before the lip, a second look with a clear platform overruled the first look's platform
+    stop. A second look tripped only by the lip in shadow must still overrule it, and log the lip
+    trip it would have been."""
+    monkeypatch.setattr(
+        tray_clear, "_lip_learning", deque(maxlen=tray_clear.LEARN_FRAMES)
+    )
+    camera.cfg = TrayClearCheck(mode="enforce")
+    tray_clear.register_health()
+    for seed in range(2 * tray_clear.LEARN_FRAMES):
+        await place(camera, shelf_view(seed))
+    assert tray_clear.is_calibrated(camera.cfg)
+    assert tray_clear.tray_clear.lip_calibrated(camera.cfg)
+    assert camera.cfg.shelf_lip_check == "shadow"
+    warnings = []
+    monkeypatch.setattr(
+        tray_clear.logger, "warning", lambda event, **kw: warnings.append(event)
+    )
+    over_platform = shelf_view(400)
+    over_platform[int(0.55 * HEIGHT) : int(0.93 * HEIGHT), :] = 70
+
+    camera.frames = [over_platform, shelf_view(401, proud=True)]
+    outcome = await tray_clear.check_after_place(0.0, "place")
+
+    assert outcome.details["looks"] == ["blocked", "blocked"]
+    assert (outcome.verdict, outcome.details["reason"], outcome.enforce) == (
+        "blocked",
+        "lip_interrupted",
+        False,
+    )
+    assert "shelf_lip_would_trip" in warnings
+
+
+@pytest.mark.asyncio
 async def test_the_lip_learns_and_stops_a_tray_where_the_cells_keep_the_platform_from_learning(
     camera, monkeypatch
 ):

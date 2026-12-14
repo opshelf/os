@@ -339,7 +339,11 @@ async def check_now(
                     second.gray, cfg, lip=lip_mode, ignore=ignore
                 )
                 looks.append(second_score.verdict)
-                if second_score.verdict != "blocked":
+                # A second look tripped only by a shadow lip still overrules a platform stop.
+                if second_score.verdict != "blocked" or (
+                    _stops(cfg, final, lip_mode)
+                    and not _stops(cfg, second_score, lip_mode)
+                ):
                     shown, final = second, second_score
         details.update(final.summary())
         details.update(
