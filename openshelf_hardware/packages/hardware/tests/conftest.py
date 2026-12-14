@@ -1,10 +1,10 @@
 from pathlib import Path
 from unittest.mock import AsyncMock, Mock
 
-import pytest
-
 import hardware.motion_log
+import hardware.motion_start
 import hardware.motor
+import pytest
 
 
 @pytest.fixture(autouse=True)
@@ -29,6 +29,14 @@ def motion_log_stays_out_of_the_runtime_data_dir(
     monkeypatch.setattr(hardware.motion_log, "ENABLED", True)
     yield log
     log.close()
+
+
+@pytest.fixture(autouse=True)
+def motion_starts_do_not_carry_over_between_tests():
+    # A ramp recorded by one test's start would hold the next test's starts.
+    hardware.motion_start.reset()
+    yield
+    hardware.motion_start.reset()
 
 
 @pytest.fixture

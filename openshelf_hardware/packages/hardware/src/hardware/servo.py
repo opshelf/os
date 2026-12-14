@@ -1,11 +1,11 @@
 import asyncio
 import logging
 import time
-
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from enum import IntEnum
-from typing import Callable, Optional
-from hardware import motion_log
+
+from hardware import motion_log, motion_start
 from hardware.controller import SharedModbusController
 from hardware.exceptions import MotorError, MotorTimeoutError
 
@@ -52,7 +52,7 @@ class GripState:
     fault: int
     position: int
     current: int
-    open_position: Optional[int] = None
+    open_position: int | None = None
 
     @property
     def obj(self) -> GripObject:
@@ -138,15 +138,13 @@ class Servo:
         # Activation was withheld because a tray may be on the tool; only a full configure() clears it.
         self.activation_deferred = False
         # Called when holding turns True, before the fingers move, so the fact can be made durable.
-        self.on_hold: Optional[Callable[[], None]] = None
+        self.on_hold: Callable[[], None] | None = None
         # Last grip command: True from an open() (fingers may hold a tray) until a completed
         # close(); None until either runs. Stands in for gOBJ when that cannot be read.
         self.holding = None
-        self._on_init_progress: Optional[Callable[[str, str, Optional[str]], None]] = (
-            None
-        )
+        self._on_init_progress: Callable[[str, str, str | None], None] | None = None
         # Called at the top of every finger command (open, safe_open, close), before it moves.
-        self.on_command: Optional[Callable[[], None]] = None
+        self.on_command: Callable[[], None] | None = None
 
     @property
     def holding(self) -> bool | None:
@@ -163,9 +161,9 @@ class Servo:
         self,
         phase: str,
         detail: str = "",
-        reason: Optional[str] = None,
-        code: Optional[str] = None,
-        params: Optional[dict[str, object]] = None,
+        reason: str | None = None,
+        code: str | None = None,
+        params: dict[str, object] | None = None,
     ) -> None:
         reporter = getattr(self, "_on_init_progress", None)
         if reporter is None:
@@ -231,7 +229,7 @@ class Servo:
             self._emit_init("ready")
         except Exception as e:
             self._emit_init("failed", detail="configure", code="servo_config_failed")
-            raise MotorError(f"Failed to configure servo: {str(e)}") from e
+            raise MotorError(f"Failed to configure servo: {e!s}") from e
 
     async def _activate(self, reason: str, before: GripState) -> GripState:
         # An activated drive keeps its activation bit until the 0 write lands; without the hold the
@@ -240,9 +238,11 @@ class Servo:
             self._motor_id, self._control_reg, 0x0
         )
         await asyncio.sleep(DEACTIVATE_HOLD_S)
-        await self._controller.write_single_register(
-            self._motor_id, self._control_reg, 0x1
-        )
+        # Activation strokes the fingers to learn their travel: a motion start.
+        async with motion_start.start_slot("gripper"):
+            await self._controller.write_single_register(
+                self._motor_id, self._control_reg, 0x1
+            )
         await self.wait_for_activate()
         # Finger positions are relative to the travel each activation learns.
         self.activation_count += 1
@@ -393,31 +393,34 @@ class Servo:
         await self._ensure_configured()
         self.holding = True
         try:
-            await self._controller.write_single_register(
-                self._motor_id, self._control_reg, 0x080B
-            )
+            async with motion_start.start_slot("gripper"):
+                await self._controller.write_single_register(
+                    self._motor_id, self._control_reg, 0x080B
+                )
             return await self.wait_for_servo(trace=self._start_trace("open"))
         except Exception as e:
-            raise MotorError(f"Failed to open servo: {str(e)}") from e
+            raise MotorError(f"Failed to open servo: {e!s}") from e
 
     async def safe_open(self) -> GripState:
         self._notify_command()
         await self._ensure_configured()
         try:
-            await self._controller.write_single_register(
-                self._motor_id, self._control_reg, 0x0A0B
-            )
+            async with motion_start.start_slot("gripper"):
+                await self._controller.write_single_register(
+                    self._motor_id, self._control_reg, 0x0A0B
+                )
             return await self.wait_for_servo(trace=self._start_trace("safe_open"))
         except Exception as e:
-            raise MotorError(f"Failed to safe-open servo: {str(e)}") from e
+            raise MotorError(f"Failed to safe-open servo: {e!s}") from e
 
     async def close(self) -> GripState:
         """Preset 2: retract fingers (release)."""
         self._notify_command()
         await self._ensure_configured()
-        await self._controller.write_single_register(
-            self._motor_id, self._control_reg, 0x090B
-        )
+        async with motion_start.start_slot("gripper"):
+            await self._controller.write_single_register(
+                self._motor_id, self._control_reg, 0x090B
+            )
         state = await self.wait_for_servo(trace=self._start_trace("close"))
         self.holding = False
         return state
