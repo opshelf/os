@@ -647,13 +647,6 @@ class IOBox:
     def _normalize_door_position(self, position_mm: float) -> float:
         tolerance_mm = self._door_zero_clamp_mm()
         if -tolerance_mm <= position_mm < 0:
-            self._logger.debug(
-                "Clamping near-zero door position",
-                extra={
-                    "position_mm": position_mm,
-                    "tolerance_mm": tolerance_mm,
-                },
-            )
             return 0.0
 
         return position_mm

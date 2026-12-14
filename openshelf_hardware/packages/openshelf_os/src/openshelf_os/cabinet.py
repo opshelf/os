@@ -290,7 +290,7 @@ class Cabinet:
         previous = self._door_state
         self._door_state = state
         self._door_candidate_state = None
-        LOG.debug(
+        LOG.info(
             "Cabinet door state change",
             extra={"state": state, "previous": previous},
         )

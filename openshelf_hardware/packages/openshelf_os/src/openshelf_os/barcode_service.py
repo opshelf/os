@@ -154,6 +154,7 @@ class BarcodeService:
     async def _run(self):
         backoff = 0.5
         max_backoff = 8.0
+        last_error: str | None = None
         loop = asyncio.get_running_loop()
 
         def on_line(s: str):
@@ -187,6 +188,7 @@ class BarcodeService:
 
                 self._transport = (await coro)[0]
                 backoff = 0.5
+                last_error = None
                 self._connected_evt.set()
 
                 logger.info("Barcode scanner connected", extra={"port": port})
@@ -195,10 +197,14 @@ class BarcodeService:
             except asyncio.CancelledError:
                 break
             except Exception as exc:
-                logger.warning(
+                # Warn once per distinct failure: a missing scanner retries every 8 s forever.
+                error = str(exc)
+                logger.log(
+                    logging.WARNING if error != last_error else logging.DEBUG,
                     "Barcode scanner connection failed; retrying",
-                    extra={"port": self.port or "auto", "backoff_s": backoff, "error": str(exc)},
+                    extra={"port": self.port or "auto", "backoff_s": backoff, "error": error},
                 )
+                last_error = error
 
                 await asyncio.sleep(backoff)
 
@@ -213,8 +219,7 @@ class BarcodeService:
         ports = list(serial.tools.list_ports.comports())
 
         if not ports:
-            logger.error("No serial ports found for barcode scanner")
-            raise RuntimeError("No serial ports found.")
+            raise RuntimeError("No serial ports found for barcode scanner.")
 
         if self.prefer_vid_pid:
             vid, pid = self.prefer_vid_pid

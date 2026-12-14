@@ -712,7 +712,9 @@ class Motor:
             )
             return
         jump = abs(actual - cached)
-        self._logger.debug(
+        # INFO: shows an axis that was pushed or zeroed by a drive power cycle while idle, below
+        # the trip threshold too; guard_checks sizes position_jump_mm from these lines.
+        self._logger.info(
             "Position continuity",
             extra={
                 "motor_id": self._motor_id,
@@ -3102,7 +3104,8 @@ class Motor:
         elapsed = time.monotonic() - state.start_time
         loop_period_ms = round(elapsed / max(state.iterations, 1) * 1000, 1)
         summary = self._diagnostic_move_summary()
-        self._logger.debug(
+        # INFO: elapsed, loop period and following error per move; incident timelines rely on it.
+        self._logger.info(
             "Motion complete",
             extra={
                 "motor_id": self._motor_id,

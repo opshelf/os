@@ -343,7 +343,7 @@ class RobotEventListener:
         while True:
             payload_json = await queue.get()
             try:
-                logger.info("Received robot event message: %s", payload_json[:200] if payload_json else None)
+                logger.debug("Received robot event message: %s", payload_json[:200] if payload_json else None)
 
                 try:
                     payload = json.loads(payload_json)

@@ -1225,7 +1225,7 @@ def shadow_phase(run: Run) -> dict:
 	moves = sum(v.get("n", 0) for v in summary["motor_loop_period_ms"].values())
 	invalid = []
 	if moves == 0:
-		invalid.append("no 'Motion complete' records: the log tap collected nothing (DEBUG off, docker logs empty or the tap failed)")
+		invalid.append("no 'Motion complete' records: the log tap collected nothing (LOG_LEVEL above INFO, docker logs empty or the tap failed)")
 	if detection and carry_status != "shadow":
 		invalid.append(f"status reported carry_guard {carry_status!r} after the restart, not 'shadow'")
 	if detection and (snapshot.get("cycles") or 0) > 0 and summary["grip_watch_carry"]["n"] == 0:

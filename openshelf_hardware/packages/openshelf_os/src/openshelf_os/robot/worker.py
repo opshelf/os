@@ -1645,7 +1645,7 @@ class RobotWorker:
                     code="execution_failed",
                     fault_code=result.fault_code,
                 )
-            logger.info("Published command result to event queue")
+            logger.debug("Published command result to event queue")
         except Exception as err:
             logger.warning("Command execution error: %s", err, exc_info=err)
 
@@ -2212,7 +2212,7 @@ class RobotWorker:
             await self._publish_status()
 
         if self._current_task.done():
-            logger.info("Command task completed, processing result")
+            logger.debug("Command task completed, processing result")
             await self._terminalize_current_command()
             if self._is_crashed is True:
                 # Not inside terminalization: _discard_queued_commands takes the same lock.
@@ -2269,16 +2269,9 @@ class RobotWorker:
 
     async def process_commands(self) -> None:
         logger.info("process_commands loop started, running=%s", self._running)
-        loop_count = 0
-
         while self._running:
             try:
                 if self._current_task is None:
-                    loop_count += 1
-
-                    if loop_count % 30 == 1:
-                        logger.debug("process_commands polling, loop=%d", loop_count)
-
                     if await self._dispatch_next_command() is False:
                         continue
                 else:
@@ -2680,7 +2673,8 @@ class RobotWorker:
 
     def _on_operation_context_change(self, context: dict[str, Any] | None) -> None:
         async def _handle() -> None:
-            self._logger.debug(
+            # INFO: the only line that ties motor moves to their command, phase and cell.
+            self._logger.info(
                 "Operation context change received",
                 extra={"context": context},
             )
