@@ -94,6 +94,10 @@ class PersistentLogHandler(logging.Handler):
 		self.sink = sink
 
 	def emit(self, record: logging.LogRecord) -> None:
+		# The writer reports its own failures (a full disk) through logging; queueing those back
+		# into the failing writer would repeat them every second and flush the docker tail.
+		if record.name == "hardware.motion_log":
+			return
 		try:
 			self.sink.write_line(self.format(record))
 		except Exception:
