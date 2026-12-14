@@ -453,6 +453,9 @@ async def test_the_lip_learns_and_stops_a_tray_where_the_cells_keep_the_platform
 
     assert tray_clear.is_calibrated(camera.cfg) is False
     assert tray_clear.tray_clear.lip_calibrated(camera.cfg)
+    # The enforced lip judges the places the platform cannot: the check is not inactive.
+    assert (await place(camera, shelf_view(299))).verdict == "clear"
+    assert health(camera)[1] != "tray_clear_inactive"
     camera.frames = [shelf_view(300, proud=True), shelf_view(301, proud=True)]
     outcome = await tray_clear.check_after_place(0.0, "place")
     assert (outcome.verdict, outcome.details["reason"], outcome.enforce) == (
@@ -541,3 +544,94 @@ async def test_a_first_place_hiding_many_bins_is_not_learned_as_the_cells_backgr
 
     camera.frames = [pegged(shelf_view(71), [3, 6, 9, 12, 15, 18, 21])] * 2
     assert (await tray_clear.check_after_place(0.0, "place", cell)).verdict == "blocked"
+
+
+def lit_below(seed: int) -> np.ndarray:
+    """LB4a-6 B:4/B:5/F:6: the lower shelf's lit tray fronts fill the view past the platform edge
+    as brightly as the platform, so the edge shows no step at all; the lip above is untouched."""
+    frame = shelf_view(seed).astype(np.float64)
+    frame[int(0.80 * HEIGHT) : int(0.86 * HEIGHT), :] = 150.0
+    return np.clip(frame, 0, 255).astype(np.uint8)
+
+
+def on_the_tool(frame: np.ndarray) -> np.ndarray:
+    """A tray dragged back onto the platform: its face covers the lip and the platform edge."""
+    out = frame.copy()
+    out[
+        int(0.40 * HEIGHT) : int(0.93 * HEIGHT), int(0.20 * WIDTH) : int(0.80 * WIDTH)
+    ] = 70
+    return out
+
+
+async def learned_machine(camera, **settings):
+    camera.cfg = TrayClearCheck(mode="enforce", **settings)
+    tray_clear.register_health()
+    for seed in range(tray_clear.LEARN_FRAMES):
+        await place(camera, shelf_view(seed))
+    assert tray_clear.is_calibrated(camera.cfg)
+    assert tray_clear.tray_clear.lip_calibrated(camera.cfg)
+
+
+async def place_at(camera, cell, frame):
+    camera.frames = [frame, frame]
+    return await tray_clear.check_after_place(0.0, "place", cell)
+
+
+@pytest.mark.asyncio
+async def test_a_cell_whose_lit_background_hides_the_edge_neither_stops_nor_goes_unguarded(
+    camera, monkeypatch
+):
+    """LB4a-6 false-tripped in enforce at 30 of 89 cells with seated trays. A platform block the
+    lip does not share must not stop, and two such places teach the cell its background. There
+    the platform cannot see a tray at all, so a tray on the tool stops on the lip: only once the
+    lip is enforced, which the health report asks for when such cells add up."""
+    monkeypatch.setattr(tray_clear, "_cell_pending", {})
+    await learned_machine(camera)
+    cell = "1:500:860"
+
+    first = await place_at(camera, cell, lit_below(80))
+    assert (first.verdict, first.details["reason"], first.enforce) == (
+        "unknown",
+        "platform_unconfirmed",
+        True,
+    )
+    await place_at(camera, cell, lit_below(81))
+    assert len(camera.cfg.cell_weak_bins[cell]) > tray_clear.MAX_CELL_WEAK_BINS
+    later = await place_at(camera, cell, lit_below(82))
+    assert (later.verdict, later.details["reason"]) == ("unknown", "platform_unjudged")
+
+    dragged = await place_at(camera, cell, on_the_tool(lit_below(83)))
+    assert (dragged.verdict, dragged.details["reason"], dragged.enforce) == (
+        "blocked",
+        "lip_interrupted",
+        False,
+    )
+    # Where the platform still sees, both blocked is a platform stop whatever the lip's mode.
+    elsewhere = await place_at(camera, "1:500:13", on_the_tool(shelf_view(85)))
+    assert (elsewhere.verdict, elsewhere.enforce) == ("blocked", True)
+
+    camera.cfg = camera.cfg.model_copy(update={"shelf_lip_check": "enforce"})
+    assert (await place_at(camera, cell, lit_below(84))).verdict == "clear"
+    dragged = await place_at(camera, cell, on_the_tool(lit_below(86)))
+    assert (dragged.verdict, dragged.enforce) == ("blocked", True)
+
+
+@pytest.mark.asyncio
+async def test_health_reports_a_cabinet_whose_platform_a_lip_in_shadow_leaves_unguarded(
+    camera, monkeypatch
+):
+    """Enforce must not look protecting on a cabinet where the platform cannot judge a fifth of
+    the cells and the lip, which could, only shadows them."""
+    monkeypatch.setattr(tray_clear, "_cell_pending", {})
+    await learned_machine(camera)
+    for i in range(8):
+        await place_at(camera, f"1:{i}:13", shelf_view(90 + i))
+    for i in range(3):
+        for seed in (0, 1):
+            await place_at(camera, f"1:{i}:860", lit_below(100 + 2 * i + seed))
+    assert health(camera) == ("failed", "tray_clear_partial")
+    assert camera.tracker.failed_components(degrading_only=True) == []
+
+    camera.cfg = camera.cfg.model_copy(update={"shelf_lip_check": "enforce"})
+    tray_clear._report_health()
+    assert health(camera) == ("ready", None)

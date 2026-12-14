@@ -346,13 +346,22 @@ def judge(
     lip: Literal["off", "shadow", "enforce"],
     ignore: frozenset[int] = frozenset(),
 ) -> TrayClearScore:
-    """The platform edge's score, and unless `lip` is off the shelf lip's too: blocked when either
-    is. A lip that cannot be judged makes a clear platform unknown only when the lip is enforced;
-    in shadow it is reported in `lip` and changes nothing."""
+    """The platform edge's score and, unless `lip` is off, the shelf lip's.
+
+    The lip catches a tray on the tool as well as one standing proud of its cell, at every cell
+    (every tray on the tool seen on three machines covered it entirely); the platform edge only
+    where the cabinet behind it stays dark, which a lit shelf below or ambient light undo. So a
+    platform block the judged lip reads clear is unconfirmed, not a stop: the place teaches the
+    cell its background instead. Both blocked is a platform stop, whatever the lip's mode. A
+    platform the cell's background leaves too few bins to judge (`calibration_too_weak`) defers
+    to an enforced lip."""
     platform = score(gray, cfg, ignore)
-    if lip == "off" or platform.verdict == "blocked":
+    if lip == "off":
         return platform
     shelf = score_lip(gray, cfg)
+    platform.lip = shelf
+    if shelf.verdict == "blocked" and platform.verdict == "blocked":
+        return platform
     if shelf.verdict == "blocked":
         return TrayClearScore(
             "blocked",
@@ -365,7 +374,23 @@ def judge(
             platform.bin_contrast,
             lip=shelf,
         )
-    platform.lip = shelf
+    if platform.verdict == "blocked":
+        if shelf.verdict == "clear":
+            # An enforced lip has judged the place; in shadow nothing has.
+            platform.verdict = "clear" if lip == "enforce" else "unknown"
+            platform.reason = "platform_unconfirmed"
+        return platform
+    if platform.verdict == "unknown" and platform.reason in (
+        "calibration_too_weak",
+        "not_calibrated",
+    ):
+        # The platform cannot judge here (this cell's background, or a cabinet whose cells keep
+        # the edge from learning): an enforced lip that read the place clear has judged it.
+        if shelf.verdict == "clear" and lip == "enforce":
+            platform.verdict, platform.reason = "clear", "lip_continuous"
+        elif platform.reason == "calibration_too_weak":
+            platform.reason = "platform_unjudged"
+        return platform
     if lip == "enforce" and platform.verdict == "clear" and shelf.verdict == "unknown":
         platform.verdict, platform.reason = "unknown", shelf.reason
     return platform

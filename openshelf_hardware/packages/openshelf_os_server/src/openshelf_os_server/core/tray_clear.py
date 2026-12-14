@@ -82,6 +82,14 @@ def check_config() -> Any:
 # Most platform bins a cell's own background may take out of its judgement; a cell showing more
 # weak bins on a clear place is noted with none, so a dragged tray is never learned as background.
 MAX_CELL_WEAK_BINS = 4
+_NEUTRAL_REASONS = ("learning", "platform_unconfirmed", "platform_unjudged")
+# Health reports the check as partly protecting once over this share of cells, out of at least
+# PARTIAL_MIN_CELLS, leave the platform too few bins and the lip is not enforced to cover them.
+PARTIAL_SHARE = 0.2
+PARTIAL_MIN_CELLS = 10
+# A cell's first platform bins, from a place the lip read clear but the platform did not, until a
+# second such place confirms which of them are the cell's own background.
+_cell_pending: dict[str, set[int]] = {}
 
 
 def _pose() -> dict[str, float]:
@@ -125,8 +133,24 @@ def _report_health() -> None:
     if _registered is False or _inactive is True:
         return
     # Read live: a caller's cfg can predate a calibration saved while the check was inactive.
-    if is_calibrated(check_config()) is True:
-        tracker.report(HEALTH_COMPONENT, READY)
+    cfg = check_config()
+    if is_calibrated(cfg) is True:
+        cells = len(cfg.cell_weak_bins)
+        unjudged = _unjudged_cells(cfg)
+        if (
+            cfg.mode == "enforce"
+            and cfg.shelf_lip_check != "enforce"
+            and cells >= PARTIAL_MIN_CELLS
+            and unjudged > PARTIAL_SHARE * cells
+        ):
+            tracker.report(
+                HEALTH_COMPONENT,
+                FAILED,
+                code="tray_clear_partial",
+                params={"unjudged": unjudged, "cells": cells},
+            )
+        else:
+            tracker.report(HEALTH_COMPONENT, READY)
     else:
         tracker.report(
             HEALTH_COMPONENT,
@@ -153,7 +177,12 @@ def _track_place_outcome(outcome: "TrayClearOutcome", cfg: Any) -> None:
     stream or calibration is broken and the check is silently not protecting anything."""
     global _unknown_streak, _inactive
     # A learning place read its frame: the camera works, there is just nothing to judge it by.
-    if outcome.verdict != "unknown" or outcome.details.get("reason") == "learning":
+    # A learning place, or one at a cell whose platform is not judged yet, read its frame: the
+    # camera works, there is just nothing to judge that part by.
+    if (
+        outcome.verdict != "unknown"
+        or outcome.details.get("reason") in _NEUTRAL_REASONS
+    ):
         _unknown_streak = 0
         if _inactive is True:
             _inactive = False
@@ -445,7 +474,7 @@ async def check_after_place(
         logger.warning("tray_clear_check", **details)
         outcome = TrayClearOutcome("unknown", cfg.mode == "enforce", details)
     learning = is_calibrated(cfg) is False
-    if learning is False and outcome.verdict == "clear" and cell is not None:
+    if learning is False and outcome.verdict != "blocked" and cell is not None:
         _note_cell(cell, outcome, cfg)
     # A frame that tripped either check never teaches either one.
     if outcome.gray is not None and outcome.verdict != "blocked":
@@ -462,21 +491,67 @@ async def check_after_place(
 
 
 def _note_cell(cell: str, outcome: TrayClearOutcome, cfg: Any) -> None:
-    """On a cell's first clear place, keep the platform bins its background hid there."""
-    if cell in cfg.cell_weak_bins:
+    """Learn the platform bins a cell's own background hides (a shelf peg behind the edge, the
+    lit cabinet below on an irregularly spaced shelf, ambient light), never a tray.
+
+    With the shelf lip learned, only places the lip reads clear teach: it blocks on a tray on the
+    tool as well as one standing proud. A cell's clean first place teaches up to
+    MAX_CELL_WEAK_BINS at once. A place the platform did not pass waits for a second one, and the
+    bins that failed both times join the cell's background, however many; a cell already known
+    keeps growing that way when its light changes. Without the lip, only a clean first place
+    teaches, and at most MAX_CELL_WEAK_BINS."""
+    known = cell in cfg.cell_weak_bins
+    bad = {int(b) for b in outcome.details.get("bad_bins") or []}
+    lip = outcome.details.get("lip") or {}
+    if cfg.shelf_lip_check != "off" and tray_clear.lip_calibrated(cfg):
+        if lip.get("verdict") != "clear":
+            return
+        unconfirmed = outcome.details.get("reason") == "platform_unconfirmed"
+        if outcome.verdict == "clear" and unconfirmed is False:
+            if known or len(bad) > MAX_CELL_WEAK_BINS:
+                return
+            weak = bad
+        elif unconfirmed is False:
+            return
+        elif cell not in _cell_pending:
+            _cell_pending[cell] = bad
+            return
+        else:
+            weak = set(cfg.cell_weak_bins.get(cell, ())) | (
+                _cell_pending.pop(cell) & bad
+            )
+    elif outcome.verdict == "clear" and known is False:
+        weak = bad if len(bad) <= MAX_CELL_WEAK_BINS else set()
+    else:
         return
-    weak = [int(b) for b in outcome.details.get("bad_bins") or []]
-    weak = weak if len(weak) <= MAX_CELL_WEAK_BINS else []
 
     def apply(draft: Any) -> None:
         draft.robot.tool.tray_clear_check.cell_weak_bins = {
             **draft.robot.tool.tray_clear_check.cell_weak_bins,
-            cell: weak,
+            cell: sorted(weak),
         }
 
     update_root_config(apply)
     if weak:
-        logger.info("tray_clear_cell_weak_bins", cell=cell, bins=weak)
+        logger.info("tray_clear_cell_weak_bins", cell=cell, bins=sorted(weak))
+    _report_health()
+
+
+def _unjudged_cells(cfg: Any) -> int:
+    """Cells whose own background leaves the platform too few bins to judge."""
+    if is_calibrated(cfg) is False:
+        return 0
+    usable = [
+        i
+        for i, contrast in enumerate(cfg.edge_contrast)
+        if contrast >= 2 * cfg.min_contrast
+    ]
+    least = max(4, cfg.bins // 2)
+    return sum(
+        1
+        for weak in cfg.cell_weak_bins.values()
+        if len(set(usable) - set(weak)) < least
+    )
 
 
 async def _fit_and_save(
@@ -517,6 +592,7 @@ async def _fit_and_save(
         draft.robot.tool.tray_clear_check.learned_pose = pose
 
     update_root_config(apply)
+    _cell_pending.clear()
     cfg = check_config()
     logger.info(
         "tray_clear_calibrated",
@@ -634,6 +710,7 @@ def forget_calibration() -> None:
     update_root_config(apply)
     _learning.clear()
     _lip_learning.clear()
+    _cell_pending.clear()
     _failed_fits = 0
     logger.info("tray_clear_calibration_forgotten")
     _report_health()
