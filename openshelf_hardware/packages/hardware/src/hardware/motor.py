@@ -2147,6 +2147,7 @@ class Motor:
                 if self._move_start_position is None
                 else value - self._move_start_position,
                 "limit_mm": self._params.lim,
+                "total_pulses": self._move_pulse,
                 "rpm": self._move_rpm,
                 "accel": self._move_accel,
                 "peak_current": self._written_peak_current,
