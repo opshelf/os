@@ -1,6 +1,16 @@
 from __future__ import annotations
 
-from typing import Any, Iterable, Iterator, List, Literal, Optional, Tuple, Union, overload
+from typing import (
+    Any,
+    Iterable,
+    Iterator,
+    List,
+    Literal,
+    Optional,
+    Tuple,
+    Union,
+    overload,
+)
 
 from pydantic import BaseModel, Field, RootModel, field_validator, model_validator
 
@@ -101,7 +111,9 @@ class Motor(BaseModel):
         if self.descent_Ip is None:
             return self
         if self.motor_name != "y_axis":
-            raise ValueError(f"Motor '{self.motor_name}': descent_Ip is only supported on y_axis")
+            raise ValueError(
+                f"Motor '{self.motor_name}': descent_Ip is only supported on y_axis"
+            )
         if self.descent_Ip > self.Ip:
             raise ValueError(
                 f"Motor '{self.motor_name}': descent_Ip ({self.descent_Ip}) cannot exceed Ip ({self.Ip})"
@@ -117,7 +129,9 @@ class Motor(BaseModel):
         if self.home_fast_rpm is not None:
             # Y homes with a following-error trip and a settle lift that the two-stage seek skips.
             if self.motor_name == "y_axis":
-                raise ValueError("Motor 'y_axis': home_fast_rpm is not supported on y_axis")
+                raise ValueError(
+                    "Motor 'y_axis': home_fast_rpm is not supported on y_axis"
+                )
             final_rpm = self.home_rpm or self.ret_rpm
             if self.home_fast_rpm <= final_rpm:
                 raise ValueError(
@@ -280,10 +294,13 @@ class IOBoxSizerToFConfig(BaseModel):
         if (self.roi_width is None) != (self.roi_height is None):
             raise ValueError("roi_width and roi_height must be configured together")
 
-        if self.preferred_sensor_index is not None and self.preferred_sensor_index >= len(
-            self.channels
+        if (
+            self.preferred_sensor_index is not None
+            and self.preferred_sensor_index >= len(self.channels)
         ):
-            raise ValueError("preferred_sensor_index must reference a configured channel")
+            raise ValueError(
+                "preferred_sensor_index must reference a configured channel"
+            )
 
         return self
 
@@ -336,8 +353,12 @@ class IOBoxSizerConfig(BaseModel):
     store_measurement_timeout_s: float = Field(2.0, gt=0)
     camera: IOBoxSizerCameraConfig = Field(default_factory=IOBoxSizerCameraConfig)
     tof: IOBoxSizerToFConfig = Field(default_factory=IOBoxSizerToFConfig)
-    detection: IOBoxSizerDetectionConfig = Field(default_factory=IOBoxSizerDetectionConfig)
-    calibration: IOBoxSizerCalibrationConfig = Field(default_factory=IOBoxSizerCalibrationConfig)
+    detection: IOBoxSizerDetectionConfig = Field(
+        default_factory=IOBoxSizerDetectionConfig
+    )
+    calibration: IOBoxSizerCalibrationConfig = Field(
+        default_factory=IOBoxSizerCalibrationConfig
+    )
     history: IOBoxSizerHistoryConfig = Field(default_factory=IOBoxSizerHistoryConfig)
 
 
@@ -377,7 +398,9 @@ class GpioPinConfig(BaseModel):
             raise ValueError("PCF8575 GPIO pins require expander")
         if self.board == "rpi" and self.expander is not None:
             raise ValueError("Raspberry Pi GPIO pins cannot set expander")
-        if self.direction == "input" and (self.initial is not None or self.shutdown is not None):
+        if self.direction == "input" and (
+            self.initial is not None or self.shutdown is not None
+        ):
             raise ValueError("GPIO inputs cannot set initial or shutdown")
         return self
 
@@ -385,8 +408,12 @@ class GpioPinConfig(BaseModel):
 def _default_gpio_expanders() -> List[GpioExpanderConfig]:
     shared_interrupt = GpioInterruptConfig(pin=4, pull="up", edge="falling")
     return [
-        GpioExpanderConfig(name="pca9535_0", bus=1, address=0x20, interrupt=shared_interrupt),
-        GpioExpanderConfig(name="pca9535_1", bus=1, address=0x21, interrupt=shared_interrupt),
+        GpioExpanderConfig(
+            name="pca9535_0", bus=1, address=0x20, interrupt=shared_interrupt
+        ),
+        GpioExpanderConfig(
+            name="pca9535_1", bus=1, address=0x21, interrupt=shared_interrupt
+        ),
     ]
 
 
@@ -397,7 +424,14 @@ def _rpi_input(
     debounce_ms: int = 0,
     pull: Literal["up", "down", "off"] = "up",
 ) -> GpioPinConfig:
-    return GpioPinConfig(board="rpi", pin=pin, direction="input", pull=pull, inverted=inverted, debounce_ms=debounce_ms)
+    return GpioPinConfig(
+        board="rpi",
+        pin=pin,
+        direction="input",
+        pull=pull,
+        inverted=inverted,
+        debounce_ms=debounce_ms,
+    )
 
 
 def _pca9535_input(
@@ -471,10 +505,18 @@ def _default_gpio_pins() -> dict[str, GpioPinConfig]:
         # preserve existing behavior. Tracked separately, not fixed here.
         "io_2": _pca9535_input("pca9535_1", 4),
         "io_standby": _pca9535_output("pca9535_1", 5),
-        "cabinet_top_closed": _pca9535_input("pca9535_1", 6, inverted=True, debounce_ms=50),
-        "cabinet_top_unlock": _pca9535_output("pca9535_1", 7, initial=False, shutdown=False),
-        "cabinet_bot_closed": _pca9535_input("pca9535_1", 8, inverted=True, debounce_ms=50),
-        "cabinet_bot_unlock": _pca9535_output("pca9535_1", 9, initial=False, shutdown=False),
+        "cabinet_top_closed": _pca9535_input(
+            "pca9535_1", 6, inverted=True, debounce_ms=50
+        ),
+        "cabinet_top_unlock": _pca9535_output(
+            "pca9535_1", 7, initial=False, shutdown=False
+        ),
+        "cabinet_bot_closed": _pca9535_input(
+            "pca9535_1", 8, inverted=True, debounce_ms=50
+        ),
+        "cabinet_bot_unlock": _pca9535_output(
+            "pca9535_1", 9, initial=False, shutdown=False
+        ),
         "estop": _pca9535_input("pca9535_1", 10, inverted=False, pull="off"),
         "sw_estop": _pca9535_output("pca9535_1", 11),
         # X and Y drive power, cut together.
@@ -488,7 +530,9 @@ def _default_gpio_pins() -> dict[str, GpioPinConfig]:
     }
 
 
-def compare_gpio_pins_to_defaults(configured: Iterable[str]) -> Tuple[List[str], List[str]]:
+def compare_gpio_pins_to_defaults(
+    configured: Iterable[str],
+) -> Tuple[List[str], List[str]]:
     """Pin names the defaults define but a config omits, and ones it adds.
 
     A config that declares robot.gpio.pins replaces the defaults outright, so a
@@ -584,7 +628,9 @@ class LaserConfig(BaseModel):
             raise ValueError("read_function_code must be 3 or 4")
 
         if self.distance_register_index >= self.register_count:
-            raise ValueError("distance_register_index must be smaller than register_count")
+            raise ValueError(
+                "distance_register_index must be smaller than register_count"
+            )
 
         return self
 
@@ -642,7 +688,11 @@ class Parameters(BaseModel):
 
     @model_validator(mode="after")
     def _validate_pickup_positions(self) -> "Parameters":
-        for name in ("PICKUP_POSITION_L", "PICKUP_POSITION_H", "PICKUP_POSITION_MULTI_ITEM"):
+        for name in (
+            "PICKUP_POSITION_L",
+            "PICKUP_POSITION_H",
+            "PICKUP_POSITION_MULTI_ITEM",
+        ):
             x, y = getattr(self, name)
             if x < 0 or y < 0:
                 raise ValueError(f"{name} coordinates must be >= 0, got ({x}, {y})")
@@ -701,6 +751,7 @@ class Gripper(BaseModel):
 class MotionInvariants(BaseModel):
     """Checks on physical state the code did not command. Each starts in shadow (log only) until a
     cycle test on that machine shows it quiet; its threshold comes from the same logs."""
+
     # An idle axis found off its last position at the start of a move, or a parked axis (X, stage,
     # Z) moved across the IO box transfer. Costs one position read per move start.
     position_continuity: InvariantMode = Field(default="shadow")
@@ -727,6 +778,7 @@ class TrayClearCheck(BaseModel):
     `edge_rows`/`edge_contrast` are learned from the first post-place frames when empty (or for
     another `bins`), or come from POST /api/calibration/tray-clear/calibrate; until then the
     check judges nothing."""
+
     # shadow logs and saves frames; enforce stops the robot with `tray_left_on_tool`. A frame
     # that cannot be read or scored never stops it.
     mode: InvariantMode = Field(default="off")
@@ -791,7 +843,11 @@ class Tool(BaseModel):
                 motor = self.motors.by_name(motor_name)
             except KeyError:
                 continue
-            for param_name in ("PICKUP_POSITION_L", "PICKUP_POSITION_H", "PICKUP_POSITION_MULTI_ITEM"):
+            for param_name in (
+                "PICKUP_POSITION_L",
+                "PICKUP_POSITION_H",
+                "PICKUP_POSITION_MULTI_ITEM",
+            ):
                 pos = getattr(self.parameters, param_name)
                 if pos == (0, 0):
                     continue
@@ -814,7 +870,11 @@ class IOBlock(BaseModel):
     @model_validator(mode="before")
     @classmethod
     def _coerce_legacy_curtain(cls, value):
-        if isinstance(value, dict) and "curtain" not in value and "curtain_enabled" in value:
+        if (
+            isinstance(value, dict)
+            and "curtain" not in value
+            and "curtain_enabled" in value
+        ):
             data = dict(value)
             data["curtain"] = {"enabled": data.pop("curtain_enabled")}
             return data
