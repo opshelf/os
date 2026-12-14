@@ -29,6 +29,8 @@ services:
       - /root/.ssh/id_ed25519:/run/secrets/fleet_key:ro
     environment:
       - ENV=${ENV:-dev}
+      # LOG_LEVEL=DEBUG in the checkout .env turns tracing back on for a session.
+      - LOG_LEVEL=${LOG_LEVEL:-INFO}
       - MODBUS_TRACE=${MODBUS_TRACE:-false}
       - CRASH_RECORDER_ENABLED=${CRASH_RECORDER_ENABLED:-true}
       - CRASH_RECORDER_LOOKBACK_SECONDS=${CRASH_RECORDER_LOOKBACK_SECONDS:-15}

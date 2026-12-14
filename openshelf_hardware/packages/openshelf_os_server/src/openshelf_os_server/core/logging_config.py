@@ -10,11 +10,8 @@ from structlog.typing import WrappedLogger
 from pythonjsonlogger.json import JsonFormatter
 
 from openshelf_os.correlation import correlation_id_var
-from openshelf_os.device import get_device_id
 
-device_id_var: ContextVar[str | None] = ContextVar("device_id", default=None)
 user_id_var: ContextVar[int | None] = ContextVar("user_id", default=None)
-default_device_id = get_device_id()
 
 
 class CustomJsonFormatter(JsonFormatter):
@@ -26,18 +23,13 @@ class CustomJsonFormatter(JsonFormatter):
 		record: logging.LogRecord,
 		message_dict: dict[str, Any]
 	) -> None:
+		# No per-line service/environment/device_id: they are constant for the container, and
+		# the journal entry already carries the host (the device id). They were ~30% of each line.
 		super().add_fields(log_record, record, message_dict)
-		log_record['service'] = 'api-server'
-		log_record['environment'] = os.getenv('DEPLOYMENT_ENVIRONMENT', 'development')
-		log_record['device_id'] = default_device_id
 
 		correlation_id = correlation_id_var.get()
 		if correlation_id is not None:
 			log_record['correlation_id'] = correlation_id
-
-		ctx_device_id = device_id_var.get()
-		if ctx_device_id is not None:
-			log_record['device_id'] = ctx_device_id
 
 		user_id = user_id_var.get()
 		if user_id is not None:
@@ -54,18 +46,9 @@ def add_context_to_event_dict(
 	if correlation_id is not None:
 		event_dict['correlation_id'] = correlation_id
 
-	device_id = device_id_var.get()
-	if device_id is not None:
-		event_dict['device_id'] = device_id
-	else:
-		event_dict['device_id'] = default_device_id
-
 	user_id = user_id_var.get()
 	if user_id is not None:
 		event_dict['user_id'] = user_id
-
-	event_dict['service'] = 'api-server'
-	event_dict['environment'] = os.getenv('DEPLOYMENT_ENVIRONMENT', 'development')
 
 	return event_dict
 
@@ -92,8 +75,10 @@ def render_to_log_kwargs_preserve_event(
 
 def configure_logging() -> None:
 	"""Configure structured logging for the application."""
-	log_level = os.getenv('LOG_LEVEL', 'DEBUG').upper()
-	app_level = getattr(logging, log_level, logging.DEBUG)
+	# INFO by default: DEBUG (per-poll door clamps, httpx, SSE echoes) filled the 50 MB container
+	# log in under an hour. Set LOG_LEVEL=DEBUG in the checkout .env for a tracing session.
+	log_level = os.getenv('LOG_LEVEL', 'INFO').upper()
+	app_level = getattr(logging, log_level, logging.INFO)
 
 	logging.basicConfig(
 		level=app_level,
@@ -104,8 +89,9 @@ def configure_logging() -> None:
 
 	for handler in logging.root.handlers:
 		handler.setFormatter(
+			# `timestamp` (ISO, UTC, microseconds) replaces asctime, which repeated it.
 			CustomJsonFormatter(
-				'%(asctime)s %(name)s %(levelname)s %(message)s',
+				'%(name)s %(levelname)s %(message)s',
 				timestamp=True
 			)
 		)
@@ -135,6 +121,9 @@ def configure_logging() -> None:
 	third_party_warning = (
 		"aiosqlite",
 		"asyncio",
+		# One INFO line per request: the cycle-test client polls the API every second.
+		"httpcore",
+		"httpx",
 		"pymodbus",
 		"serial",
 		"serial_asyncio",
@@ -171,5 +160,4 @@ def get_correlation_id() -> str | None:
 def clear_context() -> None:
 	"""Clear all context variables."""
 	correlation_id_var.set(None)
-	device_id_var.set(None)
 	user_id_var.set(None)
