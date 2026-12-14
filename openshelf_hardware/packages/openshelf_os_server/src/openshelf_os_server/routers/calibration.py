@@ -1493,7 +1493,7 @@ async def grip_probe(request: GripProbeRequest) -> list[GripProbePoint]:
 				points.append(
 					GripProbePoint(
 						z_offset=float(z_offset),
-						gripped=bool(state.gripped),
+						gripped=bool(state.gripped and not state.dropped),
 						object=state.obj.name,
 						position=int(state.position),
 						current=int(state.current),

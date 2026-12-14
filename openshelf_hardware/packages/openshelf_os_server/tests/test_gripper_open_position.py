@@ -63,7 +63,7 @@ class FakeDrive:
 	async def open(self):
 		stop = self.stops[self.s]
 		contact = self.open_position <= stop - self.contact_margin
-		return SimpleNamespace(gripped=contact, position=stop if contact else self.open_position)
+		return SimpleNamespace(gripped=contact, dropped=False, position=stop if contact else self.open_position)
 
 	async def close(self):
 		return None

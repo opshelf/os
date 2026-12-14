@@ -86,7 +86,7 @@ async def calibrate_gripper_open_position(
 
                 state = await laser_module.probe_cell(tool, coordinate)
                 sample.verify_state = str(state)
-                sample.verified = bool(state.gripped)
+                sample.verified = bool(state.gripped and not state.dropped)
 
             verified = all(sample.verified for sample, _ in measured)
         finally:

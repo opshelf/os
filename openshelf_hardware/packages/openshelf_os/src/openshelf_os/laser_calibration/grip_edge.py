@@ -7,6 +7,9 @@ fingers splay without catching anything, and from the edge on they grip - deeper
 grip while the hook drives the tray back. Each probe point extends empty, splays the fingers,
 reads the result and closes them again before retracting, so a tray is never withdrawn.
 
+A probe with the drop flag is a miss: GripState.gripped forgives drop only for a carried tray that
+re-seats, and a probe looks for where the fingers first catch.
+
 The grip also has a deep end: further in, the fingers jam far short of their open target, which the
 drive still reports as contact but `GripState.gripped` rejects. A cell's z goes to the middle of the
 window between the two ends, since a tray a person seated sits up to ~1.5mm off where the robot left
@@ -156,7 +159,7 @@ async def measure_hole_stop(
 		await tool._gs.set_open_position(previous)
 
 	positions = [int(state.position) for state in states]
-	steady = all(state.gripped for state in states) and max(positions) - min(positions) <= GRIP_OPEN_STOP_AGREEMENT
+	steady = all(state.gripped and not state.dropped for state in states) and max(positions) - min(positions) <= GRIP_OPEN_STOP_AGREEMENT
 	return HoleStopMeasurement(
 		states=[str(state) for state in states],
 		positions=positions,
@@ -190,7 +193,8 @@ async def find_grip_edge(
 
 	while z_mm <= z_max_mm + 1e-6:
 		raise_if_cancelled(should_abort)
-		gripped = bool((await probe_grip_at(tool, coordinate, z_mm)).gripped)
+		state = await probe_grip_at(tool, coordinate, z_mm)
+		gripped = bool(state.gripped and not state.dropped)
 		print_status(f"grip_edge={label} z_mm={z_mm:.2f} gripped={gripped}")
 
 		if gripped is False:
@@ -213,7 +217,8 @@ async def find_grip_edge(
 
 	while z_mm < first_grip_mm - 1e-6:
 		raise_if_cancelled(should_abort)
-		gripped = bool((await probe_grip_at(tool, coordinate, z_mm)).gripped)
+		state = await probe_grip_at(tool, coordinate, z_mm)
+		gripped = bool(state.gripped and not state.dropped)
 		print_status(f"grip_edge={label} z_mm={z_mm:.2f} gripped={gripped} fine=true")
 
 		if gripped is True:
@@ -239,7 +244,8 @@ async def find_last_grip(
 
 	while z_mm <= float(edge_mm) + GRIP_WINDOW_SEARCH_MM + 1e-6:
 		raise_if_cancelled(should_abort)
-		gripped = bool((await probe_grip_at(tool, coordinate, z_mm)).gripped)
+		state = await probe_grip_at(tool, coordinate, z_mm)
+		gripped = bool(state.gripped and not state.dropped)
 		print_status(f"grip_edge={label} z_mm={z_mm:.2f} gripped={gripped} window=true")
 
 		if gripped is False:

@@ -3,6 +3,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from hardware.servo import GripState
 from openshelf_os.common import AxisCoordinate
 from openshelf_os.exceptions import GripVerificationError
 from openshelf_os.laser_calibration.grip_edge import (
@@ -18,10 +19,14 @@ from openshelf_os.storage import StorageModuleSide
 class FakeGripTool:
 	"""Grips from `edge_mm` on, plus one stray grip a multi-item bin's divider can give."""
 
-	def __init__(self, edge_mm: float, stray_mm: float | None = None, end_mm: float = 99.0) -> None:
+	def __init__(
+		self, edge_mm: float, stray_mm: float | None = None, end_mm: float = 99.0, dropped_from_mm: float | None = None
+	) -> None:
 		self.edge_mm = edge_mm
 		self.stray_mm = stray_mm
 		self.end_mm = end_mm
+		# From here to the edge the drive reports INNER in the window with drop=1.
+		self.dropped_from_mm = dropped_from_mm
 		self.z_mm = 0.0
 		self.events: list[str] = []
 		self._gs = SimpleNamespace(open=self._open, close=self._close, safe_open=self._close)
@@ -32,10 +37,13 @@ class FakeGripTool:
 
 	async def _open(self):
 		self.events.append("open")
+		if self.dropped_from_mm is not None and self.dropped_from_mm <= self.z_mm < self.edge_mm:
+			# Activated, INNER, drop=1, position inside the grip window.
+			return GripState(status=0x62, fault=0, position=0x10, current=0x20, open_position=0x10)
 		gripped = self.edge_mm <= self.z_mm < self.end_mm or (
 			self.stray_mm is not None and abs(self.z_mm - self.stray_mm) < 1e-6
 		)
-		return SimpleNamespace(gripped=gripped)
+		return SimpleNamespace(gripped=gripped, dropped=False)
 
 	async def _close(self):
 		self.events.append("close")
@@ -75,6 +83,26 @@ async def test_grip_edge_ignores_a_stray_grip_and_refines_to_the_first_steady_on
 		tool.events[index : index + 4] == ["extend", "open", "close", "retract"]
 		for index in range(0, len(tool.events), 4)
 	)
+
+
+@pytest.mark.asyncio
+async def test_grip_edge_counts_an_in_window_contact_with_the_drop_flag_as_a_miss() -> None:
+	"""The re-seat rule lets GripState.gripped pass drop=1 for a carried tray; a calibration probe
+	must still read it as a miss, as before that rule."""
+	tool = FakeGripTool(edge_mm=6.6, dropped_from_mm=4.0)
+	tool.z_mm = 4.0
+	dropped = await tool._open()
+	assert dropped.gripped and dropped.dropped
+
+	edge_mm = await find_grip_edge(
+		tool,
+		coordinate=AxisCoordinate(x=500.0, y=440.0, s=0, z_offset=0.0),
+		start_z_mm=3.0,
+		max_z_mm=9.0,
+		label="1:2",
+	)
+
+	assert edge_mm == pytest.approx(6.75)
 
 
 @pytest.mark.asyncio
@@ -197,7 +225,7 @@ class FakeOpenPositionTool(FakeGripTool):
 		if self.splays == self.fail_on_splay:
 			raise RuntimeError("bus timeout")
 		stop = self.stops[self.splays - 1]
-		return SimpleNamespace(gripped=self._gs.open_position <= stop - 6, position=stop)
+		return SimpleNamespace(gripped=self._gs.open_position <= stop - 6, dropped=False, position=stop)
 
 
 @pytest.mark.asyncio
