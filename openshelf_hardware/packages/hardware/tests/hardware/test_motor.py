@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock, Mock, call
 
 import pytest
 
+import hardware.motion_log
 import hardware.servo
 from hardware import motor_helpers
 from hardware.curtain import MotionSafetyInterlock
@@ -2783,6 +2784,33 @@ async def test_alarm_history_is_logged_before_the_reset_erases_it(
         and len(history[0]["alarm_history"]) == 15
     )
     assert history[0]["context"] == "home_start" and history[0]["stop_reason"] == "0x1"
+
+
+@pytest.mark.asyncio
+async def test_telemetry_off_configure_and_alarm_reset_read_no_diagnostics(
+    mock_controller, monkeypatch, motion_log_stays_out_of_the_runtime_data_dir
+):
+    monkeypatch.setattr(hardware.motion_log, "ENABLED", False)
+    motor = Motor(mock_controller, y_axis_params())
+    expected_registers = persistent_brake_registers()
+    mock_controller.read_holding_registers.side_effect = lambda _unit, address: (
+        expected_registers[address]
+    )
+
+    await motor.configure()
+    await motor._reset_alarm_history("home_start")
+
+    # No firmware, alarm history, stop reason, following error or bus voltage read.
+    mock_controller.read_holding_register_block.assert_not_awaited()
+    read = {c.args[1] for c in mock_controller.read_holding_registers.await_args_list}
+    assert read.isdisjoint({0x01FF, 0x0201, 0x2221, 0x2201, 0x1012, 0x0177})
+    resets = [
+        c
+        for c in mock_controller.write_single_register.await_args_list
+        if c.args[2] == 0x1122
+    ]
+    assert len(resets) == 2
+    assert motion_log_stays_out_of_the_runtime_data_dir._thread is None
 
 
 @pytest.mark.asyncio

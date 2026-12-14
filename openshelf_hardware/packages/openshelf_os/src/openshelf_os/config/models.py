@@ -600,6 +600,14 @@ class EmergencyStopConfig(BaseModel):
     enabled: bool = True
 
 
+class TelemetryConfig(BaseModel):
+    """Debug data collection: the drive and grip records in data/motion_log and the extra drive
+    and gripper reads that feed them. Off, the bus carries only the reads motion needs. Read once
+    at startup."""
+
+    enabled: bool = False
+
+
 class CurtainConfig(BaseModel):
     enabled: bool = True
     poll_interval_s: float = Field(0.01, gt=0)
@@ -912,3 +920,4 @@ class Robot(BaseModel):
     bus: Optional[RobotBus] = None
     gpio: Optional[GpioConfig] = None
     emergency_stop: EmergencyStopConfig = Field(default_factory=EmergencyStopConfig)
+    telemetry: TelemetryConfig = Field(default_factory=TelemetryConfig)

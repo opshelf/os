@@ -449,12 +449,15 @@ class Motor:
         self._disabled_at: float | None = None
         self._hold_enabled = False
         self._following_error_trace: FollowingErrorTrace | None = None
+        # robot.telemetry.enabled, read once: off, the drive sees only the reads main makes.
+        self._telemetry = motion_log.ENABLED
         self._diagnostics_enabled = (
-            getattr(params, "motor_name", None) in DIAGNOSTIC_MOTORS
+            self._telemetry and getattr(params, "motor_name", None) in DIAGNOSTIC_MOTORS
         )
         self._diagnostic_groups_failed: set[str] = set()
         self._window_diagnostics_enabled = (
-            getattr(params, "motor_name", None) in WINDOW_DIAGNOSTIC_MOTORS
+            self._telemetry
+            and getattr(params, "motor_name", None) in WINDOW_DIAGNOSTIC_MOTORS
         )
         self._diagnostic_failures: dict[str, int] = {}
         # Window and diagnostic following-error reads discarded as torn, this move.
@@ -830,6 +833,8 @@ class Motor:
             **(diagnostics or {}),
         )
         self._flight_recorder.append(entry)
+        if self._telemetry is False:
+            return
         motion_log.MOTION_LOG.write(
             "sample",
             pi_undervoltage=motion_log.MOTION_LOG.pi_undervoltage(),
@@ -1068,6 +1073,8 @@ class Motor:
         `position`, the actual position (pos), all mm, for an axis at rest. Bounded like the
         diagnostics, groups dropped after WINDOW_DIAGNOSTIC_MAX_FAILURES failures in a row;
         None at the first failed read, never raises, never touches the cached position."""
+        if self._telemetry is False:
+            return None
         try:
             if self.is_bus_busy() is True:
                 return None
@@ -1113,6 +1120,8 @@ class Motor:
 
     async def _read_alarm_history(self, context: str) -> None:
         """Log the drive's stored alarms before 0x1122 erases them. Diagnostic only."""
+        if self._telemetry is False:
+            return
         try:
             await self._read_alarm_history_once(context)
         except Exception as exc:
@@ -1176,6 +1185,8 @@ class Motor:
 
     async def _probe_drive_diagnostics(self) -> None:
         """Startup record of firmware and, on DIAGNOSTIC_MOTORS, one diagnostic sample at rest."""
+        if self._telemetry is False:
+            return
         try:
             await self._probe_drive_diagnostics_once()
         except Exception as exc:

@@ -5,6 +5,7 @@ import json
 from types import SimpleNamespace
 from unittest.mock import Mock
 
+import hardware.motion_log
 import hardware.servo
 import pytest
 from hardware.exceptions import ModbusError
@@ -415,6 +416,36 @@ async def test_x_reads_no_following_error_and_writes_no_move_end(
 
     assert FE_REGISTER not in bus.reads
     assert records(motion_log_stays_out_of_the_runtime_data_dir, "move_end") == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("motor_id", "motor_name"), [(30, "z_axis"), (2, "y_axis")], ids=["window", "y"]
+)
+async def test_telemetry_off_a_move_makes_only_the_reads_motion_needs_and_writes_nothing(
+    motor_id, motor_name, monkeypatch, motion_log_stays_out_of_the_runtime_data_dir
+):
+    monkeypatch.setattr(hardware.motion_log, "ENABLED", False)
+    positions = [60.0, 100.0, 130.0, 160.0, 171.9, 171.95]
+    bus = DriveBus(motor_id, 16.0, positions, complete_after=5)
+    motor = moving_motor(
+        bus,
+        motor_params(motor_id=motor_id, motor_name=motor_name),
+        start=1.0,
+        target=172.0,
+    )
+
+    assert await motor.wait_for_move(timeout=5.0) is MotorStatus.STOPPED
+
+    # The supervision reads alone, then the settled position: no following error, bus voltage
+    # or settled diagnostic read.
+    assert bus.passes() == [
+        [STATUS_REGISTER, POSITION_REGISTER, ALARM_REGISTER]
+    ] * 5 + [[STATUS_REGISTER, POSITION_REGISTER, POSITION_REGISTER]]
+    assert await motor.read_hold_snapshot() is None
+    assert FE_REGISTER not in bus.reads
+    log = motion_log_stays_out_of_the_runtime_data_dir
+    assert log._thread is None and not log.directory.exists()
 
 
 def fe_block(profile_mm: float, feedback_mm: float, mpr: float, feedback_cpr: int):

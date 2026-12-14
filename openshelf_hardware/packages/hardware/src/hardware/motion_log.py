@@ -4,6 +4,9 @@ The flight recorder keeps its samples in RAM and writes them only on a software 
 power cut loses them. Every record here goes to a writer thread that fsyncs at most
 FSYNC_INTERVAL_S after it was queued, so a cut loses at most that much. One file per boot and
 UTC hour under data/motion_log; the oldest files from earlier boots are deleted past MAX_BYTES.
+
+Off unless robot.telemetry.enabled: ENABLED is set once at startup, before the motors and the
+gripper are built, and gates every telemetry-only drive read as well as the writes here.
 """
 
 from __future__ import annotations
@@ -23,6 +26,7 @@ MOTION_LOG_DIR = Path(os.getenv("OPENSHELF_DATA_DIR", "data")) / "motion_log"
 MAX_BYTES = 2 * 1024**3
 FSYNC_INTERVAL_S = 0.25
 QUEUE_MAX = 20000
+ENABLED = False
 
 _logger = logging.getLogger(__name__)
 
@@ -67,6 +71,8 @@ class MotionLog:
             return None
 
     def write(self, kind: str, **fields: Any) -> None:
+        if ENABLED is False:
+            return
         record = {
             "t": datetime.now(UTC).isoformat(timespec="microseconds"),
             "mono": round(time.monotonic(), 4),

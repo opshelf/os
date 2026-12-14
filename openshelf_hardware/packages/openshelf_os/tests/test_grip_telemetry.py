@@ -56,6 +56,11 @@ class Capture:
         return [r for r in self.records if r["kind"] == "grip" and r["lbl"] == label]
 
 
+@pytest.fixture(autouse=True)
+def telemetry_enabled(monkeypatch) -> None:
+    monkeypatch.setattr(hardware.motion_log, "ENABLED", True)
+
+
 @pytest.fixture
 def motion_log(monkeypatch) -> Capture:
     capture = Capture()

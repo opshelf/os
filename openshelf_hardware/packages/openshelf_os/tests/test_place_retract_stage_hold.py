@@ -164,6 +164,7 @@ async def placed(monkeypatch, tool: Tool) -> dict:
     import hardware.motion_log
 
     records = []
+    monkeypatch.setattr(hardware.motion_log, "ENABLED", True)
     monkeypatch.setattr(
         hardware.motion_log,
         "MOTION_LOG",

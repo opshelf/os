@@ -25,6 +25,8 @@ def motion_log_stays_out_of_the_runtime_data_dir(
 ):
     log = hardware.motion_log.MotionLog(tmp_path / "motion_log")
     monkeypatch.setattr(hardware.motion_log, "MOTION_LOG", log)
+    # The drive tests cover telemetry on; a test of it off turns it off before building a motor.
+    monkeypatch.setattr(hardware.motion_log, "ENABLED", True)
     yield log
     log.close()
 

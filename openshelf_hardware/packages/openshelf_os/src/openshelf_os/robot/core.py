@@ -20,6 +20,7 @@ from typing import (
     Union,
 )
 
+from hardware import motion_log
 from hardware.controller import SharedModbusController as Controller
 from hardware.curtain import MotionSafetyInterlock
 from hardware.motor import MotorStatus
@@ -226,6 +227,8 @@ class Robot:
         self._scalebus = self._create_controller_for_bus("scale")
         self._laserbus = self._create_controller_for_bus("laser")
 
+        # Before any motor or the gripper is built: they read it once.
+        motion_log.ENABLED = self._config.robot.telemetry.enabled
         tool_params = self._config.get("robot.tool", {})
         io_params = self._config.get("robot.io", {})
         gpio_config = getattr(self._config.robot, "gpio", None)
