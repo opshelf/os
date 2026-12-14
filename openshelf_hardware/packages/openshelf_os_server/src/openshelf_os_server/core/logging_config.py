@@ -13,6 +13,7 @@ from pathlib import Path
 
 from hardware.motion_log import MotionLog
 from openshelf_os.correlation import correlation_id_var
+from openshelf_os.operating_mode import is_service_process
 
 user_id_var: ContextVar[int | None] = ContextVar("user_id", default=None)
 
@@ -76,14 +77,13 @@ def render_to_log_kwargs_preserve_event(
 	return log_kwargs
 
 
-# Persistent copy of the log under data/api_log, written by the service process only (the
-# launcher sets PERSISTENT_LOG_ENV). docker drops a container's log when the container is
-# recreated, which every deploy does, and writes it without fsync, so a power cut can leave
-# its tail lost or unreadable. Files per UTC hour and boot, fsynced every 5 s, 1 GiB in all,
+# Persistent copy of the log under data/api_log, written by the service process only (the api
+# image entrypoint marks it; tests, scripts and one-offs are not). docker drops a container's
+# log when the container is recreated, which every deploy does, and writes it without fsync,
+# so a power cut can leave its tail lost or unreadable. Files per UTC hour and boot, fsynced every 5 s, 1 GiB in all,
 # about ten days of continuous cycling. Not the journal: on the robots each journal entry
 # costs 50-125 KB of SD writes, and at 7 lines/s docker's journald driver wrote 34 MB per
 # 5 min against 13 MB for this writer (bench, 4 KiB pages); fsync every 15 s saves little.
-PERSISTENT_LOG_ENV = "OPENSHELF_API_LOG"
 PERSISTENT_LOG_DIR = Path(os.getenv("OPENSHELF_DATA_DIR", "data")) / "api_log"
 PERSISTENT_LOG_MAX_BYTES = 1024**3
 PERSISTENT_LOG_FSYNC_S = 5.0
@@ -95,10 +95,6 @@ class PersistentLogHandler(logging.Handler):
 		self.sink = sink
 
 	def emit(self, record: logging.LogRecord) -> None:
-		# The writer reports its own failures (a full disk) through logging; queueing those back
-		# into the failing writer would repeat them every second and flush the docker tail.
-		if record.name == "hardware.motion_log":
-			return
 		try:
 			self.sink.write_line(self.format(record))
 		except Exception:
@@ -125,7 +121,7 @@ def configure_logging() -> None:
 		]
 	)
 
-	if os.getenv(PERSISTENT_LOG_ENV) == "1":
+	if is_service_process():
 		logging.root.addHandler(
 			PersistentLogHandler(
 				MotionLog(

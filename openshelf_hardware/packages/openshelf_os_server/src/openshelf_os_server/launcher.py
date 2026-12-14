@@ -46,10 +46,6 @@ def start() -> None:
     # otherwise load FastAPI, SQLAlchemy, Sentry, and every router twice).
     bootstrap_runtime_state()
 
-    # Only the service keeps the persistent log: tests, scripts and `docker compose run`
-    # one-offs import main too, and must not write into it.
-    # (logging_config.PERSISTENT_LOG_ENV; not imported, to keep the reloader parent light.)
-    os.environ["OPENSHELF_API_LOG"] = "1"
     log_config = uvicorn_log_config()
 
     reload_enabled = os.environ.get("UVICORN_RELOAD", "false").lower() == "true"

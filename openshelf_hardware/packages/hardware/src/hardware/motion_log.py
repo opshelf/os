@@ -3,7 +3,8 @@
 The flight recorder keeps its samples in RAM and writes them only on a software fault, so a
 power cut loses them. Every record here goes to a writer thread that fsyncs at most
 FSYNC_INTERVAL_S after it was queued, so a cut loses at most that much. One file per boot and
-UTC hour under data/motion_log; past MAX_BYTES the oldest files go, earlier boots' first.
+UTC hour (split into MAX_BYTES/16 parts) under data/motion_log; past MAX_BYTES the oldest files
+go, earlier boots' first.
 
 Off unless robot.telemetry.enabled: ENABLED is set once at startup, before the motors and the
 gripper are built, and gates every telemetry-only drive read as well as the writes here.
@@ -119,14 +120,18 @@ class MotionLog:
 
     def _run(self) -> None:
         handle = None
-        name = None
+        open_hour = None
+        part = size = 0
+        chunk = max(self.max_bytes // 16, 1)
         dirty = False
         last_sync = 0.0
+        lost: int | None = None  # records failed in the current failure streak; None while healthy
         while True:
             try:
                 record = self._queue.get(timeout=self.fsync_interval_s)
             except queue.Empty:
                 record = {}
+            flushed = False
             try:
                 if record is None:
                     if handle is not None:
@@ -140,31 +145,44 @@ class MotionLog:
                         if isinstance(record, dict)
                         else datetime.now(UTC).isoformat()
                     )
-                    wanted = f"{self.prefix}-{stamp[:13].replace('-', '')}-{self.boot_id[:8]}.jsonl"
-                    if wanted != name:
+                    data = (
+                        record
+                        if isinstance(record, str)
+                        else json.dumps(record, default=str, separators=(",", ":"))
+                    ) + "\n"
+                    wrote = len(data.encode())
+                    hour = stamp[:13].replace("-", "")
+                    # Parts of one hour keep every file under a chunk, so the open file cannot
+                    # outgrow the cap between hourly rotations (a log storm).
+                    if hour != open_hour or (size and size + wrote > chunk):
                         if handle is not None:
                             handle.flush()
                             os.fsync(handle.fileno())
                             handle.close()
                             handle = None
+                        part = part + 1 if hour == open_hour else 0
                         self.directory.mkdir(parents=True, exist_ok=True)
+                        while True:
+                            name = f"{self.prefix}-{hour}{f'.{part}' if part else ''}-{self.boot_id[:8]}.jsonl"
+                            try:
+                                size = (self.directory / name).stat().st_size
+                            except FileNotFoundError:
+                                size = 0
+                            if size == 0 or size + wrote <= chunk:
+                                break
+                            part += 1  # a restart in this hour resumes at the first part with room
                         # Held open across records and closed at rotation, so no context manager.
-                        handle = open(self.directory / wanted, "a", encoding="utf-8")  # noqa: SIM115
-                        name = wanted
-                        self._prune(keep=wanted)
-                    handle.write(
-                        (
-                            record
-                            if isinstance(record, str)
-                            else json.dumps(record, default=str, separators=(",", ":"))
-                        )
-                        + "\n"
-                    )
+                        handle = open(self.directory / name, "a", encoding="utf-8")  # noqa: SIM115
+                        open_hour = hour
+                        self._prune(keep=name)
+                    handle.write(data)
+                    size += wrote
                     dirty = True
                     # Hand each batch to the kernel at once, so a crashed or killed process
                     # loses nothing; only a power cut is bounded by the fsync interval.
                     if self._queue.empty():
                         handle.flush()
+                        flushed = True
                 now = time.monotonic()
                 if (
                     dirty
@@ -175,13 +193,23 @@ class MotionLog:
                     os.fsync(handle.fileno())
                     last_sync = now
                     dirty = False
+                    flushed = True
+                if flushed and lost is not None:
+                    _logger.info("Motion log write recovered", extra={"lost": lost})
+                    lost = None
             except Exception:
-                _logger.warning("Motion log write failed", exc_info=True)
+                # Warn once per streak: the API log feeds this writer, so a full or unwritable
+                # disk would otherwise print a traceback every second and flush the docker tail.
+                if lost is None:
+                    _logger.warning("Motion log write failed", exc_info=True)
+                    lost = 0
+                if record:
+                    lost += 1
                 if handle is not None:
                     with contextlib.suppress(OSError):
                         handle.close()
                 handle = None
-                name = None
+                open_hour = None
                 dirty = False
                 time.sleep(1.0)
 
