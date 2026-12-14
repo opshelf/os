@@ -80,8 +80,9 @@ def render_to_log_kwargs_preserve_event(
 # launcher sets PERSISTENT_LOG_ENV). docker drops a container's log when the container is
 # recreated, which every deploy does, and writes it without fsync, so a power cut can leave
 # its tail lost or unreadable. Files per UTC hour and boot, fsynced every 5 s, 1 GiB in all,
-# about a week of continuous cycling. Not the journal: on these Pis (16 KiB pages) each
-# journal entry costs 50-125 KB of SD writes, where an appended line costs its own size.
+# about ten days of continuous cycling. Not the journal: on the robots each journal entry
+# costs 50-125 KB of SD writes, and at 7 lines/s docker's journald driver wrote 34 MB per
+# 5 min against 13 MB for this writer (bench, 4 KiB pages); fsync every 15 s saves little.
 PERSISTENT_LOG_ENV = "OPENSHELF_API_LOG"
 PERSISTENT_LOG_DIR = Path(os.getenv("OPENSHELF_DATA_DIR", "data")) / "api_log"
 PERSISTENT_LOG_MAX_BYTES = 1024**3
