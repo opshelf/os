@@ -590,7 +590,7 @@ async def test_a_cancelled_retract_cancels_the_sampler(motion_log):
 
 def grip_script(position: int) -> dict[str, list[tuple[int, int, int]]]:
     return {
-        "safe_open": SAFE_OPEN,
+        "safe_open": list(SAFE_OPEN),
         "open": [(MOVING, 0x90, 0x30), (INNER, position, 0x32)],
     }
 
