@@ -76,12 +76,6 @@ _unknown_streak = 0
 _inactive = False
 # Reporting an unregistered component would register it as one that degrades the robot.
 _registered = False
-# Whether each recent place an enforced lip judged needed the lip to clear what the platform could
-# not (a platform block it did not share, or a platform unable to judge there).
-_lip_cleared: deque[bool] = deque(maxlen=60)
-# Platform surfaces from places the platform judged clear, for learning platform_surface.
-_surface_learning: deque[list[float]] = deque(maxlen=LEARN_FRAMES)
-_platform_lost_shown = False
 
 
 def check_config() -> Any:
@@ -91,13 +85,6 @@ def check_config() -> Any:
 # Most platform bins a cell's own background may take out of its judgement; a cell showing more
 # weak bins on a clear place is noted with none, so a dragged tray is never learned as background.
 MAX_CELL_WEAK_BINS = TRAY_CLEAR_MAX_CELL_WEAK_BINS
-# With the lip enforced, health reports the platform as lost once over this share of the recent
-# places the lip judged (out of at least PLATFORM_LOST_MIN) needed the lip to clear them: more
-# than a cabinet's own lit shelves explain (about a third on LB4a-6), the mark of a knocked camera
-# or a stale edge. The lip still guards the places meanwhile.
-PLATFORM_LOST_SHARE = 0.5
-PLATFORM_LOST_MIN = 20
-_LIP_CLEARED_REASONS = ("platform_unconfirmed", "lip_continuous")
 
 
 def _pose() -> dict[str, float]:
@@ -141,23 +128,7 @@ def _report_health() -> None:
     if _registered is False or _inactive is True:
         return
     # Read live: a caller's cfg can predate a calibration saved while the check was inactive.
-    global _platform_lost_shown
-    cfg = check_config()
-    cleared = sum(_lip_cleared)
-    _platform_lost_shown = False
-    if (
-        cfg.shelf_lip_check == "enforce"
-        and len(_lip_cleared) >= PLATFORM_LOST_MIN
-        and cleared > PLATFORM_LOST_SHARE * len(_lip_cleared)
-    ):
-        tracker.report(
-            HEALTH_COMPONENT,
-            FAILED,
-            code="tray_clear_partial",
-            params={"cleared": cleared, "places": len(_lip_cleared)},
-        )
-        _platform_lost_shown = True
-    elif is_calibrated(cfg) is True:
+    if is_calibrated(check_config()) is True:
         tracker.report(HEALTH_COMPONENT, READY)
     else:
         tracker.report(
@@ -225,7 +196,7 @@ def _lip_mode(cfg: Any, source: str) -> str:
 
 def _would_stop(result: tray_clear.TrayClearScore, lip_mode: str) -> bool:
     """Whether this blocked result stops the robot once the check is enforced: a lip trip only
-    with the lip enforced too. Independent of the check's mode, so shadow chooses as enforce."""
+    with the lip enforced too."""
     return result.reason != "lip_interrupted" or lip_mode == "enforce"
 
 
@@ -356,9 +327,7 @@ async def check_now(
         looks = [final.verdict]
         # Two looks must agree to stop: fingers or motion blur in one frame are not a tray. A
         # second look that cannot be taken makes the result unknown.
-        # A platform block the lip cleared takes the second look too: whatever would have
-        # stopped there without the lip still stops.
-        if final.verdict == "blocked" or final.reason == "platform_unconfirmed":
+        if final.verdict == "blocked":
             second = await grab(frame.arrival + cfg.confirm_delay_s, cfg)
             if second is None:
                 looks.append("unknown")
@@ -377,21 +346,12 @@ async def check_now(
                     second.gray, cfg, lip=lip_mode, ignore=ignore
                 )
                 looks.append(second_score.verdict)
-                first_stops = _would_stop(final, lip_mode)
-                if final.verdict != "blocked":
-                    if second_score.verdict == "blocked" and _would_stop(
-                        second_score, lip_mode
-                    ):
-                        shown, final = second, second_score
-                elif second_score.verdict != "blocked":
-                    # An enforced lip losing the tray in the second look does not clear a
-                    # platform that still blocks: the stop the first look gave stands.
-                    if not (
-                        first_stops and second_score.reason == "platform_unconfirmed"
-                    ):
-                        shown, final = second, second_score
                 # A second look tripped only by a shadow lip still overrules a platform stop.
-                elif first_stops and not _would_stop(second_score, lip_mode):
+                # Judged apart from the check's mode, so shadow logs the look enforce acts on.
+                if second_score.verdict != "blocked" or (
+                    _would_stop(final, lip_mode)
+                    and not _would_stop(second_score, lip_mode)
+                ):
                     shown, final = second, second_score
         details.update(final.summary())
         details.update(
@@ -495,16 +455,6 @@ async def check_after_place(
     learning = is_calibrated(cfg) is False
     if learning is False and outcome.verdict == "clear" and cell is not None:
         _note_cell(cell, outcome, cfg)
-    if cfg.shelf_lip_check == "enforce" and outcome.verdict != "unknown":
-        _lip_cleared.append(outcome.details.get("reason") in _LIP_CLEARED_REASONS)
-    if (
-        cfg.shelf_lip_check == "enforce"
-        and learning is False
-        and len(cfg.platform_surface) != cfg.bins
-        and outcome.details.get("reason") == "edge_continuous"
-        and outcome.gray is not None
-    ):
-        _learn_surface(outcome.gray, cfg)
     # A frame that tripped either check never teaches either one.
     if outcome.gray is not None and outcome.verdict != "blocked":
         if learning:
@@ -516,42 +466,12 @@ async def check_after_place(
         if outcome.verdict == "blocked":
             logger.warning("tray_left_on_tool_would_trip", **outcome.details)
         _spawn(_shadow_late_look(retracted_at, outcome, phase, cell))
-    if cfg.shelf_lip_check == "enforce":
-        _report_health()
-    elif _platform_lost_shown:
-        # The lip no longer clears for the platform: its places say nothing about it now.
-        _lip_cleared.clear()
-        _report_health()
     return outcome
 
 
-def _learn_surface(gray: np.ndarray, cfg: Any) -> None:
-    """The empty platform's surface, from places the platform itself judged clear: the reference
-    the lip needs before it may clear a platform block."""
-    surface = tray_clear.platform_surface(gray, cfg)
-    if surface is None:
-        return
-    _surface_learning.append(surface)
-    if len(_surface_learning) < LEARN_FRAMES:
-        return
-    reference = [
-        round(float(v), 1) for v in np.median(np.stack(_surface_learning), axis=0)
-    ]
-
-    def apply(draft: Any) -> None:
-        draft.robot.tool.tray_clear_check.platform_surface = reference
-
-    update_root_config(apply)
-    _surface_learning.clear()
-    logger.info("tray_clear_platform_surface_learned", surface=reference)
-
-
 def _note_cell(cell: str, outcome: TrayClearOutcome, cfg: Any) -> None:
-    """On a cell's first clear place, keep the platform bins its background hid there. Only the
-    platform's own clear counts: a place an enforced lip cleared tells nothing about the cell."""
+    """On a cell's first clear place, keep the platform bins its background hid there."""
     if cell in cfg.cell_weak_bins:
-        return
-    if outcome.details.get("reason") in _LIP_CLEARED_REASONS:
         return
     weak = [int(b) for b in outcome.details.get("bad_bins") or []]
     weak = weak if len(weak) <= MAX_CELL_WEAK_BINS else []
@@ -602,12 +522,9 @@ async def _fit_and_save(
         draft.robot.tool.tray_clear_check.edge_contrast = contrast
         # Cells' weak bins were taken against the edge being replaced.
         draft.robot.tool.tray_clear_check.cell_weak_bins = {}
-        draft.robot.tool.tray_clear_check.platform_surface = []
         draft.robot.tool.tray_clear_check.learned_pose = pose
 
     update_root_config(apply)
-    _lip_cleared.clear()
-    _surface_learning.clear()
     cfg = check_config()
     logger.info(
         "tray_clear_calibrated",
@@ -719,14 +636,11 @@ def forget_calibration() -> None:
         for key in tray_clear.LIP_FIELDS:
             setattr(draft.robot.tool.tray_clear_check, key, [])
         draft.robot.tool.tray_clear_check.cell_weak_bins = {}
-        draft.robot.tool.tray_clear_check.platform_surface = []
         draft.robot.tool.tray_clear_check.learned_pose = {}
 
     global _failed_fits
     update_root_config(apply)
     _learning.clear()
-    _lip_cleared.clear()
-    _surface_learning.clear()
     _lip_learning.clear()
     _failed_fits = 0
     logger.info("tray_clear_calibration_forgotten")

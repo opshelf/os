@@ -348,7 +348,6 @@
 	"tray_clear_inactive": "The tray check cannot judge the tool camera and is not protecting shelf places. Check the tool camera and its calibration.",
 	"tray_clear_learning": "The tray check is learning the tool platform edge from shelf places ({count} of {total} so far). It stops nothing until then.",
 	"tray_clear_no_edge": "The tool camera does not show the platform edge. Empty and retract the tool, then calibrate again.",
-	"tray_clear_partial": "The shelf lip had to clear {cleared} of the last {places} places because the tool platform edge could not judge them, more than the shelves alone explain. Check the tool camera, then relearn the tray check.",
 	"tray_clear_unstable": "The tool camera frames did not agree. Keep the tool empty, retracted and still, then calibrate again.",
 	"tray_config_conflict": "The bin's settings conflict with the stored items. Check the bin's barcode and settings.",
 	"tray_fetch_failed": "The bin could not be fetched. Check the robot status before fetching it again.",

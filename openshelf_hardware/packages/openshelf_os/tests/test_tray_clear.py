@@ -136,16 +136,10 @@ SHELF = {
 }
 
 
-def expected(lip: str, platform: str, shelf: str, surface: bool) -> tuple[str, str]:
-    """An enforced lip that reads the place clear clears it, a platform block only while the
-    platform's surface still looks empty; everything else decides as before the lip could clear
-    anything: the platform first, then a lip trip."""
-    if lip == "enforce" and shelf == "clear":
-        if platform == "blocked":
-            return ("clear", "platform_unconfirmed") if surface else PLATFORM["blocked"]
-        if platform in ("too_weak", "not_calibrated"):
-            return ("clear", "lip_continuous")
-        return PLATFORM[platform]
+def expected(lip: str, platform: str, shelf: str) -> tuple[str, str]:
+    """The lip only ever adds a stop: the platform decides first, then a lip trip, and an enforced
+    lip that cannot be read leaves a clear platform unknown. Nothing the lip shows clears a place
+    the platform does not."""
     if lip == "off" or platform == "blocked":
         return PLATFORM[platform]
     if shelf == "blocked":
@@ -158,9 +152,8 @@ def expected(lip: str, platform: str, shelf: str, surface: bool) -> tuple[str, s
 @pytest.mark.parametrize("lip", ["off", "shadow", "enforce"])
 @pytest.mark.parametrize("platform", list(PLATFORM))
 @pytest.mark.parametrize("shelf", list(SHELF))
-@pytest.mark.parametrize("surface", [True, False])
 def test_judge_decides_every_combination_of_platform_lip_and_lip_mode(
-    monkeypatch, lip, platform, shelf, surface
+    monkeypatch, lip, platform, shelf
 ):
     """The decision table of what stops a place, the safety core of the check."""
     monkeypatch.setattr(
@@ -176,8 +169,6 @@ def test_judge_decides_every_combination_of_platform_lip_and_lip_mode(
         lambda gray, cfg: tray_clear.TrayClearScore(*SHELF[shelf]),
     )
 
-    monkeypatch.setattr(tray_clear, "surface_matches", lambda gray, cfg: surface)
-
     result = tray_clear.judge(np.zeros((4, 4), np.uint8), TrayClearCheck(), lip=lip)
 
-    assert (result.verdict, result.reason) == expected(lip, platform, shelf, surface)
+    assert (result.verdict, result.reason) == expected(lip, platform, shelf)
