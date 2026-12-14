@@ -2787,6 +2787,28 @@ async def test_alarm_history_is_logged_before_the_reset_erases_it(
 
 
 @pytest.mark.asyncio
+async def test_a_failing_motion_log_write_still_stops_an_axis_whose_monitoring_failed(
+    mock_controller, monkeypatch, motion_log_stays_out_of_the_runtime_data_dir
+):
+    def broken_write(*args, **kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(
+        motion_log_stays_out_of_the_runtime_data_dir, "write", broken_write
+    )
+    motor = Motor(mock_controller, y_axis_params())
+    motor.stop = AsyncMock()
+    motor._dump_flight_recorder = Mock(return_value=None)
+    state = MotionWaitState(start_time=0.0, last_movement_time=0.0)
+
+    await motor._fail_motion_monitoring(ModbusError("bus timeout"), False, state, None)
+
+    motor.stop.assert_awaited_once()
+    assert motor._status is MotorStatus.ERROR
+    assert len(motor._flight_recorder) == 1
+
+
+@pytest.mark.asyncio
 async def test_telemetry_off_configure_and_alarm_reset_read_no_diagnostics(
     mock_controller, monkeypatch, motion_log_stays_out_of_the_runtime_data_dir
 ):

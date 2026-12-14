@@ -835,13 +835,19 @@ class Motor:
         self._flight_recorder.append(entry)
         if self._telemetry is False:
             return
-        motion_log.MOTION_LOG.write(
-            "sample",
-            pi_undervoltage=motion_log.MOTION_LOG.pi_undervoltage(),
-            **{
-                key: value for key, value in asdict(entry).items() if key != "timestamp"
-            },
-        )
+        # Called on the way to stopping a failed move: telemetry must never raise past here.
+        try:
+            motion_log.MOTION_LOG.write(
+                "sample",
+                pi_undervoltage=motion_log.MOTION_LOG.pi_undervoltage(),
+                **{
+                    key: value
+                    for key, value in asdict(entry).items()
+                    if key != "timestamp"
+                },
+            )
+        except Exception:
+            self._logger.debug("Motion log write failed", exc_info=True)
 
     async def _read_brake_output_for_recorder(self) -> int | None:
         """Diagnostic only: a failed read must never fail the move it records."""
