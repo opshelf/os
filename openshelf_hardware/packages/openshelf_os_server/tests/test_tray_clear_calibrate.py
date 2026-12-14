@@ -555,13 +555,30 @@ async def test_a_test_builds_blind_cells_read_as_fully_judged(camera):
         await place(camera, shelf_view(seed))
     assert tray_clear.is_calibrated(camera.cfg)
     legacy = {f"1:{i}:13": list(range(24)) for i in range(12)}
-    legacy["1:99:13"] = [3, 9]
+    legacy["1:3:13"] = [2, 5, 8, 11, 14]
+    legacy["1:99:13"] = [3, 9, 15, 21]
     camera.cfg = TrayClearCheck(**{**camera.cfg.model_dump(), "cell_weak_bins": legacy})
 
-    assert camera.cfg.cell_weak_bins["1:3:13"] == []
-    assert camera.cfg.cell_weak_bins["1:99:13"] == [3, 9]
+    assert camera.cfg.cell_weak_bins == {"1:99:13": [3, 9, 15, 21]}
     over_platform = shelf_view(91)
     over_platform[int(0.55 * HEIGHT) : int(0.93 * HEIGHT), :] = 70
     camera.frames = [over_platform, over_platform]
     dragged = await tray_clear.check_after_place(0.0, "place", "1:3:13")
     assert (dragged.verdict, dragged.enforce) == ("blocked", True)
+
+
+@pytest.mark.asyncio
+async def test_a_test_builds_blind_cell_notes_its_pegs_again(camera):
+    """A cell whose stored entry a test build overfilled is noted afresh on its next clear place."""
+    camera.cfg = TrayClearCheck(mode="enforce")
+    tray_clear.register_health()
+    for seed in range(tray_clear.LEARN_FRAMES):
+        await place(camera, shelf_view(seed))
+    cell = "1:3:13"
+    camera.cfg = TrayClearCheck(
+        **{**camera.cfg.model_dump(), "cell_weak_bins": {cell: list(range(24))}}
+    )
+
+    camera.frames = [pegged(shelf_view(72), [7, 17])] * 2
+    assert (await tray_clear.check_after_place(0.0, "place", cell)).verdict == "clear"
+    assert camera.cfg.cell_weak_bins[cell] == [7, 17]

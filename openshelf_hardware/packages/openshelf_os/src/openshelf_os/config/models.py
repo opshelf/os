@@ -833,11 +833,13 @@ class TrayClearCheck(BaseModel):
         if self.roi_x1 <= self.roi_x0:
             raise ValueError("roi_x1 must be greater than roi_x0")
         # A test build (n30g30/tray-check-per-cell before 4ddaf511) stored any number of bins per
-        # cell here. A cell's first place notes at most four, and none when it hid more, so a
-        # longer entry reads as none: the platform judges the whole cell again.
+        # cell here; a cell's first place notes at most four. A longer entry reads as a cell not
+        # yet noted: the platform judges all of it until its next clear place notes it again,
+        # which also overwrites the stored entry.
         self.cell_weak_bins = {
-            cell: (bins if len(bins) <= MAX_CELL_WEAK_BINS else [])
+            cell: bins
             for cell, bins in self.cell_weak_bins.items()
+            if len(bins) <= MAX_CELL_WEAK_BINS
         }
         return self
 
