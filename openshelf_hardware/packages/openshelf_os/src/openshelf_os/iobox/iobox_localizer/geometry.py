@@ -22,13 +22,19 @@ class Coordinate:
         """Return the coordinate as a tuple (x, y)."""
         return (self.x, self.y)
 
-    def distance_to(self, other: "Coordinate") -> float:
+    def distance_to(self, other: Coordinate) -> float:
         """Calculate the Euclidean distance to another coordinate."""
         return ((self.x - other.x) ** 2 + (self.y - other.y) ** 2) ** 0.5
 
 
 @dataclass(frozen=True)
 class Rectangle:
+    """An axis-aligned rectangle found in an image, such as the baseplate.
+
+    ``y`` grows downward, so ``top`` is less than ``bottom``. ``score`` is the mean
+    of ``side_scores``; higher means stronger edges along the sides.
+    """
+
     left: int
     top: int
     right: int
@@ -45,6 +51,8 @@ class Rectangle:
 
 @dataclass(frozen=True)
 class Circle:
+    """A circle in an image, such as a baseplate screw, given by its center and radius."""
+
     x: float
     y: float
     radius: float
@@ -52,6 +60,8 @@ class Circle:
 
 @dataclass(frozen=True)
 class CircleQuad:
+    """Four circles at the corners of a near-rectangle, such as the baseplate screws."""
+
     # Corners in order around the quadrilateral, so consecutive corners are linked.
     corners: tuple[Circle, Circle, Circle, Circle]
     # Largest deviation of a corner angle from 90 degrees.
@@ -62,7 +72,10 @@ class CircleQuad:
         return [(self.corners[i], self.corners[(i + 1) % 4]) for i in range(4)]
 
     def pitch_px(self) -> tuple[float, float]:
-        """Mean length of the horizontal links and of the vertical links, in pixels."""
+        """Mean length of the horizontal links and of the vertical links, in pixels.
+
+        Needs at least one link of each kind; without one, that mean is NaN.
+        """
         horizontal: list[float] = []
         vertical: list[float] = []
         for start, end in self.links():
@@ -72,10 +85,16 @@ class CircleQuad:
 
 
 def is_vertical(start: Circle, end: Circle) -> bool:
+    """Return True if the line between the two centers is steeper than 45 degrees."""
     return abs(end.y - start.y) > abs(end.x - start.x)
 
 
 def corner_angle_deg(previous: Circle, corner: Circle, following: Circle) -> float:
+    """Return the angle at ``corner`` between the lines to its two neighbors, 0 to 180 degrees.
+
+    The centers of both neighbors must differ from that of ``corner``; otherwise the
+    result is NaN.
+    """
     a = np.array([previous.x - corner.x, previous.y - corner.y])
     b = np.array([following.x - corner.x, following.y - corner.y])
     cosine = float(np.dot(a, b) / (np.linalg.norm(a) * np.linalg.norm(b)))

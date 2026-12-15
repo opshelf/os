@@ -1194,21 +1194,14 @@ export async function confirmIOCameraCalibration(captureId: string): Promise<{ s
 	});
 }
 
-export interface IOCameraEdgeDistances {
-	left: number;
-	right: number;
-	back: number;
-	front: number;
-}
-
 export interface IOCameraDetection {
 	kind: 'circle' | 'rectangle' | 'square';
 	// both are the radius for a circle
 	width_mm: number;
 	length_mm: number;
 	centroid_px: PixelCoordinate;
-	edge_distances_px: IOCameraEdgeDistances;
-	edge_distances_mm: IOCameraEdgeDistances;
+	// positive when the centroid is right of the baseplate centerline, negative when left
+	centerline_delta_mm: number;
 }
 
 export interface IOCameraDetectionCapture {

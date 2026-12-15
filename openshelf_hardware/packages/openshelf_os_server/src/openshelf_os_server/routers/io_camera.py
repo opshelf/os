@@ -5,7 +5,7 @@ import base64
 import logging
 import os
 import time
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 from uuid import uuid4
@@ -54,7 +54,7 @@ class PendingCalibration:
 
     capture_id: str
     measured: CalibrationConfig.Measured
-    # One of the frames it was measured in: the empty box that items are later compared with.
+    # The average of the frames it was measured in: the empty box that items are later compared with.
     empty_box: np.ndarray
 
 
@@ -78,15 +78,6 @@ class ConfirmResponse(BaseModel):
     calibration_config: CalibrationConfig
 
 
-class EdgeDistancesResponse(BaseModel):
-    """Distance to each edge of the baseplate; negative when the centroid is past that edge."""
-
-    left: float
-    right: float
-    back: float
-    front: float
-
-
 class Detection(BaseModel):
     kind: Literal["circle", "rectangle", "square"] = Field(
         description="Shape found; a square is a square body around a round cap."
@@ -94,8 +85,9 @@ class Detection(BaseModel):
     width_mm: float = Field(description="Bounding box side running left to right; the radius for a circle.")
     length_mm: float = Field(description="Bounding box side running front to back; the radius for a circle.")
     centroid_px: Coordinate
-    edge_distances_px: EdgeDistancesResponse
-    edge_distances_mm: EdgeDistancesResponse
+    centerline_delta_mm: float = Field(
+        description="Left-right distance from the baseplate centerline to the centroid; positive when right of it."
+    )
 
 
 class DetectionResponse(BaseModel):
@@ -113,13 +105,6 @@ def _empty_box_path() -> Path:
     return _data_dir() / "empty_box.png"
 
 
-def _capture_frame() -> np.ndarray:
-    service = get_iobox_sizer_or_error()
-    # With no stream running, the first read can be a frame buffered a while ago.
-    service.capture_frame()
-    return service.capture_frame()
-
-
 def _capture_frames() -> list[np.ndarray]:
     service = get_iobox_sizer_or_error()
     # With no stream running, the first read can be a frame buffered a while ago.
@@ -129,6 +114,11 @@ def _capture_frames() -> list[np.ndarray]:
         time.sleep(CAPTURE_INTERVAL_S)
         frames.append(service.capture_frame())
     return frames
+
+
+def _average(frames: list[np.ndarray]) -> np.ndarray:
+    """Return the mean of ``frames``: the same picture with less camera noise."""
+    return np.mean(frames, axis=0).round().astype(np.uint8)
 
 
 def _write_png(path: Path, image: np.ndarray) -> None:
@@ -206,7 +196,7 @@ async def capture_endpoint() -> CaptureResponse:
             error_code=code,
         )
 
-    _pending = PendingCalibration(capture_id=uuid4().hex, measured=result.measured, empty_box=frames[0])
+    _pending = PendingCalibration(capture_id=uuid4().hex, measured=result.measured, empty_box=_average(frames))
     return CaptureResponse(capture_id=_pending.capture_id, image_base64=image, measured=result.measured)
 
 
@@ -260,7 +250,7 @@ def _detect(frame: np.ndarray, empty_box: np.ndarray, config: UvcCamConfig) -> t
 async def detect_endpoint() -> DetectionResponse:
     """Detect an item in the IO box.
 
-    Requires `robot:control`. Takes one frame, compares it with the empty IO box image kept
+    Requires `robot:control`. Averages a few frames, compares the result with the empty IO box image kept
     by the last calibration, and returns the labeled image with the item's size and position.
     Sizes are at the scale of the baseplate, so a tall item measures larger than it is. Saves
     no result. When no item is found, `detection` is null and `error` says what to check.
@@ -276,7 +266,7 @@ async def detect_endpoint() -> DetectionResponse:
         raise api_error(status.HTTP_409_CONFLICT, "io_camera_reference_missing")
 
     try:
-        frame = await asyncio.to_thread(_capture_frame)
+        frame = _average(await asyncio.to_thread(_capture_frames))
     except Exception as exc:
         logger.warning("IO camera detection capture failed", exc_info=exc)
         raise api_error(status.HTTP_503_SERVICE_UNAVAILABLE, "camera_unavailable") from exc
@@ -304,7 +294,6 @@ async def detect_endpoint() -> DetectionResponse:
             width_mm=found.width_mm,
             length_mm=found.length_mm,
             centroid_px=found.centroid_px,
-            edge_distances_px=EdgeDistancesResponse(**asdict(found.edge_distances_px)),
-            edge_distances_mm=EdgeDistancesResponse(**asdict(found.edge_distances_mm)),
+            centerline_delta_mm=found.centerline_delta_mm,
         ),
     )

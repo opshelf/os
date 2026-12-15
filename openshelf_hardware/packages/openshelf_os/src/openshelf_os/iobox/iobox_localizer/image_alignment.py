@@ -58,7 +58,6 @@ import numpy as np
 
 from openshelf_os.config import ConfigError
 from openshelf_os.iobox.iobox_localizer.geometry import Coordinate
-from openshelf_os.iobox.iobox_localizer.io_cam_calibration import _profile_peaks, calibrate
 from openshelf_os.iobox.iobox_localizer.image_processing import (
     TEST_IMAGES_DIR,
     draw_baseplate,
@@ -66,6 +65,10 @@ from openshelf_os.iobox.iobox_localizer.image_processing import (
     output_dir,
     show,
     sobel_xy,
+)
+from openshelf_os.iobox.iobox_localizer.io_cam_calibration import (
+    _profile_peaks,
+    calibrate,
 )
 from openshelf_os.iobox.iobox_localizer.models import UvcCamConfig
 
@@ -145,6 +148,13 @@ BODY_STRAIGHT_FRACTION = 0.75
 # least fraction of a side that must be away from them to judge it.
 BODY_SIDE_MIN_SUPPORT = 0.75
 BODY_SIDE_MIN_FREE = 0.3
+# Least brightness step across a side, averaged along it, in gray levels at
+# REFERENCE_PLATE_LEVEL. It is measured over 2 * BODY_STEP_PX pixels, less the change
+# just outside them, so it must be a sharp, straight line: noise averages out, and
+# the soft shadow around a round item is too gradual. Sides of real bodies on the test
+# images score 4.8 or more; false squares around round items score up to 1.8.
+BODY_SIDE_MIN_STEP = 3.0
+BODY_STEP_PX = 2
 
 SHAPE_COLOR = (0, 255, 0)  # green, BGR
 CAP_COLOR = (255, 255, 0)  # cyan, BGR
@@ -175,6 +185,8 @@ class AlignmentImages:
     mask: np.ndarray
     # |edges(input) - edges(calibration)| after lighting removal, inside the mask; float32.
     edge_difference: np.ndarray
+    # input - calibration in gray levels, lightly blurred and scaled to REFERENCE_PLATE_LEVEL; float32.
+    brightness_change: np.ndarray
     # The edge difference thresholded: 255 at or above the threshold, 0 elsewhere.
     binary: np.ndarray
     # Strong edges of the calibration image itself (the empty box), grown: 255 on them.
@@ -314,9 +326,11 @@ def compare_to_calibration(
     mask[leds > 0] = 0
     # Static edges come from the unadjusted image, so they are the same for every input.
     calibration_edges = lighting_free_edges(calibration, sigma_px, ksize) * _edge_scale(_gray(calibration), config)
+    edge_scale = _edge_scale(matched, config)
+    brightness_change = cv2.GaussianBlur(_gray(image).astype(np.float32) - matched, (0, 0), 1.2) * edge_scale
     edge_difference = np.abs(
         lighting_free_edges(image, sigma_px, ksize) - lighting_free_edges(matched, sigma_px, ksize)
-    ) * _edge_scale(matched, config)
+    ) * edge_scale
     edge_difference[mask == 0] = 0
     binary = np.where(edge_difference >= threshold, 255, 0).astype(np.uint8)
     static_edges = cv2.dilate(
@@ -331,6 +345,7 @@ def compare_to_calibration(
         raw_difference=cv2.absdiff(_gray(image), _gray(calibration)),
         mask=mask,
         edge_difference=edge_difference,
+        brightness_change=brightness_change,
         binary=binary,
         static_edges=static_edges,
     )
@@ -507,14 +522,41 @@ def find_rectangle(
     )
 
 
+def _side_steps(
+    brightness: np.ndarray, xs: np.ndarray, ys: np.ndarray, outward: np.ndarray, free: np.ndarray
+) -> np.ndarray:
+    """Return how sharp the brightness step across each line is, averaged along the line.
+
+    Each row of (xs, ys) is one line; consecutive rows are one pixel further along
+    ``outward``. Only the ``free`` points count. A step up to a pixel beside a line
+    counts for it.
+    """
+    count = np.maximum(free.sum(axis=1), 1)
+
+    def level(offset: int) -> np.ndarray:
+        shifted_x = (xs + offset * outward[0]).astype(np.float32)
+        shifted_y = (ys + offset * outward[1]).astype(np.float32)
+        values = cv2.remap(brightness, shifted_x, shifted_y, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+        return (values * free).sum(axis=1) / count
+
+    near, far = BODY_STEP_PX, 3 * BODY_STEP_PX
+    across = level(near) - level(-near)
+    # The same width just outside it, half on each side: what a gradual change would give.
+    around = (level(far) - level(near) + level(-near) - level(-far)) / 2
+    sharpness = np.abs(across - around)
+    padded = np.pad(sharpness, 1, mode="edge")
+    return np.max([padded[:-2], sharpness, padded[2:]], axis=0)
+
+
 def find_body(images: AlignmentImages, cap: DetectedShape) -> DetectedShape | None:
     """Return the square bottle body around the round ``cap``, or None if the item is just round.
 
     For each rotation, a line parallel to each of the four sides is slid outward
-    from the cap, and every distance where it lies on faint edges is a candidate
-    side. The best-covered set of four sides that is roughly square, roughly
-    centered on the cap and larger than it wins. Points on the empty box's own
-    edges, or right next to the cap, are not counted either way.
+    from the cap, and every distance where it lies on faint edges, with a sharp
+    step in brightness across it, is a candidate side. The best-covered set of four
+    sides that is roughly square, roughly centered on the cap and larger than it
+    wins. Points on the empty box's own edges, or right next to the cap, are not
+    counted either way.
     """
     radius = cap.size_px[0]
     max_offset = BODY_MAX_CENTER_OFFSET_RADII * radius
@@ -542,7 +584,14 @@ def find_body(images: AlignmentImages, cap: DetectedShape) -> DetectedShape | No
             free = _covered(usable, xs, ys)
             hits = (_covered(faint, xs, ys) & free).sum(axis=1)
             support = np.where(free.mean(axis=1) >= BODY_SIDE_MIN_FREE, hits / np.maximum(free.sum(axis=1), 1), 0)
-            sides.append([(float(d), float(s)) for d, s in zip(distances, support) if s >= BODY_SIDE_MIN_SUPPORT])
+            step = _side_steps(images.brightness_change, xs, ys, outward, free)
+            sides.append(
+                [
+                    (float(d), float(s))
+                    for d, s, sharpness in zip(distances, support, step)
+                    if s >= BODY_SIDE_MIN_SUPPORT and sharpness >= BODY_SIDE_MIN_STEP
+                ]
+            )
 
         def pairs(
             near: list[tuple[float, float]], far: list[tuple[float, float]]
@@ -600,16 +649,6 @@ def overlay(images: AlignmentImages, shape: DetectedShape | None) -> np.ndarray:
 
 
 @dataclass(frozen=True)
-class EdgeDistances:
-    """Distance from a point to each edge of the baseplate; negative when the point is past that edge."""
-
-    left: float
-    right: float
-    back: float
-    front: float
-
-
-@dataclass(frozen=True)
 class ShapeMeasurement:
     # Sides of the shape's (rotated) bounding box: width is the side running more left to
     # right in the image, length the one running more front to back. For a circle both are
@@ -617,8 +656,9 @@ class ShapeMeasurement:
     width_mm: float
     length_mm: float
     centroid_px: Coordinate
-    edge_distances_px: EdgeDistances
-    edge_distances_mm: EdgeDistances
+    # Left-right distance from the baseplate centerline to the centroid; positive when the
+    # centroid is right of the centerline in the image, negative when left.
+    centerline_delta_mm: float
 
 
 def measure_shape(shape: DetectedShape, config: UvcCamConfig) -> ShapeMeasurement:
@@ -627,26 +667,18 @@ def measure_shape(shape: DetectedShape, config: UvcCamConfig) -> ShapeMeasuremen
     The top of a tall item is closer to the camera than the baseplate, so it
     measures larger than it is. Raises ``ValueError`` when the camera is not calibrated.
     """
-    left, top, right, bottom = _baseplate_bounds(config)
+    measured = config.calibration_config.measured
+    if measured is None:
+        raise ValueError("the camera is not calibrated")
     scale = config.calibration_config.mm_per_px
     across, along = shape.size_px
     angle = np.deg2rad(shape.angle_deg)
-    center = shape.center
-    distances = EdgeDistances(
-        left=center.x - left, right=right - center.x, back=center.y - top, front=bottom - center.y
-    )
     return ShapeMeasurement(
         # The scales differ by direction, so a rotated side is converted by its components.
         width_mm=float(np.hypot(across * np.cos(angle) * scale.x, across * np.sin(angle) * scale.y)),
         length_mm=float(np.hypot(along * np.sin(angle) * scale.x, along * np.cos(angle) * scale.y)),
-        centroid_px=center,
-        edge_distances_px=distances,
-        edge_distances_mm=EdgeDistances(
-            left=distances.left * scale.x,
-            right=distances.right * scale.x,
-            back=distances.back * scale.y,
-            front=distances.front * scale.y,
-        ),
+        centroid_px=shape.center,
+        centerline_delta_mm=(shape.center.x - measured.centerline_px) * scale.x,
     )
 
 

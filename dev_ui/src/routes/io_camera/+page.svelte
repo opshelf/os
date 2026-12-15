@@ -10,7 +10,6 @@
 		type IOCameraCapture,
 		type IOCameraDetection,
 		type IOCameraDetectionCapture,
-		type IOCameraEdgeDistances,
 		type PixelCoordinate
 	} from '$lib';
 	import { errorText, t } from '$lib/i18n.svelte';
@@ -38,12 +37,6 @@
 		rectangle: 'rectangle',
 		square: 'square with round cap'
 	};
-	const EDGES: { side: keyof IOCameraEdgeDistances; label: string }[] = [
-		{ side: 'left', label: 'centroid to left edge' },
-		{ side: 'right', label: 'centroid to right edge' },
-		{ side: 'back', label: 'centroid to back edge' },
-		{ side: 'front', label: 'centroid to front edge' }
-	];
 
 	const processedImage = $derived(capture?.image_base64 ?? detectionCapture?.image_base64 ?? null);
 	const detection = $derived(detectionCapture?.detection ?? null);
@@ -260,15 +253,7 @@
 						></tr
 					>
 					<tr><td>{t('centroid (px)')}</td><td>{formatPair(detection.centroid_px, ', ')}</td></tr>
-					{#each EDGES as { side, label } (side)}
-						<tr
-							><td>{t(label)}</td><td
-								>{detection.edge_distances_mm[side].toFixed(1)} mm ({detection.edge_distances_px[side].toFixed(
-									1
-								)} px)</td
-							></tr
-						>
-					{/each}
+					<tr><td>{t('Centerline Delta')}</td><td>{detection.centerline_delta_mm.toFixed(1)} mm</td></tr>
 				</tbody>
 			</table>
 		{/if}

@@ -120,8 +120,8 @@ class CameraParams(BaseModel):
     buffer_size: int = Field(
         default=1, gt=0, description="Number of frames the capture driver buffers."
     )
-    exposure_100us: int | None = Field(
-        default=None,
+    exposure_100us: int = Field(
+        default=40,
         ge=1,
         le=5000,
         description=(

@@ -34,7 +34,11 @@ import cv2
 import numpy as np
 
 from openshelf_os.config import ConfigError, load_config_file
-from openshelf_os.iobox.iobox_localizer.io_cam_calibration import CENTER_LINE_COLOR, RECTANGLE_COLOR, calibrate
+from openshelf_os.iobox.iobox_localizer.io_cam_calibration import (
+    CENTER_LINE_COLOR,
+    RECTANGLE_COLOR,
+    calibrate,
+)
 from openshelf_os.iobox.iobox_localizer.models import UvcCamConfig
 
 HERE = Path(__file__).parent

@@ -52,8 +52,5 @@ export const zhCamera: Record<string, string> = {
 	'width (radius)': '宽度（半径）',
 	'length (radius)': '长度（半径）',
 	'centroid (px)': '质心 (px)',
-	'centroid to left edge': '质心到左边缘',
-	'centroid to right edge': '质心到右边缘',
-	'centroid to back edge': '质心到后边缘',
-	'centroid to front edge': '质心到前边缘'
+	'Centerline Delta': '中心线偏差'
 };
