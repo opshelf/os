@@ -98,6 +98,8 @@ export const ZH_ERRORS: Record<string, string> = {
 	'internal_error': '设备无法完成该操作。检查设备状态后重试。',
 	'invalid_location': '该仓位无效。',
 	'io_box_occupied': 'IO box 未清空。从电子秤上取下物品，等待读数为空。',
+	'io_camera_calibration_failed': '未找到底板或其四颗螺丝。清空 IO box，然后重新拍摄图像。',
+	'io_camera_capture_expired': '该拍摄结果已失效。重新拍摄图像。',
 	'iobox_sizer_unavailable': 'IO box 测量工具不可用。重试。',
 	'item_access_denied': '无权取出该物品。',
 	'item_already_stored': '该物品已存入。先取出再重新存入。',

@@ -55,7 +55,7 @@ import cv2
 import numpy as np
 
 from openshelf_os.config import ConfigError
-from openshelf_os.iobox.iobox_localizer.calibration import _profile_peaks, calibrate
+from openshelf_os.iobox.iobox_localizer.io_cam_calibration import _profile_peaks, calibrate
 from openshelf_os.iobox.iobox_localizer.image_processing import (
     TEST_IMAGES_DIR,
     load_camera_config,

@@ -215,6 +215,8 @@ CODE_MESSAGES: dict[str, str] = {
     "internal_error": "The machine could not complete the action. Check the machine status before trying again.",
     "invalid_location": "That cell is not valid.",
     "io_box_occupied": IO_BOX_OCCUPIED_ERROR,
+    "io_camera_calibration_failed": "The baseplate or its four screws were not found. Empty the IO box, then capture another image.",
+    "io_camera_capture_expired": "This capture is no longer available. Capture another image.",
     "iobox_sizer_unavailable": "The IO box measure tool is not available. Try again.",
     "item_access_denied": "You do not have permission to retrieve this item.",
     "item_already_stored": "This item is already stored. Retrieve it before storing it again.",

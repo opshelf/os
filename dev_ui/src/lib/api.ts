@@ -1160,6 +1160,40 @@ export async function captureSizerCameraBlank(): Promise<{ success: boolean; bla
 }
 
 
+export interface PixelCoordinate {
+	x: number;
+	y: number;
+}
+
+export interface IOCameraMeasured {
+	screw_pitch_px: PixelCoordinate;
+	base_origin_px: PixelCoordinate;
+	base_size_px: PixelCoordinate;
+	centerline_px: number;
+	screw_radius_px: number | null;
+}
+
+export interface IOCameraCapture {
+	// null when the baseplate or screws were not found, so there is nothing to confirm
+	capture_id: string | null;
+	image_base64: string;
+	measured: IOCameraMeasured | null;
+	error: string | null;
+	error_code: string | null;
+}
+
+export async function captureIOCameraCalibration(): Promise<IOCameraCapture> {
+	return apiFetch<IOCameraCapture>('/io_camera/calibration/capture', { method: 'POST' });
+}
+
+export async function confirmIOCameraCalibration(captureId: string): Promise<{ success: boolean }> {
+	return apiFetch<{ success: boolean }>('/io_camera/calibration/confirm', {
+		method: 'POST',
+		headers: { 'Content-Type': 'application/json' },
+		body: JSON.stringify({ capture_id: captureId })
+	});
+}
+
 export const getIOBoxSizerStatus = getSizerStatus;
 export const getIOBoxSizerConfig = getSizerConfig;
 export const setIOBoxSizerConfig = setSizerConfig;

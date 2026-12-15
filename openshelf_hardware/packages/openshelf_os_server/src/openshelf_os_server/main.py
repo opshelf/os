@@ -133,6 +133,7 @@ from openshelf_os_server.routers import (
     cycle_test,
     demo,
     import_jobs,
+    io_camera,
     iobox_sizer,
     onboarding,
     printer,
@@ -1674,6 +1675,7 @@ app.include_router(access_levels.router)
 app.include_router(audit.router)
 app.include_router(camera.router, prefix="/api/camera")
 app.include_router(iobox_sizer.router, prefix="/api/iobox/sizer")
+app.include_router(io_camera.router, prefix="/api/io_camera")
 app.include_router(cabinet.router, prefix="/api/cabinet")
 app.include_router(robot.router, prefix="/api/robot")
 app.include_router(storage.router, prefix="/api/storage")

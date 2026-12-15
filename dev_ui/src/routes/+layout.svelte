@@ -48,6 +48,7 @@
 	const moreLinks: NavLink[] = [
 		{ href: '/scale', label: 'scale' },
 		{ href: '/sizer', label: 'sizer', requiresSizer: true },
+		{ href: '/io_camera', label: 'io camera', requiresSizer: true },
 		{ href: '/scanner', label: 'scanner' },
 		{ href: '/printer', label: 'printer' },
 		{ href: '/wifi', label: 'wifi' }
