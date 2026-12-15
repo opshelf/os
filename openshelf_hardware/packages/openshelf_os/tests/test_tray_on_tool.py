@@ -220,7 +220,7 @@ async def test_recover_reactivates_once_the_tray_is_off_the_tool(monkeypatch):
     tool.retract_empty = AsyncMock(side_effect=lambda: bus.writes.append(("retract",)))  # type: ignore[method-assign]
     robot = Robot.__new__(Robot)
     robot._tool = tool
-    robot._io = SimpleNamespace(get_door_state=lambda: False, ensure_door_homed=AsyncMock())
+    robot._io = SimpleNamespace(door=SimpleNamespace(get_state=lambda: False, ensure_homed=AsyncMock()))
     latch: list[bool] = []
     tool.set_tray_latch(latch.append)
     await tool.configure(isolate=True, home_on_init=False, tray_may_be_on_tool=True)
@@ -254,7 +254,7 @@ async def test_a_release_that_activated_on_a_possible_tray_is_retaught_by_the_re
     tool.home = AsyncMock(side_effect=lambda **_: bus.writes.append(("home",)))  # type: ignore[method-assign]
     robot = Robot.__new__(Robot)
     robot._tool = tool
-    robot._io = SimpleNamespace(home_door=AsyncMock())
+    robot._io = SimpleNamespace(door=SimpleNamespace(home=AsyncMock()))
     await tool.configure(isolate=True, home_on_init=False, tray_may_be_on_tool=True)
     await robot.release_gripper()
     bus.writes.clear()

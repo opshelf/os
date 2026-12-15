@@ -1,6 +1,7 @@
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
+from openshelf_os.iobox.door import IODoor
 from openshelf_os.iobox.iobox import IOBox
 from openshelf_os.robot.commands import StopCommand
 from openshelf_os.robot.core import Robot
@@ -12,7 +13,7 @@ async def test_stop_motion_halts_the_motors_but_keeps_the_safety_monitors_runnin
     monitors down the way stop() does, the robot would keep running unguarded until a restart."""
     curtain_monitor = SimpleNamespace(stop=AsyncMock())
     io = IOBox.__new__(IOBox)
-    io._md = SimpleNamespace(stop=AsyncMock())
+    io._door = IODoor(SimpleNamespace(stop=AsyncMock()), SimpleNamespace(), curtain_blocked=lambda: False, on_fault=lambda: None)
     io._curtain_monitors = [curtain_monitor]
 
     robot = Robot.__new__(Robot)
@@ -26,7 +27,7 @@ async def test_stop_motion_halts_the_motors_but_keeps_the_safety_monitors_runnin
         pass
 
     robot._tool.stop.assert_awaited_once()
-    io._md.stop.assert_awaited_once()
+    io.door.motor.stop.assert_awaited_once()
     curtain_monitor.stop.assert_not_awaited()
     assert io._curtain_monitors == [curtain_monitor]
     robot._cabinet.stop.assert_not_awaited()
@@ -37,7 +38,7 @@ async def test_queued_stop_command_keeps_the_safety_monitors_running() -> None:
     commands afterwards, so the light curtain and cabinet doors must still be watched."""
     curtain_monitor = SimpleNamespace(stop=AsyncMock())
     io = IOBox.__new__(IOBox)
-    io._md = SimpleNamespace(stop=AsyncMock())
+    io._door = IODoor(SimpleNamespace(stop=AsyncMock()), SimpleNamespace(), curtain_blocked=lambda: False, on_fault=lambda: None)
     io._curtain_monitors = [curtain_monitor]
 
     robot = Robot.__new__(Robot)
@@ -50,7 +51,7 @@ async def test_queued_stop_command_keeps_the_safety_monitors_running() -> None:
 
     assert result == RobotCommandSuccessful(command="stop")
     robot._tool.stop.assert_awaited_once()
-    io._md.stop.assert_awaited_once()
+    io.door.motor.stop.assert_awaited_once()
     curtain_monitor.stop.assert_not_awaited()
     assert io._curtain_monitors == [curtain_monitor]
     robot._cabinet.stop.assert_not_awaited()

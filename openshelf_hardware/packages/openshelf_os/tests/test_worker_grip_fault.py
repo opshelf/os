@@ -91,7 +91,7 @@ async def test_partial_home_homes_the_io_door_after_the_tool(extra_axis, homes_d
     order: list[str] = []
     robot._operation_context = {}
     robot._tool = SimpleNamespace(home=AsyncMock(side_effect=lambda **_: order.append("tool")))
-    robot._io = SimpleNamespace(home_door=AsyncMock(side_effect=lambda: order.append("door")))
+    robot._io = SimpleNamespace(door=SimpleNamespace(home=AsyncMock(side_effect=lambda: order.append("door"))))
 
     await robot.handle_command(HomeCommand(axes=["z_axis", "stage", extra_axis]))
 
@@ -111,11 +111,11 @@ async def test_recover_opens_the_gripper_before_the_tool_withdraws_and_homes_onl
         reactivate_gripper=AsyncMock(side_effect=lambda reason: order.append(f"activate ({reason})")),
         home=AsyncMock(side_effect=lambda **kwargs: order.append(f"home {', '.join(kwargs['axes'])}")),
     )
-    robot._io = SimpleNamespace(
-        get_door_state=lambda: True,
-        home_door=AsyncMock(side_effect=lambda: order.append("close door")),
-        ensure_door_homed=AsyncMock(),
-    )
+    robot._io = SimpleNamespace(door=SimpleNamespace(
+        get_state=lambda: True,
+        home=AsyncMock(side_effect=lambda: order.append("close door")),
+        ensure_homed=AsyncMock(),
+    ))
 
     await robot.handle_command(RecoverCommand(axes=["y_axis"]))
 
@@ -297,8 +297,8 @@ async def test_a_classified_fault_homes_only_the_axes_it_invalidated(
     robot._tool = SimpleNamespace(  # type: ignore[attr-defined]
         _mx=_motor(1), _my=_motor(2), _mg=_motor(3), _ms=_motor(4), _mr=_motor(5)
     )
-    robot._io = SimpleNamespace(_md=_motor(6))  # type: ignore[attr-defined]
-    motors = {"y_axis": robot._tool._my, "stage": robot._tool._ms, "door": robot._io._md}
+    robot._io = SimpleNamespace(door=SimpleNamespace(motor=_motor(6)))  # type: ignore[attr-defined]
+    motors = {"y_axis": robot._tool._my, "stage": robot._tool._ms, "door": robot._io.door.motor}
     for axis in flagged:
         motors[axis]._is_homed = False
 

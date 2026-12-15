@@ -253,7 +253,7 @@ class Robot:
             safety=self._motion_safety,
             gpio=self._gpio,
         )
-        self._io.set_tool_clearance_check(self._tool.tool_clearance_problems)
+        self._io.door.set_tool_clearance_check(self._tool.tool_clearance_problems)
         self._tool.set_phase_provider(lambda: self._operation_context.get("phase"))
         self._tool.set_operation_context_provider(self.operation_context_snapshot)
         self._cabinet = Cabinet(gpio=self._gpio)
@@ -586,7 +586,7 @@ class Robot:
 
         hazard = watch.result()
         # The cancelled home may have left a drive mid-move between interlock polls.
-        stops = [self._tool.stop, self._io.stop_door]
+        stops = [self._tool.stop, self._io.door.stop]
         fridge = getattr(self, "_fridge", None)
         if fridge is not None:
             stops.append(fridge.stop)
@@ -605,7 +605,7 @@ class Robot:
     async def _startup_home_sequence(self, isolate: bool) -> None:
         await self._tool.startup_home(isolate=isolate)
         try:
-            await self._io.home_door()
+            await self._io.door.home()
         except Exception as exc:
             if isolate is False:
                 raise
@@ -646,7 +646,7 @@ class Robot:
         if self._are_cabinet_doors_open_at_startup() is True:
             return STARTUP_HAZARD_CABINET_OPEN
 
-        if self._io.get_curtain_state() is True and self._io.get_door_state() is True:
+        if self._io.get_curtain_state() is True and self._io.door.get_state() is True:
             return "the light curtain was blocked with the IO door open"
 
         return None
@@ -705,7 +705,7 @@ class Robot:
             self._tool._mg,
             self._tool._ms,
             self._tool._mr,
-            self._io._md,
+            self._io.door.motor,
         ]
         fridge = getattr(self, "_fridge", None)
         if fridge is not None:
@@ -741,7 +741,7 @@ class Robot:
             await self._tool.stop()
         finally:
             try:
-                await self._io.stop_door()
+                await self._io.door.stop()
             finally:
                 fridge = getattr(self, "_fridge", None)
                 if fridge is not None:
@@ -1485,7 +1485,7 @@ class Robot:
             MotorName.Z_AXIS: tool_status.z_axis,
             MotorName.STAGE: tool_status.stage or AxisTelemetry(),
             MotorName.ROTATE: tool_status.rotate or AxisTelemetry(),
-            MotorName.DOOR: await self._build_axis_status(getattr(self._io, "_md", None)),
+            MotorName.DOOR: await self._build_axis_status(self._io.door.motor),
         }
         fridge = getattr(self, "_fridge", None)
         if fridge is not None:
@@ -1518,11 +1518,11 @@ class Robot:
 
     def set_safety_guard_bypassed(self, enabled: bool) -> None:
         if self._io:
-            self._io.set_safety_guard_bypassed(enabled)
+            self._io.door.set_safety_guard_bypassed(enabled)
 
     def set_light_curtain_bypassed(self, enabled: bool) -> None:
         if self._io:
-            self._io.set_light_curtain_bypassed(enabled)
+            self._io.door.set_light_curtain_bypassed(enabled)
 
     def block_motion_for_safety(self) -> None:
         self._motion_safety.block()
@@ -1539,7 +1539,7 @@ class Robot:
 
     def get_door_state(self) -> Optional[bool]:
         if self._io:
-            return self._io.get_door_state()
+            return self._io.door.get_state()
         return None
 
     def get_cabinet_door_state(self) -> dict[str, bool] | None:
@@ -1554,7 +1554,7 @@ class Robot:
 
     async def refresh_door_state(self) -> Optional[bool]:
         if self._io:
-            return await self._io.refresh_door_state()
+            return await self._io.door.refresh_state()
         return None
 
     # ------------------------------------------------------------------ #
@@ -1646,7 +1646,7 @@ class Robot:
         """The tool works inside the IO box: the door's lock is held so the poller cannot home it
         onto the tool, the door must stay open, and a grip lost here is reported as left in the
         IO box. `handoff`: the lock was left held by open_door(hold_for_tool=True)."""
-        async with self._io.door_held_for_tool(
+        async with self._io.door.held_for_tool(
             self._held_door_watch(), handoff=handoff
         ):
             with self._tool.carrying_in_io_box():
@@ -1670,7 +1670,7 @@ class Robot:
         mode = self._invariant_mode("io_door_position")
         if mode == "off":
             return None
-        target_mm = self._io.door_open_target_mm()
+        target_mm = self._io.door.open_target_mm()
         tolerance_mm = self._tool.motion_invariants.io_door_tolerance_mm
         failures = 0
         reported = False
@@ -1712,7 +1712,7 @@ class Robot:
         """Occupied (True), empty (False), None when the box could not be read, or "skipped" when
         there is nothing to read (safety bypass, no scale), for a mode that is not off. Every
         reading is logged with its settle time; a safety bypass skips it."""
-        if getattr(self._io, "_safety_guard_bypassed", False) is True:
+        if self._io.door.safety_guard_bypassed is True:
             self._logger.warning(
                 "io_box_check skipped under safety bypass",
                 extra={"check": check, "mode": mode},
@@ -1864,7 +1864,7 @@ class Robot:
         y_bounds = self._io_box_y_bounds(ppl, pph)
 
         self.set_operation_context(phase="io_place.ensure_door_homed")
-        await self._io.ensure_door_homed()
+        await self._io.door.ensure_homed()
         self.set_operation_context(
             phase="io_place.pick_from_shelf", target_coordinate=coord
         )
@@ -1879,7 +1879,7 @@ class Robot:
         try:
             await run_together(
                 self._tool.move(AxisCoordinate(ppl[0], ppl[1])),
-                self._io.open_door(hold_for_tool=True),
+                self._io.door.open(hold_for_tool=True),
             )
             # A tray lost between shelf and IO box would otherwise surface only after the transfer,
             # reported as left in the IO box.
@@ -1888,7 +1888,7 @@ class Robot:
             if self._invariant_mode("io_box_clear_before_extend") == "enforce":
                 clear = await self._io_box_clear_before_extend()
                 if clear is not True:
-                    self._io.release_door_hold()
+                    self._io.door.release_hold()
                     await self._return_tray_from_io_box(coord, location)
                     if clear is None:
                         raise IOBoxUnreadableError(
@@ -1929,7 +1929,7 @@ class Robot:
                     "io place retract", GRIP_IO_BOX_FAILED_CODE
                 )
         finally:
-            self._io.release_door_hold()
+            self._io.door.release_hold()
         # The tool is clear of the IO box, so the door closes while the gantry returns.
         await self._close_io_box_and_return(
             coord, expect_occupied=True, phase="io_place.close_door"
@@ -1938,7 +1938,7 @@ class Robot:
         self.set_operation_context(phase="io_place.place_at_shelf_coordinate")
         await run_together(
             self._access_storage_cell("place", coord, location, loaded=False),
-            self._io.home_door_after_cycle(),
+            self._io.door.home_after_cycle(),
         )
         self.set_operation_context(phase="io_place.clear_alarms")
         await self._tool.clear_alarms()
@@ -1961,7 +1961,7 @@ class Robot:
         y_bounds = self._io_box_y_bounds(ppl, pph)
 
         self.set_operation_context(phase="io_pick.ensure_door_homed")
-        await self._io.ensure_door_homed()
+        await self._io.door.ensure_homed()
         self.set_operation_context(
             phase="io_pick.pick_from_shelf_cell", target_coordinate=coord
         )
@@ -1973,7 +1973,7 @@ class Robot:
         try:
             await run_together(
                 self._tool.move(AxisCoordinate(pph[0], pph[1])),
-                self._io.open_door(hold_for_tool=True),
+                self._io.door.open(hold_for_tool=True),
             )
             async with self._tool_in_io_box(handoff=True):
                 self.set_operation_context(phase="io_pick.extend_into_io")
@@ -1989,7 +1989,7 @@ class Robot:
                     "io pick retract", GRIP_IO_BOX_FAILED_CODE
                 )
         finally:
-            self._io.release_door_hold()
+            self._io.door.release_hold()
         await self._close_io_box_and_return(
             coord, expect_occupied=False, phase="io_pick.close_door"
         )
@@ -1998,7 +1998,7 @@ class Robot:
         # item goes in. It runs alongside the place and never fails the store.
         await run_together(
             self._access_storage_cell("place", coord, location, loaded=True),
-            self._io.home_door_after_cycle(),
+            self._io.door.home_after_cycle(),
             self._zero_scale_after_pick(),
         )
         self.set_operation_context(phase="io_pick.clear_alarms")
@@ -2032,13 +2032,13 @@ class Robot:
             )
             await self._check_io_box_outcome(expect_occupied=expect_occupied)
             self.set_operation_context(phase=phase)
-            await run_together(self._io.close_door(), self._tool.move(coord))
+            await run_together(self._io.door.close(), self._tool.move(coord))
             return
         self.set_operation_context(phase=phase)
         await self._run_with_shadow_check(
             "outcome",
             self._check_io_box_outcome(expect_occupied=expect_occupied),
-            self._io.close_door(),
+            self._io.door.close(),
             self._tool.move(coord),
         )
 
@@ -2048,7 +2048,7 @@ class Robot:
         """The tool never went in: close the door and put the tray back where it came from, so the
         robot is not left holding it at an open door."""
         self.set_operation_context(phase="io_place.return_tray_io_box_not_clear")
-        await run_together(self._io.close_door(), self._tool.move(coord))
+        await run_together(self._io.door.close(), self._tool.move(coord))
         await self._access_storage_cell("place", coord, location, loaded=True)
 
     async def _require_tray_held(self, phase: str, failure_code: str) -> None:
@@ -2086,7 +2086,7 @@ class Robot:
         if position is None:
             raise ConfigError("Missing PICKUP_POSITION_MULTI_ITEM parameter")
         self.set_operation_context(phase="deliver_tray.ensure_door_homed")
-        await self._io.ensure_door_homed()
+        await self._io.door.ensure_homed()
         self.set_operation_context(
             phase="deliver_tray.pick_from_shelf", target_coordinate=coord
         )
@@ -2098,7 +2098,7 @@ class Robot:
         # A tray dropped on the way must not be reported as delivered; the door is still closed.
         await self._require_tray_held("bin delivery", GRIP_DROPPED_CODE)
         self.set_operation_context(phase="deliver_tray.open_door")
-        await self._io.open_door()
+        await self._io.door.open()
         async with self._tool_in_io_box():
             self.set_operation_context(phase="deliver_tray.extend_into_io")
             # Use the same supported pose for delivery and collection. No item-transfer
@@ -2109,9 +2109,9 @@ class Robot:
             self.set_operation_context(phase="deliver_tray.retract_empty")
             await self._tool.retract_empty()
         self.set_operation_context(phase="deliver_tray.close_door")
-        await self._io.close_door()
+        await self._io.door.close()
         self.set_operation_context(phase="deliver_tray.home_door")
-        await self._io.home_door()
+        await self._io.door.home()
         await self._tool.clear_alarms()
 
     async def return_tray(self, coord: AxisCoordinate) -> None:
@@ -2120,7 +2120,7 @@ class Robot:
         if position is None:
             raise ConfigError("Missing PICKUP_POSITION_MULTI_ITEM parameter")
         self.set_operation_context(phase="return_tray.ensure_door_homed")
-        await self._io.ensure_door_homed()
+        await self._io.door.ensure_homed()
         self.set_operation_context(phase="return_tray.release")
         await self._set_tray_grip(engaged=False)
         self.set_operation_context(phase="return_tray.rotate_to_front")
@@ -2128,7 +2128,7 @@ class Robot:
         self.set_operation_context(phase="return_tray.move_to_io")
         await self._tool.move(AxisCoordinate(position[0], position[1]))
         self.set_operation_context(phase="return_tray.open_door")
-        await self._io.open_door()
+        await self._io.door.open()
         async with self._tool_in_io_box():
             self.set_operation_context(phase="return_tray.extend_into_io")
             # The gripper is released, so the empty tool reaches the tray on both axes at once.
@@ -2139,13 +2139,13 @@ class Robot:
             await self._tool.retract(loaded=True)
             await self._require_tray_held("bin retract", GRIP_IO_BOX_FAILED_CODE)
         self.set_operation_context(phase="return_tray.close_door")
-        await self._io.close_door()
+        await self._io.door.close()
         self.set_operation_context(
             phase="return_tray.place_at_home", target_coordinate=coord
         )
         await self._tool.place(coord, loaded=True)
         self.set_operation_context(phase="return_tray.home_door")
-        await self._io.home_door()
+        await self._io.door.home()
         await self._tool.clear_alarms()
 
     # ------------------------------------------------------------------ #
@@ -2558,7 +2558,7 @@ class Robot:
             # The whole tool is home, so the fingers are out of any cell.
             await self._tool.reteach_gripper_if_owed("home")
         if command.axes is None or MotorName.DOOR in command.axes:
-            await self._io.home_door()
+            await self._io.door.home()
         fridge = getattr(self, "_fridge", None)
         if fridge is not None and (
             command.axes is None or MotorName.FRIDGE_DOOR in command.axes
@@ -2754,7 +2754,7 @@ class Robot:
             MotorName.ROTATE: self._tool._mr,
         }
         io_motors = {
-            MotorName.DOOR: self._io._md,
+            MotorName.DOOR: self._io.door.motor,
             MotorName.FRIDGE_DOOR: self._fridge._door
             if getattr(self, "_fridge", None) is not None
             else None,
@@ -2796,10 +2796,10 @@ class Robot:
         await self.release_gripper()
         await self._tool.retract_empty()
         await self._tool.reactivate_gripper("recover")
-        if self._io.get_door_state() is True or (axes is not None and MotorName.DOOR in axes):
-            await self._io.home_door()
+        if self._io.door.get_state() is True or (axes is not None and MotorName.DOOR in axes):
+            await self._io.door.home()
         else:
-            await self._io.ensure_door_homed()
+            await self._io.door.ensure_homed()
         # A grip fault inside the fridge leaves its door open; the tool is out now, so close it.
         fridge = getattr(self, "_fridge", None)
         if fridge is not None and axes is not None and MotorName.FRIDGE_DOOR in axes:

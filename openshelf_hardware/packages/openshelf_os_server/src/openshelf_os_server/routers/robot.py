@@ -2543,11 +2543,11 @@ async def control_door(
             allow_crashed=allow_crashed,
         ):
             if action == "open":
-                await worker._robot._io.open_door()
+                await worker._robot._io.door.open()
             elif action == "close":
-                await worker._robot._io.close_door()
+                await worker._robot._io.door.close()
             elif action == "home":
-                await worker._robot._io.home_door()
+                await worker._robot._io.door.home()
 
             return {"success": True, "action": action}
     except HTTPException:

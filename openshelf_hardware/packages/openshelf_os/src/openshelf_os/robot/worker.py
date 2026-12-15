@@ -193,7 +193,7 @@ def _axis_motors(robot: Any) -> dict[str, Any]:
         MotorName.Z_AXIS: getattr(tool, "_mg", None),
         MotorName.STAGE: getattr(tool, "_ms", None),
         MotorName.ROTATE: getattr(tool, "_mr", None),
-        MotorName.DOOR: getattr(io, "_md", None),
+        MotorName.DOOR: getattr(getattr(io, "door", None), "motor", None),
         MotorName.FRIDGE_DOOR: getattr(getattr(robot, "_fridge", None), "_door", None),
     }
     return {axis: motor for axis, motor in motors.items() if motor is not None}

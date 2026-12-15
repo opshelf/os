@@ -135,12 +135,12 @@ async def test_cycle_test_retracts_before_the_io_cycle_rotates(client) -> None:
 	"""io_place/io_pick rotate before they retract, so the cycle has to retract up front."""
 	grid = build_grid(is_occupied=True)
 	worker = build_worker(grid)
-	worker._robot._io = SimpleNamespace(
-		ensure_door_homed=AsyncMock(),
-		open_door=AsyncMock(),
-		close_door=AsyncMock(),
-		home_door_after_cycle=AsyncMock(),
-	)
+	worker._robot._io = SimpleNamespace(door=SimpleNamespace(
+		ensure_homed=AsyncMock(),
+		open=AsyncMock(),
+		close=AsyncMock(),
+		home_after_cycle=AsyncMock(),
+	))
 	worker._robot.io_place.side_effect = None
 	worker._robot.io_pick.side_effect = None
 
