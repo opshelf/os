@@ -135,6 +135,9 @@ nav a.active {
 a.close-btn {
 	background-color: black;
 	color: white;
+	/* Keep Close tappable above .connection-overlay so a kiosk user is never trapped on an expired/offline screen. */
+	position: relative;
+	z-index: 1001;
 }
 
 .connection-overlay {

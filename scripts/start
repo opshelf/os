@@ -162,6 +162,50 @@ sys.exit(1)
 PY
 }
 
+is_developer_ui_enabled() {
+	if [[ "$MODE" == "development" ]]; then
+		return 0
+	fi
+
+	python3 - "$SCRIPT_DIR/.env" <<'PY'
+import os
+import re
+import sys
+from pathlib import Path
+
+FALSEY = {"", "0", "false", "no", "off"}
+
+
+def normalize_key(key: str) -> str:
+    return re.sub(r"^export\s+", "", key.strip()).strip()
+
+
+def normalize_value(value: str) -> str:
+    stripped = value.lstrip()
+    if stripped[:1] in ('"', "'"):
+        end = stripped.find(stripped[0], 1)
+        return "" if end == -1 else stripped[1:end]
+    return stripped.split(" #", 1)[0].rstrip()
+
+
+if "DEVELOPER_UI_ENABLED" in os.environ:
+    raw = os.environ["DEVELOPER_UI_ENABLED"]
+else:
+    raw = ""
+    env_path = Path(sys.argv[1])
+    if env_path.is_file():
+        for raw_line in env_path.read_text(encoding="utf-8", errors="ignore").splitlines():
+            line = raw_line.strip()
+            if line == "" or line.startswith("#") or "=" not in line:
+                continue
+            key, value = line.split("=", 1)
+            if normalize_key(key) == "DEVELOPER_UI_ENABLED":
+                raw = normalize_value(value)
+
+sys.exit(0 if raw.strip().lower() not in FALSEY else 1)
+PY
+}
+
 # Retarget the device kiosk to the mode's UI (development -> dev UI, else the
 # built UI) when a start crosses the development boundary. Best effort only: a
 # checkout without the kiosk service (a laptop) skips, and a failed restart
@@ -303,6 +347,10 @@ if [[ "$HARDWARE" == true ]]; then
 fi
 
 COMPOSE_CMD="docker compose $COMPOSE_FILES"
+
+if is_developer_ui_enabled; then
+	COMPOSE_CMD="$COMPOSE_CMD --profile dev-ui"
+fi
 
 if [[ "$PULL_NEEDED" == true ]]; then
 	images="$(cd "$SCRIPT_DIR" && eval "$COMPOSE_CMD config --images" 2>/dev/null || true)"

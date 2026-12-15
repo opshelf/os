@@ -1,6 +1,16 @@
-import { getAccessToken, loginAsDeveloper, refreshAccessToken } from './auth';
+import {
+	developerPin,
+	getAccessToken,
+	HANDOFF_SESSION_EXPIRED_MESSAGE,
+	isHandoffSession,
+	loginAsDeveloper,
+	logout,
+	refreshAccessToken
+} from './auth';
+import { shouldTreatUnauthorizedAsHandoffExpired } from './handoff.ts';
 import { errorText, t } from './i18n.svelte';
 import { motorHomePath, motorMoveBody, type ExtendedToolOption } from './motor-order';
+import { postToast } from './toasts';
 
 export function getApiBase(): string {
 	const override = import.meta.env.VITE_API_BASE_URL;
@@ -98,6 +108,21 @@ export async function apiFetch<T = unknown>(path: string, init?: RequestInit): P
 		try {
 			await refreshAccessToken();
 		} catch {
+			const hostname = typeof location !== 'undefined' ? location.hostname : '';
+			if (
+				shouldTreatUnauthorizedAsHandoffExpired({
+					hasHandoffSession: isHandoffSession(),
+					hasDeveloperPin: developerPin() !== null,
+					hostname
+				}) === true
+			) {
+				if (token !== null && getAccessToken() === token) {
+					logout();
+				}
+				const message = t(HANDOFF_SESSION_EXPIRED_MESSAGE);
+				postToast('error', message);
+				throw new ApiError(message, 401);
+			}
 			await loginAsDeveloper();
 		}
 		return apiFetch<T>(path, init);

@@ -162,7 +162,14 @@ every database gets the system user `developer@opshelf.com` (admin role, hidden 
 - production and demo: the value of `DEVELOPER_PIN` in the api environment (the checkout `.env`, next to `JWT_SECRET`); without one the user is locked with a random pin, and a device still carrying `1111` from an older release is moved off it at startup
 - `DEVELOPER_PIN` overrides the pin in every mode
 
-the dev ui never asks for the pin: behind the relay it signs in with the pin from the `opshelf_developer_pin` cookie the relay sets, and on a development or mock device reached directly it needs no sign-in.
+the dev ui never asks for the pin: behind the relay it signs in with the pin from the `opshelf_developer_pin` cookie the relay sets, on a development or mock device reached directly it needs no sign-in, and from the on-device kiosk it accepts a short-lived access-token handoff cookie (`opshelf_dev_handoff`) for users with `robot:control`.
+
+### local developer ui access (`DEVELOPER_UI_ENABLED`)
+
+the `dev_ui` service (:8080) sits behind the Compose `dev-ui` profile:
+
+- in `development` mode, `scripts/start` always activates `--profile dev-ui` and `GET /api/system/info` reports `developer_ui_enabled: true`.
+- in `production`, `demo`, and `mock` modes, `dev_ui` is not started unless `DEVELOPER_UI_ENABLED` is set to a truthy value (anything other than empty, `0`, `false`, `no`, or `off`) in the shell or checkout `.env`. when disabled, nothing listens on :8080 and the kiosk hides the Developer menu entry.
 
 ### recovery service account
 

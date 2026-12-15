@@ -5,6 +5,7 @@
 	import {
 		apiFetch,
 		buildAuthenticatedUrl,
+		consumeHandoff,
 		createReconnectingEventSource,
 		developerPin,
 		getSizerStatus,
@@ -51,6 +52,11 @@
 		{ href: '/printer', label: 'printer' },
 		{ href: '/wifi', label: 'wifi' }
 	];
+
+	// Consume any kiosk handoff cookie synchronously before child pages mount and fire API calls.
+	if (browser === true) {
+		consumeHandoff();
+	}
 
 	// the close button returns to the robot's own kiosk, which only exists on the robot
 	const isOnRobot = ['localhost', '127.0.0.1', '[::1]'].includes(document.location.hostname);
@@ -130,6 +136,7 @@
 		}
 
 		async function startStatusStream(): Promise<void> {
+			consumeHandoff();
 			void probeApiState();
 
 			if (isAuthenticated() === false && developerPin() !== null) {

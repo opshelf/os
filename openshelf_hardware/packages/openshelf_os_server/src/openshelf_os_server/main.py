@@ -43,7 +43,11 @@ from openshelf_os.device import (
     get_release_branch,
     get_release_sha,
 )
-from openshelf_os.operating_mode import is_sentry_reporting_enabled, is_service_process
+from openshelf_os.operating_mode import (
+    is_developer_ui_enabled,
+    is_sentry_reporting_enabled,
+    is_service_process,
+)
 from openshelf_os.runtime_state import RuntimeStatePaths
 from sentry_sdk.integrations.fastapi import FastApiIntegration
 from sentry_sdk.integrations.logging import LoggingIntegration
@@ -1631,15 +1635,17 @@ async def camera_health() -> dict[str, list[dict[str, str | bool]]]:
     summary="Read device identity and network address",
     responses=response_docs(model=SystemInfoResponse),
 )
-async def system_info() -> dict[str, str | None]:
+async def system_info() -> dict[str, str | bool | None]:
     """Read device identity, alias, release, and network address.
 
     Public device discovery information. `device_alias` is the operator-assigned alias
     staged by provisioning, or null when the device has none. `release_sha` and
     `release_branch` identify the release the device is running, staged by the
     on-device sync scripts, or null when unknown. `lan_ip` is the IPv4 address of
-    `wlan0`, or null when that interface cannot be read. This endpoint does not
-    establish robot readiness.
+    `wlan0`, or null when that interface cannot be read. `developer_ui_enabled`
+    reports whether the local developer UI is enabled on this device (always true in
+    development mode, otherwise controlled by `DEVELOPER_UI_ENABLED`). This endpoint
+    does not establish robot readiness.
     """
     lan_ip: str | None = None
     try:
@@ -1657,6 +1663,7 @@ async def system_info() -> dict[str, str | None]:
         "release_sha": get_release_sha() or None,
         "release_branch": get_release_branch() or None,
         "lan_ip": lan_ip,
+        "developer_ui_enabled": is_developer_ui_enabled(get_operating_mode()),
     }
 
 

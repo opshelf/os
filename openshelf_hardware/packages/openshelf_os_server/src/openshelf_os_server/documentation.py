@@ -190,6 +190,7 @@ class SystemInfoResponse(BaseModel):
     release_sha: str | None
     release_branch: str | None
     lan_ip: str | None
+    developer_ui_enabled: bool
 
 
 def response_docs(

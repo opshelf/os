@@ -219,7 +219,7 @@ export function createReconnectingEventSource(
 		}
 
 		nextSource.onerror = () => {
-			if (shouldRefreshAuthenticationAfterError() === true) {
+			if (shouldRefreshAuthenticationAfterError() === true && developerPin() !== null) {
 				shouldRefreshAuthentication = true;
 				logout();
 			}

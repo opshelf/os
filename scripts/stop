@@ -4,5 +4,6 @@ docker compose \
 	-f docker-compose.yml \
 	-f docker-compose.dev.yml \
 	-f docker-compose.hardware.yml \
+	--profile dev-ui \
 	down 2>/dev/null \
-|| docker compose -f docker-compose.yml down
+|| docker compose -f docker-compose.yml --profile dev-ui down

@@ -54,10 +54,13 @@ services:
       # AUDIT_HMAC_KEY_ID must reach the container with its key or rotated audit rows
       # verify against the wrong key. DEVELOPER_PIN sets the developer user's PIN;
       # without it production and demo lock that user with a random PIN.
+      # DEVELOPER_UI_ENABLED opts a non-development device into serving dev_ui (:8080);
+      # unset or falsey (0/false/no/off) keeps the dev-ui profile off.
       - JWT_SECRET
       - AUDIT_HMAC_KEY
       - AUDIT_HMAC_KEY_ID
       - DEVELOPER_PIN
+      - DEVELOPER_UI_ENABLED
       - OPSHELF_RELAY_SERVICE_TOKEN_SHA256=${OPSHELF_RELAY_SERVICE_TOKEN_SHA256:-}
       - CAS_COMMON_CHEMISTRY_API_KEY=${CAS_COMMON_CHEMISTRY_API_KEY:-}
       - SENTRY_DSN_API=${SENTRY_DSN_API:-}
@@ -92,6 +95,7 @@ services:
     restart: unless-stopped
 
   dev_ui:
+    profiles: ["dev-ui"]
     build:
       context: ./dev_ui
       dockerfile: Dockerfile

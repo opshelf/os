@@ -1,4 +1,13 @@
 import { API_NOT_JSON_MESSAGE, API_UNREACHABLE_MESSAGE, getApiBase } from './api';
+import {
+	consumeHandoffCookie,
+	HANDOFF_COOKIE,
+	HANDOFF_SESSION_EXPIRED_MESSAGE,
+	parseCookieValue,
+	type CookieStore
+} from './handoff.ts';
+
+export { HANDOFF_COOKIE, HANDOFF_SESSION_EXPIRED_MESSAGE };
 
 interface TokenResponse {
 	access_token: string;
@@ -10,13 +19,22 @@ interface TokenResponse {
 let accessToken: string | null = null;
 let refreshToken: string | null = null;
 let tokenExpiresAt: number | null = null;
+let handoffSession = false;
 
 export function getAccessToken(): string | null {
 	return accessToken;
 }
 
+export function getTokenExpiresAt(): number | null {
+	return tokenExpiresAt;
+}
+
 export function isAuthenticated(): boolean {
 	return accessToken !== null;
+}
+
+export function isHandoffSession(): boolean {
+	return handoffSession;
 }
 
 export class LoginRejectedError extends Error {}
@@ -59,6 +77,7 @@ export async function login(email: string, pin: string): Promise<void> {
 	accessToken = data.access_token;
 	refreshToken = data.refresh_token;
 	tokenExpiresAt = Date.now() + data.expires_in * 1000;
+	handoffSession = false;
 }
 
 export async function refreshAccessToken(): Promise<void> {
@@ -102,19 +121,47 @@ export function logout(): void {
 const DEVELOPER_EMAIL = 'developer@opshelf.com';
 const DEVELOPER_PIN_COOKIE = 'opshelf_developer_pin';
 
+function browserCookieStore(): CookieStore | null {
+	if (typeof document === 'undefined') {
+		return null;
+	}
+	return {
+		read: () => document.cookie,
+		write: (cookie: string) => {
+			document.cookie = cookie;
+		}
+	};
+}
+
+// Consume a one-shot access-token cookie written by the on-device kiosk (:8888)
+// before navigating to the dev UI (:8080). No refresh token is handed off, so the
+// session lasts at most the remaining lifetime of the kiosk access token.
+export function consumeHandoff(cookies: CookieStore | null = browserCookieStore()): boolean {
+	if (cookies === null) {
+		return false;
+	}
+
+	const handoff = consumeHandoffCookie(cookies);
+	if (handoff === null) {
+		return false;
+	}
+
+	accessToken = handoff.token;
+	refreshToken = null;
+	tokenExpiresAt = handoff.expiresAt;
+	handoffSession = true;
+	return true;
+}
+
 // The relay serving dev.opshelf.com sets the developer PIN as a cookie, so the PIN
 // never lives in this public repository and the UI never asks for it. Without the
 // cookie (a development or mock device reached directly) the API serves the
 // developer user without a token, so there is nothing to sign in to.
 export function developerPin(): string | null {
-	for (const part of document.cookie.split(';')) {
-		const [name, ...value] = part.trim().split('=');
-		if (name === DEVELOPER_PIN_COOKIE) {
-			const pin = decodeURIComponent(value.join('='));
-			return pin === '' ? null : pin;
-		}
+	if (typeof document === 'undefined') {
+		return null;
 	}
-	return null;
+	return parseCookieValue(document.cookie, DEVELOPER_PIN_COOKIE);
 }
 
 let developerSignIn: Promise<void> | null = null;

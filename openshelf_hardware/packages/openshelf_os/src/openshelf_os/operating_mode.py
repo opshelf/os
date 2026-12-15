@@ -82,3 +82,17 @@ def should_enable_demo_features(mode: OperatingMode | None = None) -> bool:
 
     return current_mode == OperatingMode.demo
 
+
+DEVELOPER_UI_ENABLED_ENV = "DEVELOPER_UI_ENABLED"
+_FALSEY_ENV_VALUES = frozenset({"", "0", "false", "no", "off"})
+
+
+def is_developer_ui_enabled(mode: OperatingMode | None = None) -> bool:
+    """Whether the device serves the local developer UI (:8080)."""
+    current_mode = mode if mode is not None else get_operating_mode()
+    if current_mode == OperatingMode.development:
+        return True
+
+    raw = os.getenv(DEVELOPER_UI_ENABLED_ENV, "").strip().lower()
+    return raw not in _FALSEY_ENV_VALUES
+
