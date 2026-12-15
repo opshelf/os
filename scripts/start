@@ -347,8 +347,10 @@ if [[ "$HARDWARE" == true ]]; then
 fi
 
 COMPOSE_CMD="docker compose $COMPOSE_FILES"
+DEV_UI_ENABLED=false
 
 if is_developer_ui_enabled; then
+	DEV_UI_ENABLED=true
 	COMPOSE_CMD="$COMPOSE_CMD --profile dev-ui"
 fi
 
@@ -393,6 +395,11 @@ if [[ -n "$LAST_MODE" && "$LAST_MODE" != "$MODE" ]]; then
 	if [[ "$last_is_dev" != "$curr_is_dev" ]]; then
 		kiosk_retarget "$MODE"
 	fi
+fi
+
+if [[ "$DEV_UI_ENABLED" == false ]]; then
+	# Compose --remove-orphans ignores services under an inactive profile, so stop any leftover dev_ui explicitly.
+	(cd "$SCRIPT_DIR" && docker compose $COMPOSE_FILES --profile dev-ui rm -sf dev_ui)
 fi
 
 cd "$SCRIPT_DIR" && eval $COMPOSE_CMD
