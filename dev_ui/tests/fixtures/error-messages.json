@@ -200,6 +200,7 @@
 	"io_box_unexpected_change": "The IO box changed while the tool was in it. Check the IO box, then reset the robot.",
 	"io_box_unreadable": "The robot could not read the scale, so it returned the bin to its shelf. Check the scale and its cable, then try again.",
 	"io_camera_calibration_failed": "The baseplate or its four screws were not found. Empty the IO box, then capture another image.",
+	"io_camera_calibration_unstable": "The IO camera image changed during the capture. Make sure nothing is moving in the IO box, then capture another image.",
 	"io_camera_capture_expired": "This capture is no longer available. Capture another image.",
 	"io_door_positions_invalid": "The IO door close position must be less than the open position.",
 	"io_door_tool_not_retracted": "The IO door did not move because the tool is not retracted. Retract or home the tool first.",

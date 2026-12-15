@@ -132,7 +132,11 @@ class CameraParams(BaseModel):
 
 
 class UvcCamConfig(BaseModel):
-    """Tunables for the IO box localizer camera and calibration.
+    """Settings and calibration of the IO box camera.
+
+    The IO box sizer opens the camera with ``device`` and ``camera_params`` from
+    here, and takes only the frame size from ``robot.io.sizer.camera``. Changes
+    apply when the camera is next opened.
 
     Unknown keys are ignored at this level only, so a config that still has the
     old ``usb_index``, ``usb_fourcc`` and ``usb_exposure`` keys keeps loading.

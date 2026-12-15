@@ -99,6 +99,7 @@ export const ZH_ERRORS: Record<string, string> = {
 	'invalid_location': '该仓位无效。',
 	'io_box_occupied': 'IO box 未清空。从电子秤上取下物品，等待读数为空。',
 	'io_camera_calibration_failed': '未找到底板或其四颗螺丝。清空 IO box，然后重新拍摄图像。',
+	'io_camera_calibration_unstable': '拍摄期间 IO 摄像头图像发生变化。确认 IO box 内没有物体移动，然后重新拍摄图像。',
 	'io_camera_capture_expired': '该拍摄结果已失效。重新拍摄图像。',
 	'iobox_sizer_unavailable': 'IO box 测量工具不可用。重试。',
 	'item_access_denied': '无权取出该物品。',
