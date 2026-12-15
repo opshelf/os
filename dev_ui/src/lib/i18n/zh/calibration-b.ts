@@ -49,6 +49,10 @@ export const zhCalibrationB: Record<string, string> = {
 	'store only': '仅存入',
 	'retrieve only': '仅取出',
 	'quick pick/place': '快速取放',
+	'motion: X, Y, rotate, door': '运动：X、Y、旋转、门',
+	'Each cycle moves X, Y, rotate and the IO door once, alternating ends. Home the robot and retract the stage and Z first.':
+		'每个循环将 X、Y、旋转和 IO 门各移动一次，往返交替。先回零机器人，并缩回滑台和 Z 轴。',
+	'pause after each move': '每次移动后暂停',
 	'mode': '模式',
 	'loop': '轮次',
 	'once': '一次',

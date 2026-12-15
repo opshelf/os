@@ -30,6 +30,7 @@ from sqlalchemy import delete, select, text
 
 from openshelf_os.operating_mode import OperatingMode
 from openshelf_os.robot.core import DEMO_MAP_MISSING_SUFFIX
+from openshelf_os.tool import ROTATION_SAFE_X_MARGIN_MM
 from openshelf_os_server.core import robot as robot_core
 from openshelf_os_server.core.auth import AuthService
 from openshelf_os_server.core.robot import get_robot_worker
@@ -39,7 +40,7 @@ from openshelf_os_server.database.models import Item, ItemLocation
 from openshelf_os_server.database.session import AsyncSessionLocal
 from openshelf_os_server.errors import CODE_MESSAGES, DEFAULT_STATUS_CODES
 from openshelf_os_server.middleware.inventory_events import publish_inventory_changed
-from openshelf_os_server.settings import get_operating_mode, get_settings
+from openshelf_os_server.settings import get_operating_mode, get_root_config, get_settings
 
 logger = logging.getLogger(__name__)
 
@@ -54,7 +55,9 @@ LOG_LIMIT = 300
 TOKEN_REFRESH_S = 600.0
 CORRELATION_HEADER = "X-Correlation-ID"
 
-CycleMode = Literal["retrieve_store", "store_retrieve", "store_only", "retrieve_only", "quick"]
+CycleMode = Literal["retrieve_store", "store_retrieve", "store_only", "retrieve_only", "quick", "motion"]
+# Modes that create and delete items, so they set inventory aside and journal it.
+INVENTORY_MODES = {"retrieve_store", "store_retrieve", "store_only", "retrieve_only"}
 RunState = Literal["idle", "running", "paused", "completed", "failed", "cancelled"]
 TERMINAL_STATES = {"idle", "completed", "failed", "cancelled"}
 SIDES = ("F", "B")
@@ -160,8 +163,14 @@ class CycleTestSnapshot(BaseModel):
 	config: Optional[CycleTestConfig] = None
 	loop: int = 0
 	loops_passed: int = 0
-	cycles: int = Field(0, description="Store and retrieve commands (quick tests in quick modes) that succeeded, across all loops")
-	failures: int = Field(0, description="Cells that failed, across all loops")
+	cycles: int = Field(
+		0,
+		description=(
+			"Store and retrieve commands (quick tests in quick mode, whole X/Y/rotate/door passes in "
+			"motion mode) that succeeded, across all loops"
+		),
+	)
+	failures: int = Field(0, description="Cells (motor moves in motion mode) that failed, across all loops")
 	cycle_avg_s: Optional[float] = Field(None, description="Mean duration of a succeeded cycle")
 	elapsed_s: float = Field(0.0, description="Run time so far; stops when the run ends")
 	aborting: bool = Field(False, description="Abort requested; the run stops after the current cell")
@@ -186,6 +195,29 @@ class CycleTestStartError(Exception):
 		super().__init__(code)
 		self.code = code
 		self.params: dict[str, Any] = dict(params or {})
+
+
+@dataclass(frozen=True)
+class MotionPlan:
+	"""The two ends of each motor's travel in motion mode, in millimetres (degrees for rotate).
+
+	X stays inside the rotation window so the rotate move never has to shift X on its own, and
+	Y stays between the lowest and highest calibrated cells, heights the robot already visits.
+	"""
+
+	x_mm: tuple[float, float]
+	y_mm: tuple[float, float]
+	rotate_deg: tuple[float, float]
+
+
+def _rotation_moves_stage() -> bool:
+	"""Whether a turn extends the stage on this machine. The motion test only moves X, Y, rotate
+	and the door, and a stage left out by a turn would block every later Y and door move."""
+	try:
+		stage = get_root_config().robot.tool.motors.by_name("stage")
+	except KeyError:
+		return False
+	return stage.rotation_safe_stage_extension_enabled is True
 
 
 def _now() -> str:
@@ -416,6 +448,10 @@ class CycleTestRunner:
 		self.ref = ""
 		self.new_ref()
 		self.is_mock = get_operating_mode() == OperatingMode.mock
+		# Motion mode: the two ends each motor travels between, worked out on the first loop.
+		self.motion_plan: Optional[MotionPlan] = None
+		# Motion mode: the run opened the IO door and has not closed it again.
+		self.door_left_open = False
 
 	def log(self, line: str) -> None:
 		self.manager.log(line)
@@ -810,6 +846,182 @@ class CycleTestRunner:
 		store_label = "Re-store" if existing else "Store"
 		result.passed = await step(store_step, store_label, await self.store(barcode, side, shelf, cell))
 
+	# -- motion mode -------------------------------------------------------
+	#
+	# One cycle moves X, Y, rotate and the IO door once each, through the same guarded debug
+	# routes the motors page uses, so every interlock (tool retracted, crash latch, manual-motion
+	# guard) applies. Odd cycles go to one end of each travel and even cycles come back. The
+	# test never sends the routes' override flags: a refusal stops the run.
+
+	async def plan_motion(self) -> Optional[MotionPlan]:
+		"""The travel ends for motion mode, or None after recording why they are missing."""
+		try:
+			robot = get_root_config().robot
+			x_motor = robot.tool.motors.by_name("x_axis")
+			y_motor = robot.tool.motors.by_name("y_axis")
+			robot.tool.motors.by_name("rotate")
+			robot.io.motors.by_name("door")
+			rotation = (float(robot.tool.parameters.ROTATION_FRONT), float(robot.tool.parameters.ROTATION_BACK))
+		except (KeyError, AttributeError, TypeError, ValueError) as exc:
+			logger.warning("motion cycle test has no X, Y, rotate or door settings (correlation_id=%s)", self.ref, exc_info=exc)
+			self.log("Could not read the X, Y, rotate and door settings")
+			return None
+
+		x_low = float(x_motor.lower_lim) + ROTATION_SAFE_X_MARGIN_MM
+		x_high = float(x_motor.lim) - ROTATION_SAFE_X_MARGIN_MM
+		if x_high <= x_low:
+			self.log(f"X travel {x_motor.lower_lim}-{x_motor.lim} mm leaves no room inside the rotation window")
+			return None
+
+		resp = await self.client.get("/api/storage/grid")
+		if resp.status_code != 200:
+			self.log(f"Could not read the storage grid: {_failure(resp)[1]}")
+			return None
+		heights: list[float] = []
+		for key in ("front_module", "back_module"):
+			for shelf in resp.json().get(key) or []:
+				for cell in shelf.get("cells") or []:
+					point = cell.get("calibration_point")
+					status = str(cell.get("status") or "").lower()
+					if not isinstance(point, dict) or point.get("y") is None:
+						continue
+					if cell.get("deleted") is True or status in ("deleted", "disabled", "maintenance"):
+						continue
+					# A cell added in the layout tab starts at the side origin until it is calibrated.
+					if float(point.get("x") or 0.0) == 0.0 and float(point["y"]) == 0.0:
+						continue
+					heights.append(float(point["y"]))
+		if not heights:
+			self.log("No calibrated cells to take the Y travel from")
+			return None
+		y_low = max(min(heights), float(y_motor.lower_lim))
+		y_high = min(max(heights), float(y_motor.lim))
+
+		plan = MotionPlan(x_mm=(x_low, x_high), y_mm=(y_low, y_high), rotate_deg=rotation)
+		self.log(
+			f"Motion targets: X {x_low:.1f} <-> {x_high:.1f} mm, Y {y_low:.1f} <-> {y_high:.1f} mm, "
+			f"rotate {rotation[0]:.2f} <-> {rotation[1]:.2f} deg, door open <-> close"
+		)
+		return plan
+
+	async def move_motor(self, motor: str, position: float) -> Optional[Failure]:
+		resp = await self.client.post(f"/api/robot/debug/motors/{motor}/move", json={"position_mm": position})
+		return None if resp.status_code == 200 else _failure(resp)
+
+	async def curtain_blocked(self) -> Optional[Failure]:
+		"""Refuse to open the door onto a blocked light curtain: open_door waits for it to clear
+		with no time limit, and an abort only lands between moves."""
+		try:
+			worker = await get_robot_worker()
+		except ValueError:
+			return "robot_not_initialized", CODE_MESSAGES["robot_not_initialized"]
+		raw = await worker.get_status_snapshot(force_refresh=True)
+		status = json.loads(raw) if isinstance(raw, str) else raw
+		safety = status.get("safety") if isinstance(status, dict) else None
+		sources = safety.get("sources") if isinstance(safety, dict) else None
+		curtain = sources.get("light_curtain") if isinstance(sources, dict) else None
+		if isinstance(curtain, dict) and curtain.get("blocked") is True and curtain.get("bypassed") is not True:
+			return "cycle_test_motion_curtain", CODE_MESSAGES["cycle_test_motion_curtain"]
+		return None
+
+	async def move_door(self, action: Literal["open", "close"]) -> Optional[Failure]:
+		if action == "open":
+			blocked = await self.curtain_blocked()
+			if blocked is not None:
+				return blocked
+		resp = await self.client.post("/api/robot/debug/door", params={"action": action})
+		if resp.status_code != 200:
+			return _failure(resp)
+		self.door_left_open = action == "open"
+		return None
+
+	async def close_door_after_run(self) -> None:
+		"""Leave the IO door shut when a run ends with it open and no fault to inspect."""
+		if self.door_left_open is False or self.snapshot.hardware_fault is not None:
+			return
+		self.log("Closing the IO door")
+		try:
+			failure = await self.move_door("close")
+		except httpx.HTTPError as exc:
+			logger.warning("motion cycle test could not close the door (correlation_id=%s)", self.ref, exc_info=exc)
+			failure = "cycle_test_request_failed", CODE_MESSAGES["cycle_test_request_failed"]
+		if failure is not None:
+			self.log(f"  - Close door: FAIL - {failure[1]}")
+
+	async def run_motion_loop(self) -> bool:
+		"""Run one motion cycle; returns whether every move succeeded."""
+		snapshot = self.snapshot
+		snapshot.results = []
+		snapshot.total = 0
+
+		fault = await self.hardware_fault()
+		if fault is not None:
+			self.set_hardware_fault(fault)
+			self.log(f"Robot has a hardware fault: {fault[1]}")
+			return False
+		if self.motion_plan is None:
+			self.motion_plan = await self.plan_motion()
+			if self.motion_plan is None:
+				self.set_error(("cycle_test_motion_setup", CODE_MESSAGES["cycle_test_motion_setup"]))
+				return False
+		plan = self.motion_plan
+
+		# Odd cycles (end 1) go to the high ends and the back angle, then open the door; even cycles
+		# (end 0) close the door first, then come back. Either way X, Y and rotate only ever move
+		# with the door shut, so a curtain break cannot land in the middle of a gantry move.
+		end = snapshot.loop % 2
+		gantry: list[tuple[str, str, Any]] = [
+			("X", f"{plan.x_mm[end]:.1f} mm", lambda: self.move_motor("x_axis", plan.x_mm[end])),
+			("Y", f"{plan.y_mm[end]:.1f} mm", lambda: self.move_motor("y_axis", plan.y_mm[end])),
+			("rotate", f"{plan.rotate_deg[end]:.2f} deg", lambda: self.move_motor("rotate", plan.rotate_deg[end])),
+		]
+		if end == 1:
+			moves = [*gantry, ("door", "open", lambda: self.move_door("open"))]
+		else:
+			moves = [("door", "close", lambda: self.move_door("close")), *gantry]
+		snapshot.total = len(moves)
+		self.manager.publish()
+
+		started = time.monotonic()
+		for index, (label, target, move) in enumerate(moves, 1):
+			self.manager.check_abort()
+			self.log(f"[{index}/{len(moves)}] {label} -> {target}")
+			snapshot.current = label
+			result = CellResult(cell=label, correlation_id=self.new_ref())
+			snapshot.results.append(result)
+			self.manager.publish()
+
+			move_started = time.monotonic()
+			try:
+				failure = await move()
+			except httpx.HTTPError as exc:
+				logger.warning("motion cycle test request failed (correlation_id=%s)", self.ref, exc_info=exc)
+				failure = "cycle_test_request_failed", CODE_MESSAGES["cycle_test_request_failed"]
+			result.duration_s = round(time.monotonic() - move_started, 1)
+			result.passed = failure is None
+			result.steps["move"] = result.passed
+			snapshot.current = None
+			if failure is not None:
+				result.code, result.error = failure
+				snapshot.failures += 1
+				self.log(f"  - FAIL - {result.error}")
+				self.manager.publish()
+				# A failed move can leave the axis needing a home; report that as the fault.
+				fault = await self.wait_for_hardware_fault()
+				if fault is not None:
+					self.set_hardware_fault(fault)
+					self.log(f"HARDWARE FAULT at {label}: {snapshot.hardware_fault}")
+				self.log(f"Stopping due to failure at {label}")
+				return False
+			self.log(f"  - OK ({result.duration_s}s)")
+			self.manager.publish()
+			if self.config.step and index < len(moves):
+				await self.manager.pause()
+
+		self.count_cycle(started)
+		self.log(f"Cycle {snapshot.loop} done in {round(time.monotonic() - started, 1)}s")
+		return True
+
 	# -- run ---------------------------------------------------------------
 
 	async def select_cells(self) -> Optional[list[dict[str, Any]]]:
@@ -832,7 +1044,7 @@ class CycleTestRunner:
 		filtered = self.filter_locations(locations)
 		if filtered is None:
 			self.set_error(NO_CELLS)
-		elif self.config.mode != "quick":
+		elif self.config.mode in INVENTORY_MODES:
 			await self.stash_cells(filtered)
 		return filtered
 
@@ -897,10 +1109,16 @@ class CycleTestRunner:
 	async def run(self) -> None:
 		snapshot = self.snapshot
 		config = self.config
-		name = "Quick Pick/Place Test" if config.mode == "quick" else f"Cycle Test ({config.mode})"
+		if config.mode == "quick":
+			name = "Quick Pick/Place Test"
+		elif config.mode == "motion":
+			name = "Motion Cycle Test (X, Y, rotate, door)"
+		else:
+			name = f"Cycle Test ({config.mode})"
 		final: RunState = "completed"
-		# Quick tests only pick and place trays and never touch inventory.
-		journaled = config.mode != "quick"
+		# Quick and motion tests never touch inventory.
+		journaled = config.mode in INVENTORY_MODES
+		run_pass = self.run_motion_loop if config.mode == "motion" else self.run_loop
 		restored = True
 		try:
 			if journaled and _read_journal() is not None:
@@ -914,7 +1132,7 @@ class CycleTestRunner:
 			while True:
 				snapshot.loop += 1
 				self.log(f"{name} - loop {snapshot.loop}" if config.loop is not None else name)
-				if not await self.run_loop():
+				if not await run_pass():
 					final = "failed"
 					if config.loop is not None:
 						self.log(f"Stopping loop after failure on loop {snapshot.loop}")
@@ -937,6 +1155,8 @@ class CycleTestRunner:
 		finally:
 			if journaled and restored and not await self.restore():
 				final = "failed"
+			if config.mode == "motion":
+				await self.close_door_after_run()
 			await self.client.aclose()
 			snapshot.state = final
 			snapshot.current = None
@@ -1001,9 +1221,15 @@ class CycleTestManager:
 		async with self._lock:
 			if self.is_active():
 				raise CycleTestStartError("cycle_test_running")
-			# Quick tests only pick and place trays; the other modes create and delete items.
-			if config.mode != "quick" and get_operating_mode() not in ALLOWED_MODES:
+			# Store and retrieve modes create and delete items; quick and motion tests do not.
+			if config.mode in INVENTORY_MODES and get_operating_mode() not in ALLOWED_MODES:
 				raise CycleTestStartError("cycle_test_mode")
+			if config.mode == "motion":
+				# The motion test drives the real motors through the debug routes.
+				if get_operating_mode() == OperatingMode.mock:
+					raise CycleTestStartError("cycle_test_motion_mock")
+				if _rotation_moves_stage():
+					raise CycleTestStartError("cycle_test_motion_stage")
 			self._abort = False
 			self._log.clear()
 			now = _now()

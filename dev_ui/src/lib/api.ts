@@ -507,7 +507,8 @@ export type CycleTestMode =
 	| 'store_retrieve'
 	| 'store_only'
 	| 'retrieve_only'
-	| 'quick';
+	| 'quick'
+	| 'motion';
 
 export type CycleTestConfig = {
 	mode: CycleTestMode;

@@ -20,7 +20,8 @@
 		{ value: 'store_retrieve', label: 'store → retrieve' },
 		{ value: 'store_only', label: 'store only' },
 		{ value: 'retrieve_only', label: 'retrieve only' },
-		{ value: 'quick', label: 'quick pick/place' }
+		{ value: 'quick', label: 'quick pick/place' },
+		{ value: 'motion', label: 'motion: X, Y, rotate, door' }
 	];
 
 	let mode = $state<CycleTestMode>('retrieve_store');
@@ -40,6 +41,8 @@
 	let clock: ReturnType<typeof setInterval> | null = null;
 
 	const isActive = $derived(snapshot?.state === 'running' || snapshot?.state === 'paused');
+	// The motion test moves motors, not cells, so the cell fields do not apply to it.
+	const isMotion = $derived(mode === 'motion');
 	const passedCount = $derived(snapshot?.results.filter((result) => result.passed).length ?? 0);
 	const doneCount = $derived(
 		snapshot?.results.filter((result) => result.cell !== snapshot?.current).length ?? 0
@@ -175,10 +178,10 @@
 	function buildConfig(): CycleTestConfig {
 		return {
 			mode,
-			target: target.trim() || null,
-			start: start.trim() || null,
-			skip: skip.trim() || null,
-			shuffle,
+			target: isMotion ? null : target.trim() || null,
+			start: isMotion ? null : start.trim() || null,
+			skip: isMotion ? null : skip.trim() || null,
+			shuffle: isMotion ? false : shuffle,
 			loop: loop === 'once' ? null : loop === 'forever' ? 0 : Math.max(1, Number(loopCount) || 1),
 			step
 		};
@@ -236,6 +239,10 @@
 	];
 
 	function invalidField(): string | null {
+		if (isMotion) {
+			return null;
+		}
+
 		for (const [name, read, pattern] of FIELD_PATTERNS) {
 			const value = read().trim();
 
@@ -311,7 +318,7 @@
 						placeholder="F, 2, F:2, 2:3, F:2:3"
 						value={target}
 						oninput={(event) => didInputCell(event, (value) => (target = value))}
-						disabled={isActive}
+						disabled={isActive || isMotion}
 					/>
 				</td>
 				<td>
@@ -322,7 +329,7 @@
 						placeholder="B:0:3"
 						value={start}
 						oninput={(event) => didInputCell(event, (value) => (start = value))}
-						disabled={isActive}
+						disabled={isActive || isMotion}
 					/>
 				</td>
 				<td>
@@ -333,20 +340,25 @@
 						placeholder="F:1"
 						value={skip}
 						oninput={(event) => didInputCell(event, (value) => (skip = value))}
-						disabled={isActive}
+						disabled={isActive || isMotion}
 					/>
 				</td>
 			</tr>
 			<tr>
 				<td colspan="3">
-					<label class="toggle"><input type="checkbox" bind:checked={shuffle} disabled={isActive} /><span>{t('shuffle')}</span></label>
+					<label class="toggle"><input type="checkbox" bind:checked={shuffle} disabled={isActive || isMotion} /><span>{t('shuffle')}</span></label>
 				</td>
 			</tr>
 			<tr>
 				<td colspan="3">
-					<label class="toggle"><input type="checkbox" bind:checked={step} disabled={isActive} /><span>{t('pause after each cell')}</span></label>
+					<label class="toggle"><input type="checkbox" bind:checked={step} disabled={isActive} /><span>{isMotion ? t('pause after each move') : t('pause after each cell')}</span></label>
 				</td>
 			</tr>
+			{#if isMotion}
+				<tr>
+					<td colspan="3">{t('Each cycle moves X, Y, rotate and the IO door once, alternating ends. Home the robot and retract the stage and Z first.')}</td>
+				</tr>
+			{/if}
 			<tr>
 				<td colspan="3">
 					<div class="inline">
