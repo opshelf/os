@@ -30,7 +30,7 @@ from openshelf_os.config.laser_scan import (
 from openshelf_os.config.motor_models import Motor, MotorId, MotorName, Motors, RotateLoc, RotatePosition, XRotation
 from openshelf_os.config.models import (
     PoeCamera,
-    UsbCamera,
+    UvcCamConfig,
     IOBoxSizerCameraConfig,
     IOBoxSizerToFConfig,
     IOBoxSizerDetectionConfig,
@@ -95,7 +95,7 @@ __all__ = [
     "RotatePosition",
     "XRotation",
     "PoeCamera",
-    "UsbCamera",
+    "UvcCamConfig",
     "IOBoxSizerCameraConfig",
     "IOBoxSizerToFConfig",
     "IOBoxSizerDetectionConfig",

@@ -14,6 +14,7 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 
 from openshelf_os.config.types import TwoInt
 from openshelf_os.config.laser_scan import LaserScanConfig
+from openshelf_os.iobox.iobox_localizer.models import UvcCamConfig
 from openshelf_os.config.motor_models import MotorId, MotorName, Motors
 
 
@@ -37,12 +38,6 @@ class PoeCamera(BaseModel):
     url: str = ""
 
 
-class UsbCamera(BaseModel):
-    usb_index: int = Field(..., ge=0)
-    usb_fourcc: str = Field(..., min_length=1)
-    usb_exposure: Union[int, float]
-
-
 class IOBoxSizerCameraConfig(BaseModel):
     device: Union[str, int] = "/dev/video0"
     width: int = Field(1280, gt=0)
@@ -50,6 +45,9 @@ class IOBoxSizerCameraConfig(BaseModel):
     fps: int = Field(100, gt=0)
     flip_horizontal: bool = True
     buffer_size: int = Field(1, gt=0)
+    # Fixed exposure time in units of 0.1 ms, with the camera's automatic adjustments off.
+    # None leaves the camera on its own (automatic) settings. Retake the blank frame after a change.
+    exposure_100us: Optional[int] = Field(default=None, ge=1, le=5000)
 
 
 class IOBoxSizerToFConfig(BaseModel):
@@ -664,7 +662,7 @@ class Tool(BaseModel):
 
 class IOBlock(BaseModel):
     motors: Motors
-    usb_camera: Optional[UsbCamera] = None
+    usb_camera: UvcCamConfig = Field(default_factory=UvcCamConfig)
     curtain: CurtainConfig = Field(default_factory=CurtainConfig)  # type: ignore[arg-type]
     scale: ScaleConfig = Field(default_factory=ScaleConfig)  # type: ignore[arg-type]
     sizer: IOBoxSizerConfig = Field(default_factory=IOBoxSizerConfig)
@@ -681,6 +679,12 @@ class IOBlock(BaseModel):
             data["curtain"] = {"enabled": data.pop("curtain_enabled")}
             return data
         return value
+
+    @field_validator("usb_camera", mode="before")
+    @classmethod
+    def _default_null_usb_camera(cls, value):
+        # Configs written while this section was optional hold an explicit null.
+        return {} if value is None else value
 
 
 class GridConfig(BaseModel):

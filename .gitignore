@@ -35,3 +35,6 @@ docs/
 
 # Agent instruction files and local agent settings.
 .pi/*
+
+processed_images/
+test_images/

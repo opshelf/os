@@ -49,6 +49,7 @@ def _make_service(config: IOBoxSizerConfig) -> IOBoxSizerService:
 		fps=config.camera.fps,
 		flip_horizontal=config.camera.flip_horizontal,
 		buffer_size=config.camera.buffer_size,
+		exposure_100us=config.camera.exposure_100us,
 	)
 	tof_bus = ToFSensorBus(
 		ftdi_url=config.tof.ftdi_url,
