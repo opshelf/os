@@ -54,10 +54,8 @@ def make_iobox() -> IOBox:
     )
     iobox = IOBox.__new__(IOBox)
     iobox._status = IOBoxStatus.IDLE
-    iobox._logger = logging.getLogger("test_iobox_door_recovery")
-    iobox._curtain_state = False
     iobox._door = IODoor(
-        motor, params, curtain_blocked=iobox.get_curtain_state, on_fault=iobox._mark_error
+        motor, params, curtain_blocked=lambda: False, on_fault=iobox._mark_error
     )
     iobox.door._reading.open = False
     return iobox

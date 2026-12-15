@@ -55,11 +55,12 @@ def make_robot() -> Robot:
     robot._io = SimpleNamespace(
         configure=AsyncMock(),
         door=SimpleNamespace(home=AsyncMock(), stop=AsyncMock()),
+        curtain=SimpleNamespace(),
         mark_door_ready=Mock(),
         curtain_blocked=False,
         door_open=False,
     )
-    robot._io.get_curtain_state = lambda: robot._io.curtain_blocked
+    robot._io.curtain.get_state = lambda: robot._io.curtain_blocked
     robot._io.door.get_state = lambda: robot._io.door_open
     robot._cabinet = Cabinet(gpio=gpio)
     robot._get_motor_by_name = lambda _name: None

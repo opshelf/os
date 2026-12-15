@@ -646,7 +646,7 @@ class Robot:
         if self._are_cabinet_doors_open_at_startup() is True:
             return STARTUP_HAZARD_CABINET_OPEN
 
-        if self._io.get_curtain_state() is True and self._io.door.get_state() is True:
+        if self._io.curtain.get_state() is True and self._io.door.get_state() is True:
             return "the light curtain was blocked with the IO door open"
 
         return None
@@ -1509,7 +1509,7 @@ class Robot:
 
     def register_light_curtain_listener(self, listener) -> None:
         if self._io:
-            self._io.set_curtain_listener(listener)
+            self._io.curtain.set_listener(listener)
 
     def register_cabinet_door_listener(self, listener) -> None:
         cabinet = getattr(self, "_cabinet", None)
@@ -1534,7 +1534,7 @@ class Robot:
 
     def get_curtain_state(self) -> Optional[bool]:
         if self._io:
-            return self._io.get_curtain_state()
+            return self._io.curtain.get_state()
         return None
 
     def get_door_state(self) -> Optional[bool]:

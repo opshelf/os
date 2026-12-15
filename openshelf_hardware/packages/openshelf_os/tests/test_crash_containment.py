@@ -126,10 +126,9 @@ async def test_a_door_fault_names_the_door_motor_so_only_the_door_needs_home() -
     )
     door._safety = None
     iobox = IOBox.__new__(IOBox)
-    iobox._curtain_state = False
     iobox._door = IODoor(
         door, SimpleNamespace(motors=SimpleNamespace(by_name=lambda _name: SimpleNamespace(lim=65.0))),
-        curtain_blocked=iobox.get_curtain_state, on_fault=iobox._mark_error,
+        curtain_blocked=lambda: False, on_fault=iobox._mark_error,
     )
 
     with pytest.raises(Exception) as raised:
