@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import threading
+import time
 from typing import Union
 
 import cv2
@@ -9,11 +10,18 @@ import numpy as np
 
 from hardware.exceptions import CameraConfigError, CameraConnectionError, ImageError
 
-
 logger = logging.getLogger(__name__)
 
 # V4L2 menu value that turns auto-exposure off (V4L2_EXPOSURE_MANUAL).
 V4L2_MANUAL_EXPOSURE = 1
+# V4L2 menu value for the camera's normal auto-exposure (V4L2_EXPOSURE_APERTURE_PRIORITY).
+V4L2_AUTO_EXPOSURE = 3
+# Any gain other than the 0 the frames are taken with.
+TEMPORARY_GAIN = 10
+# How long auto-exposure runs before it is switched off again.
+AUTO_EXPOSURE_RUN_S = 3.0
+# Frames dropped after the last control change, so none taken with the old settings is used.
+SETTLE_FRAMES = 3
 
 
 class UvcCamera:
@@ -78,19 +86,47 @@ class UvcCamera:
     def _lock_image_controls(self, capture: cv2.VideoCapture, exposure_100us: int) -> None:
         """Fix the exposure and switch off automatic adjustments, so equal scenes give equal frames.
 
-        Runs on every open because the camera forgets its controls when it loses power. A control
-        the camera refuses is logged, not raised: the frames are still usable.
+        After a power-up the Arducam OV9281 gives a bright, noisy image while it already reports
+        the requested exposure and gain, and writing those same values again does not help. What
+        does is changing the controls away and back while it streams, with the exposure last. The
+        camera cannot tell us whether it is in that state, so this runs on every open and adds
+        about ``AUTO_EXPOSURE_RUN_S`` to it.
+
+        A control the camera refuses is logged, not raised: the frames are still usable.
         """
-        controls = (
-            # Manual mode first: the exposure time is inactive while auto-exposure is on.
-            ("auto_exposure", cv2.CAP_PROP_AUTO_EXPOSURE, V4L2_MANUAL_EXPOSURE),
-            ("exposure_time", cv2.CAP_PROP_EXPOSURE, exposure_100us),
-            ("gain", cv2.CAP_PROP_GAIN, 0),
-            ("auto_white_balance", cv2.CAP_PROP_AUTO_WB, 0),
-            ("backlight_compensation", cv2.CAP_PROP_BACKLIGHT, 0),
-            ("sharpness", cv2.CAP_PROP_SHARPNESS, 0),
-        )
-        refused = [name for name, prop, value in controls if capture.set(prop, value) is False]
+        refused: list[str] = []
+
+        def apply(name: str, prop: int, value: int) -> None:
+            if capture.set(prop, value) is False and name not in refused:
+                refused.append(name)
+
+        # The first read starts the stream.
+        capture.read()
+        apply("gain", cv2.CAP_PROP_GAIN, TEMPORARY_GAIN)
+        apply("gain", cv2.CAP_PROP_GAIN, 0)
+        apply("auto_exposure", cv2.CAP_PROP_AUTO_EXPOSURE, V4L2_AUTO_EXPOSURE)
+
+        deadline = time.monotonic() + AUTO_EXPOSURE_RUN_S
+        while time.monotonic() < deadline:
+            if capture.read()[0] is False:
+                break
+
+        # Manual mode first: the exposure time is inactive while auto-exposure is on.
+        apply("auto_exposure", cv2.CAP_PROP_AUTO_EXPOSURE, V4L2_MANUAL_EXPOSURE)
+        apply("gain", cv2.CAP_PROP_GAIN, 0)
+        apply("auto_white_balance", cv2.CAP_PROP_AUTO_WB, 0)
+        apply("backlight_compensation", cv2.CAP_PROP_BACKLIGHT, 0)
+        apply("sharpness", cv2.CAP_PROP_SHARPNESS, 0)
+
+        # A neighbouring value first, so the final write is a real change.
+        neighbour = exposure_100us - 1 if exposure_100us > 1 else exposure_100us + 1
+        apply("exposure_time", cv2.CAP_PROP_EXPOSURE, neighbour)
+        apply("exposure_time", cv2.CAP_PROP_EXPOSURE, exposure_100us)
+
+        for _ in range(SETTLE_FRAMES):
+            if capture.read()[0] is False:
+                break
+
         if refused:
             logger.warning("UVC camera %r refused image controls: %s", self.device, ", ".join(refused))
 

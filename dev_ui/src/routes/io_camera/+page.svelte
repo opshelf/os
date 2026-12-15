@@ -175,17 +175,6 @@
 	<title>{t('IO camera • Openshelf')}</title>
 </svelte:head>
 
-<p>
-	{t(
-		'To calibrate, empty the IO box and capture a calibration image. Confirm only if the red rectangle follows the baseplate edges and the green circles sit on the four screws.'
-	)}
-</p>
-<p>
-	{t(
-		'To test detection, place an item in the IO box and capture a detection image. The camera must be calibrated first.'
-	)}
-</p>
-
 <div class="panes">
 	<section>
 		<h2>{t('Live Feed')}</h2>
