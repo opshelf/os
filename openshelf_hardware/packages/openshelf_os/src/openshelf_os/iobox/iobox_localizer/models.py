@@ -120,6 +120,15 @@ class CameraParams(BaseModel):
     buffer_size: int = Field(
         default=1, gt=0, description="Number of frames the capture driver buffers."
     )
+    exposure_100us: int | None = Field(
+        default=None,
+        ge=1,
+        le=5000,
+        description=(
+            "Fixed exposure time in units of 0.1 ms, with the camera's automatic adjustments off. "
+            "None leaves the camera on its own (automatic) settings."
+        ),
+    )
 
 
 class UvcCamConfig(BaseModel):
@@ -129,6 +138,9 @@ class UvcCamConfig(BaseModel):
     old ``usb_index``, ``usb_fourcc`` and ``usb_exposure`` keys keeps loading.
     """
 
+    device: str | int = Field(
+        default="/dev/video0", description="Camera device path or index to open."
+    )
     camera_params: CameraParams = Field(
         default_factory=CameraParams,
         description="Camera parameters for the IO box localizer.",
