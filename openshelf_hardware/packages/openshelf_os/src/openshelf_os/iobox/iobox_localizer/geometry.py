@@ -1,0 +1,82 @@
+"""Geometric types and helpers for the IO box localizer, in image pixels unless noted.
+
+``models.py`` uses these and is itself part of the config, so this module must not
+import anything else from ``openshelf_os``.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+import numpy as np
+
+
+@dataclass
+class Coordinate:
+    """A class to represent a 2D coordinate with x and y values"""
+    x: float
+    y: float
+
+    @property
+    def as_tuple(self) -> tuple[float, float]:
+        """Return the coordinate as a tuple (x, y)."""
+        return (self.x, self.y)
+
+    def distance_to(self, other: "Coordinate") -> float:
+        """Calculate the Euclidean distance to another coordinate."""
+        return ((self.x - other.x) ** 2 + (self.y - other.y) ** 2) ** 0.5
+
+
+@dataclass(frozen=True)
+class Rectangle:
+    left: int
+    top: int
+    right: int
+    bottom: int
+    score: float
+    # Mean edge strength along each side: left, top, right, bottom.
+    side_scores: tuple[float, float, float, float]
+
+    @property
+    def center_x(self) -> float:
+        """X position midway between the left and right sides."""
+        return (self.left + self.right) / 2
+
+
+@dataclass(frozen=True)
+class Circle:
+    x: float
+    y: float
+    radius: float
+
+
+@dataclass(frozen=True)
+class CircleQuad:
+    # Corners in order around the quadrilateral, so consecutive corners are linked.
+    corners: tuple[Circle, Circle, Circle, Circle]
+    # Largest deviation of a corner angle from 90 degrees.
+    angle_error_deg: float
+
+    def links(self) -> list[tuple[Circle, Circle]]:
+        """The four connecting lines, each as a pair of consecutive corners."""
+        return [(self.corners[i], self.corners[(i + 1) % 4]) for i in range(4)]
+
+    def pitch_px(self) -> tuple[float, float]:
+        """Mean length of the horizontal links and of the vertical links, in pixels."""
+        horizontal: list[float] = []
+        vertical: list[float] = []
+        for start, end in self.links():
+            length = float(np.hypot(end.x - start.x, end.y - start.y))
+            (vertical if is_vertical(start, end) else horizontal).append(length)
+        return float(np.mean(horizontal)), float(np.mean(vertical))
+
+
+def is_vertical(start: Circle, end: Circle) -> bool:
+    return abs(end.y - start.y) > abs(end.x - start.x)
+
+
+def corner_angle_deg(previous: Circle, corner: Circle, following: Circle) -> float:
+    a = np.array([previous.x - corner.x, previous.y - corner.y])
+    b = np.array([following.x - corner.x, following.y - corner.y])
+    cosine = float(np.dot(a, b) / (np.linalg.norm(a) * np.linalg.norm(b)))
+    return float(np.degrees(np.arccos(np.clip(cosine, -1.0, 1.0))))

@@ -1194,6 +1194,35 @@ export async function confirmIOCameraCalibration(captureId: string): Promise<{ s
 	});
 }
 
+export interface IOCameraEdgeDistances {
+	left: number;
+	right: number;
+	back: number;
+	front: number;
+}
+
+export interface IOCameraDetection {
+	kind: 'circle' | 'rectangle' | 'square';
+	// both are the radius for a circle
+	width_mm: number;
+	length_mm: number;
+	centroid_px: PixelCoordinate;
+	edge_distances_px: IOCameraEdgeDistances;
+	edge_distances_mm: IOCameraEdgeDistances;
+}
+
+export interface IOCameraDetectionCapture {
+	image_base64: string;
+	// null when no item was found
+	detection: IOCameraDetection | null;
+	error: string | null;
+	error_code: string | null;
+}
+
+export async function captureIOCameraDetection(): Promise<IOCameraDetectionCapture> {
+	return apiFetch<IOCameraDetectionCapture>('/io_camera/detection/capture', { method: 'POST' });
+}
+
 export const getIOBoxSizerStatus = getSizerStatus;
 export const getIOBoxSizerConfig = getSizerConfig;
 export const setIOBoxSizerConfig = setSizerConfig;

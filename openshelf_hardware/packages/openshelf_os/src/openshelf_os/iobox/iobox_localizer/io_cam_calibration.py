@@ -32,8 +32,15 @@ from dataclasses import dataclass, replace
 import cv2
 import numpy as np
 
+from openshelf_os.iobox.iobox_localizer.geometry import (
+    Circle,
+    CircleQuad,
+    Coordinate,
+    Rectangle,
+    corner_angle_deg,
+    is_vertical,
+)
 from openshelf_os.iobox.iobox_localizer.models import CalibrationConfig, UvcCamConfig
-from openshelf_os.utils.coordinate import Coordinate
 
 # Drawing colors, in OpenCV's BGR order.
 RECTANGLE_COLOR = (0, 0, 255)  # red
@@ -65,22 +72,6 @@ MIN_EDGE_STEP = 0.1
 MAX_RECTANGLES = 40
 # Largest difference between frames of one scene, for any screw center or plate edge.
 MAX_FRAME_SPREAD_PX = 2.0
-
-
-@dataclass(frozen=True)
-class Rectangle:
-    left: int
-    top: int
-    right: int
-    bottom: int
-    score: float
-    # Mean edge strength along each side: left, top, right, bottom.
-    side_scores: tuple[float, float, float, float]
-
-    @property
-    def center_x(self) -> float:
-        """X position midway between the left and right sides."""
-        return (self.left + self.right) / 2
 
 
 def _profile_peaks(profile: np.ndarray, count: int, min_separation: int) -> list[int]:
@@ -174,45 +165,6 @@ def find_rectangles(
     return rectangles
 
 
-@dataclass(frozen=True)
-class Circle:
-    x: float
-    y: float
-    radius: float
-
-
-@dataclass(frozen=True)
-class CircleQuad:
-    # Corners in order around the quadrilateral, so consecutive corners are linked.
-    corners: tuple[Circle, Circle, Circle, Circle]
-    # Largest deviation of a corner angle from 90 degrees.
-    angle_error_deg: float
-
-    def links(self) -> list[tuple[Circle, Circle]]:
-        """The four connecting lines, each as a pair of consecutive corners."""
-        return [(self.corners[i], self.corners[(i + 1) % 4]) for i in range(4)]
-
-    def pitch_px(self) -> tuple[float, float]:
-        """Mean length of the horizontal links and of the vertical links, in pixels."""
-        horizontal: list[float] = []
-        vertical: list[float] = []
-        for start, end in self.links():
-            length = float(np.hypot(end.x - start.x, end.y - start.y))
-            (vertical if _is_vertical(start, end) else horizontal).append(length)
-        return float(np.mean(horizontal)), float(np.mean(vertical))
-
-
-def _is_vertical(start: Circle, end: Circle) -> bool:
-    return abs(end.y - start.y) > abs(end.x - start.x)
-
-
-def _corner_angle_deg(previous: Circle, corner: Circle, following: Circle) -> float:
-    a = np.array([previous.x - corner.x, previous.y - corner.y])
-    b = np.array([following.x - corner.x, following.y - corner.y])
-    cosine = float(np.dot(a, b) / (np.linalg.norm(a) * np.linalg.norm(b)))
-    return float(np.degrees(np.arccos(np.clip(cosine, -1.0, 1.0))))
-
-
 def _ring_profiles(
     gray: np.ndarray, xs: np.ndarray, ys: np.ndarray, extent: float, rings: int = 17, angles: int = 24
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -282,7 +234,7 @@ def find_screws(gray: np.ndarray, rectangle: Rectangle) -> CircleQuad | None:
         screws.append(screw)
 
     error = max(
-        abs(90.0 - _corner_angle_deg(screws[i - 1], screws[i], screws[(i + 1) % 4])) for i in range(4)
+        abs(90.0 - corner_angle_deg(screws[i - 1], screws[i], screws[(i + 1) % 4])) for i in range(4)
     )
     if error > MAX_SCREW_ANGLE_ERROR_DEG:
         return None
@@ -325,7 +277,7 @@ def draw_circle_quad(image: np.ndarray, quad: CircleQuad) -> np.ndarray:
     """Return a copy of ``image`` with the four circles and vertical links in green, horizontal links in purple."""
     annotated = image.copy() if image.ndim == 3 else cv2.cvtColor(image, cv2.COLOR_GRAY2BGR)
     for start, end in quad.links():
-        color = CIRCLE_COLOR if _is_vertical(start, end) else HORIZONTAL_LINK_COLOR
+        color = CIRCLE_COLOR if is_vertical(start, end) else HORIZONTAL_LINK_COLOR
         cv2.line(annotated, (round(start.x), round(start.y)), (round(end.x), round(end.y)), color, 2)
     for circle in quad.corners:
         cv2.circle(annotated, (round(circle.x), round(circle.y)), max(round(circle.radius), 4) + 2, CIRCLE_COLOR, 2)

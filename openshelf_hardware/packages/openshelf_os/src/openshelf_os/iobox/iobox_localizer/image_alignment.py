@@ -17,8 +17,10 @@ are assumed to line up: the camera is fixed, so recalibrate if it is bumped.
    strength of each is computed, and the edge maps are compared. Soft
    reflections have weak edges and mostly cancel; item outlines do not.
 
-The edge difference is thresholded at ``EDGE_THRESHOLD`` (raw edge strength, not
-stretched per image, so the threshold means the same in every image).
+A dark image has weaker edges than a bright one of the same scene, so edge strength
+is scaled to a baseplate brightness of ``REFERENCE_PLATE_LEVEL``. The thresholds
+below then mean the same at any exposure. The edge difference is thresholded at
+``EDGE_THRESHOLD``.
 
 4. **Item outline.** The binary image is searched for a circle (round bottles,
    caps), then, failing that, a rotated rectangle (square bottles, trays). When
@@ -48,16 +50,18 @@ from __future__ import annotations
 import argparse
 import itertools
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import cv2
 import numpy as np
 
 from openshelf_os.config import ConfigError
+from openshelf_os.iobox.iobox_localizer.geometry import Coordinate
 from openshelf_os.iobox.iobox_localizer.io_cam_calibration import _profile_peaks, calibrate
 from openshelf_os.iobox.iobox_localizer.image_processing import (
     TEST_IMAGES_DIR,
+    draw_baseplate,
     load_camera_config,
     output_dir,
     show,
@@ -67,6 +71,7 @@ from openshelf_os.iobox.iobox_localizer.models import UvcCamConfig
 
 CALIBRATION_IMAGE = "empty_box.jpg"
 LABEL_COLOR = (0, 255, 255)  # yellow, BGR
+LABEL_SCALE = 0.75  # font scale of the measurements; readable when the image is shown at half size
 
 # Gray level at or above which a pixel counts as washed out (clipped).
 CLIPPED_LEVEL = 235
@@ -85,6 +90,9 @@ MASK_MARGIN_PX = 40
 # Sigma of the blur whose subtraction removes broad lighting; larger than the
 # finest reflection blobs, smaller than the image.
 FLATTEN_SIGMA_PX = 25.0
+# Baseplate gray level that edge strengths are scaled to. It is about the level of the
+# test images the thresholds below were set on.
+REFERENCE_PLATE_LEVEL = 165.0
 # Edge-difference strength at or above which a pixel counts as new.
 EDGE_THRESHOLD = 40.0
 # Calibration-image edge strength at or above which an edge counts as part of
@@ -244,6 +252,18 @@ def item_area_mask(shape: tuple[int, ...], config: UvcCamConfig, margin_px: int 
     return mask
 
 
+def _edge_scale(empty_box: np.ndarray, config: UvcCamConfig) -> float:
+    """Return what to multiply edge strengths by, given how bright the empty baseplate is.
+
+    Raises ``ValueError`` when the baseplate is too dark to see anything on it.
+    """
+    left, top, right, bottom = _baseplate_bounds(config)
+    level = float(np.median(empty_box[top:bottom, left:right]))
+    if level < 10:
+        raise ValueError(f"the baseplate is too dark (gray level {level:.0f})")
+    return REFERENCE_PLATE_LEVEL / level
+
+
 def lighting_free_edges(image: np.ndarray, sigma_px: float = FLATTEN_SIGMA_PX, ksize: int = 3) -> np.ndarray:
     """Return the Sobel edge strength of ``image`` after removing broad lighting.
 
@@ -274,7 +294,8 @@ def compare_to_calibration(
 
     Matches the calibration image's exposure to the input first, then compares
     lighting-free edge maps of the two inside the item area, leaving out
-    the LED strip, and thresholds the difference. Both images must have the
+    the LED strip, and thresholds the difference. Edge strengths are scaled to
+    ``REFERENCE_PLATE_LEVEL``. Both images must have the
     same size.
     """
     if image.shape[:2] != calibration.shape[:2]:
@@ -291,11 +312,11 @@ def compare_to_calibration(
     leds = cv2.dilate(leds, np.ones((LED_STRIP_GROW_PX, LED_STRIP_GROW_PX), np.uint8))
     mask = item_area_mask(image.shape, config, margin_px)
     mask[leds > 0] = 0
-    # Static edges come from the unadjusted image, so their threshold means the same every time.
-    calibration_edges = lighting_free_edges(calibration, sigma_px, ksize)
+    # Static edges come from the unadjusted image, so they are the same for every input.
+    calibration_edges = lighting_free_edges(calibration, sigma_px, ksize) * _edge_scale(_gray(calibration), config)
     edge_difference = np.abs(
         lighting_free_edges(image, sigma_px, ksize) - lighting_free_edges(matched, sigma_px, ksize)
-    )
+    ) * _edge_scale(matched, config)
     edge_difference[mask == 0] = 0
     binary = np.where(edge_difference >= threshold, 255, 0).astype(np.uint8)
     static_edges = cv2.dilate(
@@ -319,7 +340,7 @@ def compare_to_calibration(
 class DetectedShape:
     kind: str  # "circle", "rectangle", or "square" (a body found around a round cap)
     # Centroid in image pixels.
-    center: tuple[float, float]
+    center: Coordinate
     # Closed outline in image pixels, for cv2.polylines.
     outline: np.ndarray
     # Fraction of the outline covered by binary pixels.
@@ -401,7 +422,7 @@ def find_circle(images: AlignmentImages, min_radius_px: float, *, min_support: f
         return None
     support, px, py, r = best
     outline = np.stack(_circle_points(px, py, r, 90), axis=1).round().astype(np.int32)
-    return DetectedShape("circle", (px, py), outline, support, (r, r))
+    return DetectedShape("circle", Coordinate(px, py), outline, support, (r, r))
 
 
 def _side_points(left: int, top: int, right: int, bottom: int, step: int = 3) -> tuple[np.ndarray, np.ndarray]:
@@ -478,7 +499,7 @@ def find_rectangle(
     cx, cy = outline.mean(axis=0)
     return DetectedShape(
         "rectangle",
-        (float(cx), float(cy)),
+        Coordinate(float(cx), float(cy)),
         outline.round().astype(np.int32),
         support,
         (float(right - left), float(bottom - top)),
@@ -505,7 +526,7 @@ def find_body(images: AlignmentImages, cap: DetectedShape) -> DetectedShape | No
     faint = (images.edge_difference >= BODY_EDGE_THRESHOLD).astype(np.uint8)
     faint = cv2.dilate(faint, np.ones((3, 3), np.uint8))
     usable = ((images.mask > 0) & (images.static_edges == 0)).astype(np.uint8)
-    cap_center = (round(cap.center[0]), round(cap.center[1]))
+    cap_center = (round(cap.center.x), round(cap.center.y))
     cv2.circle(usable, cap_center, round(radius) + BODY_CAP_CLEARANCE_PX, 0, -1)
 
     best: tuple[float, np.ndarray, tuple[float, float], int] | None = None  # support, corners, size, angle
@@ -516,8 +537,8 @@ def find_body(images: AlignmentImages, cap: DetectedShape) -> DetectedShape | No
 
         sides: list[list[tuple[float, float]]] = []  # per side: (distance from the cap center, support)
         for outward, tangent in ((-right, down), (right, down), (-down, right), (down, right)):
-            xs = cap.center[0] + distances[:, None] * outward[0] + along * tangent[0]
-            ys = cap.center[1] + distances[:, None] * outward[1] + along * tangent[1]
+            xs = cap.center.x + distances[:, None] * outward[0] + along * tangent[0]
+            ys = cap.center.y + distances[:, None] * outward[1] + along * tangent[1]
             free = _covered(usable, xs, ys)
             hits = (_covered(faint, xs, ys) & free).sum(axis=1)
             support = np.where(free.mean(axis=1) >= BODY_SIDE_MIN_FREE, hits / np.maximum(free.sum(axis=1), 1), 0)
@@ -540,7 +561,7 @@ def find_body(images: AlignmentImages, cap: DetectedShape) -> DetectedShape | No
             if np.hypot(r - l, b - t) / 2 > max_offset or max(width, height) > BODY_MAX_ASPECT * min(width, height):
                 continue
             corners = np.array(
-                [cap.center + x * right + y * down for x, y in ((-l, -t), (r, -t), (r, b), (-l, b))]
+                [cap.center.as_tuple + x * right + y * down for x, y in ((-l, -t), (r, -t), (r, b), (-l, b))]
             )
             best = (support, corners, (width, height), angle)
 
@@ -549,7 +570,7 @@ def find_body(images: AlignmentImages, cap: DetectedShape) -> DetectedShape | No
     support, corners, size, angle = best
     cx, cy = corners.mean(axis=0)
     return DetectedShape(
-        "square", (float(cx), float(cy)), corners.round().astype(np.int32), support, size, float(angle), cap
+        "square", Coordinate(float(cx), float(cy)), corners.round().astype(np.int32), support, size, float(angle), cap
     )
 
 
@@ -574,7 +595,87 @@ def overlay(images: AlignmentImages, shape: DetectedShape | None) -> np.ndarray:
         if shape.cap is not None:
             cv2.polylines(painted, [shape.cap.outline], True, CAP_COLOR, 1)
         cv2.polylines(painted, [shape.outline], True, SHAPE_COLOR, 2)
-        cv2.circle(painted, (round(shape.center[0]), round(shape.center[1])), 5, CENTROID_COLOR, -1)
+        cv2.circle(painted, (round(shape.center.x), round(shape.center.y)), 5, CENTROID_COLOR, -1)
+    return painted
+
+
+@dataclass(frozen=True)
+class EdgeDistances:
+    """Distance from a point to each edge of the baseplate; negative when the point is past that edge."""
+
+    left: float
+    right: float
+    back: float
+    front: float
+
+
+@dataclass(frozen=True)
+class ShapeMeasurement:
+    # Sides of the shape's (rotated) bounding box: width is the side running more left to
+    # right in the image, length the one running more front to back. For a circle both are
+    # the radius, measured along each direction.
+    width_mm: float
+    length_mm: float
+    centroid_px: Coordinate
+    edge_distances_px: EdgeDistances
+    edge_distances_mm: EdgeDistances
+
+
+def measure_shape(shape: DetectedShape, config: UvcCamConfig) -> ShapeMeasurement:
+    """Return the size and position of ``shape`` in mm, at the scale of the baseplate.
+
+    The top of a tall item is closer to the camera than the baseplate, so it
+    measures larger than it is. Raises ``ValueError`` when the camera is not calibrated.
+    """
+    left, top, right, bottom = _baseplate_bounds(config)
+    scale = config.calibration_config.mm_per_px
+    across, along = shape.size_px
+    angle = np.deg2rad(shape.angle_deg)
+    center = shape.center
+    distances = EdgeDistances(
+        left=center.x - left, right=right - center.x, back=center.y - top, front=bottom - center.y
+    )
+    return ShapeMeasurement(
+        # The scales differ by direction, so a rotated side is converted by its components.
+        width_mm=float(np.hypot(across * np.cos(angle) * scale.x, across * np.sin(angle) * scale.y)),
+        length_mm=float(np.hypot(along * np.sin(angle) * scale.x, along * np.cos(angle) * scale.y)),
+        centroid_px=center,
+        edge_distances_px=distances,
+        edge_distances_mm=EdgeDistances(
+            left=distances.left * scale.x,
+            right=distances.right * scale.x,
+            back=distances.back * scale.y,
+            front=distances.front * scale.y,
+        ),
+    )
+
+
+def _put_label(image: np.ndarray, text: str, x: float, y: float) -> None:
+    """Write ``text`` with its left end at (x, y), kept inside the image and readable on any background."""
+    (width, height), _ = cv2.getTextSize(text, cv2.FONT_HERSHEY_SIMPLEX, LABEL_SCALE, 1)
+    origin = (
+        int(np.clip(x, 2, max(image.shape[1] - width - 2, 2))),
+        int(np.clip(y, height + 2, image.shape[0] - 4)),
+    )
+    for color, thickness in (((0, 0, 0), 3), (LABEL_COLOR, 1)):
+        cv2.putText(image, text, origin, cv2.FONT_HERSHEY_SIMPLEX, LABEL_SCALE, color, thickness, cv2.LINE_AA)
+
+
+def annotate_detection(images: AlignmentImages, shape: DetectedShape | None, config: UvcCamConfig) -> np.ndarray:
+    """The input with the calibrated baseplate and, if there is a ``shape``, its outline, centroid and measurements."""
+    painted = overlay(replace(images, input=draw_baseplate(images.input, config)), shape)
+    if shape is None:
+        return painted
+
+    found = measure_shape(shape, config)
+    if shape.kind == "circle":
+        size = f"radius {found.width_mm:.1f} x {found.length_mm:.1f} mm"
+    else:
+        size = f"width {found.width_mm:.1f} mm, length {found.length_mm:.1f} mm"
+    # Beside the baseplate, where the text covers neither the item nor the plate.
+    label_x = _baseplate_bounds(config)[2] + 15
+    for line, text in enumerate((shape.kind, size, f"centroid ({shape.center.x:.1f}, {shape.center.y:.1f}) px")):
+        _put_label(painted, text, label_x, shape.center.y + 28 * (line - 1))
     return painted
 
 
@@ -667,18 +768,18 @@ def main() -> int:
         print("shape: none found")
     elif shape.kind == "circle":
         print(
-            f"shape: circle, center ({shape.center[0]:.1f}, {shape.center[1]:.1f}), "
+            f"shape: circle, center ({shape.center.x:.1f}, {shape.center.y:.1f}), "
             f"radius {shape.size_px[0]:.1f} px, support {shape.support:.2f}"
         )
     else:
         print(
-            f"shape: {shape.kind}, center ({shape.center[0]:.1f}, {shape.center[1]:.1f}), "
+            f"shape: {shape.kind}, center ({shape.center.x:.1f}, {shape.center.y:.1f}), "
             f"{shape.size_px[0]:.0f} x {shape.size_px[1]:.0f} px at {shape.angle_deg:+.0f} deg, "
             f"support {shape.support:.2f}"
         )
         if shape.cap is not None:
             cap = shape.cap
-            print(f"cap: circle, center ({cap.center[0]:.1f}, {cap.center[1]:.1f}), radius {cap.size_px[0]:.1f} px")
+            print(f"cap: circle, center ({cap.center.x:.1f}, {cap.center.y:.1f}), radius {cap.size_px[0]:.1f} px")
 
     if args.no_show is False:
         show(f"{source.name} vs {args.calibration_image} (press any key)", grid(images, shape))

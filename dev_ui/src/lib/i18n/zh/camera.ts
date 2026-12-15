@@ -25,12 +25,15 @@ export const zhCamera: Record<string, string> = {
 	'codec': '编码方式',
 	// io camera calibration tab
 	'IO camera • Openshelf': 'IO 摄像头 • Openshelf',
-	'Empty the IO box, then capture an image. Confirm only if the red rectangle follows the baseplate edges and the green circles sit on the four screws.':
-		'清空 IO box，然后拍摄图像。仅当红色矩形与底板边缘重合、绿色圆圈位于四颗螺丝上时才确认。',
+	'To calibrate, empty the IO box and capture a calibration image. Confirm only if the red rectangle follows the baseplate edges and the green circles sit on the four screws.':
+		'校准时，清空 IO box 并拍摄校准图像。仅当红色矩形与底板边缘重合、绿色圆圈位于四颗螺丝上时才确认。',
 	'live feed': '实时画面',
 	'processed image': '处理后的图像',
 	'no image captured': '尚未拍摄图像',
-	'capture image': '拍摄图像',
+	'Capture Image - Calibration': '拍摄图像 - 校准',
+	'Capture Image - Detection': '拍摄图像 - 检测',
+	'To test detection, place an item in the IO box and capture a detection image. The camera must be calibrated first.':
+		'测试检测时，将物品放入 IO box 并拍摄检测图像。必须先校准摄像头。',
 	'confirm calibration': '确认校准',
 	'Camera calibration saved.': '摄像头校准已保存。',
 	'Failed to capture the image.': '图像拍摄失败。',
@@ -40,5 +43,17 @@ export const zhCamera: Record<string, string> = {
 	'screw radius': '螺丝半径',
 	'baseplate origin': '底板原点',
 	'baseplate size': '底板尺寸',
-	centerline: '中心线'
+	centerline: '中心线',
+	'detected item': '检测到的物品',
+	shape: '形状',
+	circle: '圆形',
+	rectangle: '矩形',
+	'square with round cap': '方形（圆盖）',
+	'width (radius)': '宽度（半径）',
+	'length (radius)': '长度（半径）',
+	'centroid (px)': '质心 (px)',
+	'centroid to left edge': '质心到左边缘',
+	'centroid to right edge': '质心到右边缘',
+	'centroid to back edge': '质心到后边缘',
+	'centroid to front edge': '质心到前边缘'
 };

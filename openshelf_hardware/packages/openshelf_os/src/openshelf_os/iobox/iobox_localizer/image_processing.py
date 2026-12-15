@@ -141,7 +141,7 @@ def localize(source: Path, calibration_image: np.ndarray, config: UvcCamConfig, 
     if shape is None:
         found = "no shape found"
     else:
-        found = f"{shape.kind} at ({shape.center[0]:.1f}, {shape.center[1]:.1f}), support {shape.support:.2f}"
+        found = f"{shape.kind} at ({shape.center.x:.1f}, {shape.center.y:.1f}), support {shape.support:.2f}"
     print(f"{source.name}: {found} -> {output}")
     return final
 

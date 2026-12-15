@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from openshelf_os.utils.coordinate import Coordinate
+from openshelf_os.iobox.iobox_localizer.geometry import Coordinate
 
 
 class CalibrationConfig(BaseModel):

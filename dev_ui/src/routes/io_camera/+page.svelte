@@ -3,10 +3,14 @@
 	import {
 		buildAuthenticatedUrl,
 		captureIOCameraCalibration,
+		captureIOCameraDetection,
 		confirmIOCameraCalibration,
 		ensureValidToken,
 		isAuthenticated,
 		type IOCameraCapture,
+		type IOCameraDetection,
+		type IOCameraDetectionCapture,
+		type IOCameraEdgeDistances,
 		type PixelCoordinate
 	} from '$lib';
 	import { errorText, t } from '$lib/i18n.svelte';
@@ -18,7 +22,9 @@
 	const STREAM_FAULT = 'Unable to display the camera stream. Verify the camera is running.';
 
 	let streamUrl = $state('');
+	// At most one of these is set: the result of the last capture.
 	let capture = $state<IOCameraCapture | null>(null);
+	let detectionCapture = $state<IOCameraDetectionCapture | null>(null);
 	let isCapturing = $state(false);
 	let isConfirming = $state(false);
 	let isConfirmed = $state(false);
@@ -27,6 +33,20 @@
 	let isDestroyed = false;
 	const streamFault = createToastSource('error');
 
+	const SHAPE_LABELS: Record<IOCameraDetection['kind'], string> = {
+		circle: 'circle',
+		rectangle: 'rectangle',
+		square: 'square with round cap'
+	};
+	const EDGES: { side: keyof IOCameraEdgeDistances; label: string }[] = [
+		{ side: 'left', label: 'centroid to left edge' },
+		{ side: 'right', label: 'centroid to right edge' },
+		{ side: 'back', label: 'centroid to back edge' },
+		{ side: 'front', label: 'centroid to front edge' }
+	];
+
+	const processedImage = $derived(capture?.image_base64 ?? detectionCapture?.image_base64 ?? null);
+	const detection = $derived(detectionCapture?.detection ?? null);
 	const isBusy = $derived(isCapturing || isConfirming);
 	const canConfirm = $derived(
 		capture !== null && capture.capture_id !== null && isConfirmed === false && isBusy === false
@@ -83,10 +103,11 @@
 		postToast('error', err instanceof Error ? err.message : t(fallback));
 	}
 
-	async function didClickCapture(): Promise<void> {
+	async function didClickCaptureCalibration(): Promise<void> {
 		isCapturing = true;
 		// The server drops the previous capture as soon as a new one starts.
 		capture = null;
+		detectionCapture = null;
 		isConfirmed = false;
 
 		try {
@@ -94,6 +115,26 @@
 
 			if (capture.error !== null) {
 				postToast('error', errorText(capture.error_code ?? '', capture.error));
+			}
+		} catch (err) {
+			postError(err, 'Failed to capture the image.');
+		} finally {
+			isCapturing = false;
+		}
+	}
+
+	async function didClickCaptureDetection(): Promise<void> {
+		isCapturing = true;
+		// An unconfirmed calibration goes too: its image is no longer there to check.
+		capture = null;
+		detectionCapture = null;
+		isConfirmed = false;
+
+		try {
+			detectionCapture = await captureIOCameraDetection();
+
+			if (detectionCapture.error !== null) {
+				postToast('error', errorText(detectionCapture.error_code ?? '', detectionCapture.error));
 			}
 		} catch (err) {
 			postError(err, 'Failed to capture the image.');
@@ -143,7 +184,12 @@
 
 <p>
 	{t(
-		'Empty the IO box, then capture an image. Confirm only if the red rectangle follows the baseplate edges and the green circles sit on the four screws.'
+		'To calibrate, empty the IO box and capture a calibration image. Confirm only if the red rectangle follows the baseplate edges and the green circles sit on the four screws.'
+	)}
+</p>
+<p>
+	{t(
+		'To test detection, place an item in the IO box and capture a detection image. The camera must be calibrated first.'
 	)}
 </p>
 
@@ -155,14 +201,21 @@
 				<img src={streamUrl} alt={t('camera feed')} onload={didStreamLoad} onerror={didStreamError} />
 			{/if}
 		</div>
-		<button type="button" onclick={didClickCapture} disabled={isBusy}>{t('capture image')}</button>
+		<div class="actions">
+			<button type="button" onclick={didClickCaptureCalibration} disabled={isBusy}
+				>{t('Capture Image - Calibration')}</button
+			>
+			<button type="button" onclick={didClickCaptureDetection} disabled={isBusy}
+				>{t('Capture Image - Detection')}</button
+			>
+		</div>
 	</section>
 
 	<section>
 		<h2>{t('processed image')}</h2>
 		<div class="frame">
-			{#if capture !== null}
-				<img src={`data:image/jpeg;base64,${capture.image_base64}`} alt={t('processed image')} />
+			{#if processedImage !== null}
+				<img src={`data:image/jpeg;base64,${processedImage}`} alt={t('processed image')} />
 			{:else}
 				<span>{t('no image captured')}</span>
 			{/if}
@@ -185,6 +238,37 @@
 					<tr><td>{t('baseplate origin')}</td><td>{formatPair(capture.measured.base_origin_px, ', ')}</td></tr>
 					<tr><td>{t('baseplate size')}</td><td>{formatPair(capture.measured.base_size_px, ' × ')}</td></tr>
 					<tr><td>{t('centerline')}</td><td>{capture.measured.centerline_px.toFixed(1)}</td></tr>
+				</tbody>
+			</table>
+		{/if}
+
+		{#if detection !== null}
+			<table>
+				<thead>
+					<tr><th colspan="2">{t('detected item')}</th></tr>
+				</thead>
+				<tbody>
+					<tr><td>{t('shape')}</td><td>{t(SHAPE_LABELS[detection.kind])}</td></tr>
+					<tr
+						><td>{detection.kind === 'circle' ? t('width (radius)') : t('width')}</td><td
+							>{detection.width_mm.toFixed(1)} mm</td
+						></tr
+					>
+					<tr
+						><td>{detection.kind === 'circle' ? t('length (radius)') : t('length')}</td><td
+							>{detection.length_mm.toFixed(1)} mm</td
+						></tr
+					>
+					<tr><td>{t('centroid (px)')}</td><td>{formatPair(detection.centroid_px, ', ')}</td></tr>
+					{#each EDGES as { side, label } (side)}
+						<tr
+							><td>{t(label)}</td><td
+								>{detection.edge_distances_mm[side].toFixed(1)} mm ({detection.edge_distances_px[side].toFixed(
+									1
+								)} px)</td
+							></tr
+						>
+					{/each}
 				</tbody>
 			</table>
 		{/if}
@@ -227,6 +311,12 @@
 		width: 100%;
 		height: 100%;
 		object-fit: contain;
+	}
+
+	.actions {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 0.5em;
 	}
 
 	table {
