@@ -1,15 +1,25 @@
-import json
 import asyncio
+import itertools
+import json
 import logging
+import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, call
 
-import pytest
-
 import hardware.motion_log
+import hardware.motion_start
 import hardware.servo
+import pytest
 from hardware import motor_helpers
 from hardware.curtain import MotionSafetyInterlock
+from hardware.exceptions import (
+    ModbusError,
+    MotionGuardRefusedResume,
+    MotorConfigError,
+    MotorError,
+    MotorLimitError,
+    MotorSafetyStopError,
+)
 from hardware.motor import (
     BRAKE_RELEASE_MARGIN_S,
     MotionAlarmState,
@@ -18,14 +28,6 @@ from hardware.motor import (
     MotionWaitState,
     Motor,
     MotorStatus,
-)
-from hardware.exceptions import (
-    ModbusError,
-    MotionGuardRefusedResume,
-    MotorConfigError,
-    MotorError,
-    MotorLimitError,
-    MotorSafetyStopError,
 )
 from hardware.servo import GripObject, Servo
 
@@ -312,6 +314,87 @@ async def test_move_cancelled_after_trigger_write_stops_the_drive(mock_controlle
     )
     assert motor._pending_motion is None
     assert motor._target_pos is None
+
+
+def _startable_motor(controller, motor_id: int) -> Motor:
+    motor = Motor(
+        controller,
+        make_motor_params(motor_id=motor_id, logical_to_physical=lambda value: value),
+    )
+    motor.set_param = AsyncMock()
+    motor._verify_brake_output_before_motion_trigger = AsyncMock()
+    motor._enable_for_motion = AsyncMock()
+    return motor
+
+
+@pytest.mark.asyncio
+async def test_concurrent_starts_on_different_drives_land_the_start_gap_apart(
+    mock_controller,
+):
+    # Axes started in the same instant add their acceleration peaks on the board's one 24 V input.
+    started_at: list[float] = []
+
+    async def write(_unit, _address, value, **_kwargs):
+        if value == 0x10:
+            started_at.append(time.monotonic())
+
+    mock_controller.write_single_register.side_effect = write
+    motors = [_startable_motor(mock_controller, motor_id) for motor_id in (1, 2, 3)]
+
+    await asyncio.gather(*(motor._start_absolute_move(50.0) for motor in motors))
+
+    assert len(started_at) == 3
+    gaps = [later - earlier for earlier, later in itertools.pairwise(started_at)]
+    assert min(gaps) >= hardware.motion_start.MIN_START_GAP_S
+
+
+@pytest.mark.asyncio
+async def test_a_heavy_axis_waits_out_another_heavy_axis_ramp_without_holding_up_other_starts(
+    monkeypatch,
+):
+    # X and Y accelerating together stack their late-ramp peaks on the one 24 V input; the
+    # stage starting meanwhile must not queue behind Y's wait.
+    monkeypatch.setattr(hardware.motion_start, "MAX_RAMP_HOLD_S", 0.1)
+    started_at: dict[str, float] = {}
+
+    async def start(source: str, ramp_s: float | None) -> None:
+        async with hardware.motion_start.start_slot(source, ramp_s):
+            started_at[source] = time.monotonic()
+
+    await start("x_axis", 10.0)  # a ramp far longer than the cap
+    await asyncio.gather(start("y_axis", 0.05), start("stage", 10.0))
+
+    held_s = started_at["y_axis"] - started_at["x_axis"]
+    assert hardware.motion_start.MAX_RAMP_HOLD_S <= held_s < 0.5
+    assert started_at["stage"] - started_at["x_axis"] < 0.05
+
+
+@pytest.mark.asyncio
+async def test_a_stop_is_never_held_behind_a_start_waiting_on_the_bus(mock_controller):
+    release_start = asyncio.Event()
+    trigger_sent = asyncio.Event()
+
+    async def write(_unit, _address, value, **_kwargs):
+        if value == 0x10:
+            trigger_sent.set()
+            await release_start.wait()
+
+    mock_controller.write_single_register.side_effect = write
+    starting = _startable_motor(mock_controller, 1)
+    stopping = Motor(mock_controller, make_motor_params(motor_id=2))
+    stopping._status = MotorStatus.MOVING
+
+    start = asyncio.create_task(starting._start_absolute_move(50.0))
+    await trigger_sent.wait()
+    try:
+        await asyncio.wait_for(stopping._stop_and_clear_motion(), timeout=1.0)
+        assert (
+            call(2, 0x6002, 0x40)
+            in mock_controller.write_single_register.await_args_list
+        )
+    finally:
+        release_start.set()
+        await start
 
 
 @pytest.mark.asyncio
@@ -964,7 +1047,7 @@ async def test_home_parked_on_a_blocked_interlock_logs_while_it_waits(
     motor._safety.unblock()
     await task
 
-    parked_record, resumed = interlock_records()
+    _parked_record, resumed = interlock_records()
     assert resumed.motor_name == "z_axis"
     assert resumed.waited_s >= 0
     assert motor.is_homed() is True
@@ -2178,7 +2261,7 @@ async def test_y_trial_current_is_not_replaced_by_the_direction_current(
 
 @pytest.mark.asyncio
 async def test_y_hold_runs_at_ip_written_while_parked(mock_controller):
-    motor, regs = y_descent_motor(mock_controller, registers={0x0191: 30})
+    motor, _regs = y_descent_motor(mock_controller, registers={0x0191: 30})
     motor._cur_pos = 700.0
 
     async with motor.hold_enabled():
@@ -2441,7 +2524,7 @@ async def test_failed_fast_seek_stops_the_home_without_backing_off(mock_controll
 async def test_y_electrical_check_after_a_descent_expects_the_descent_current(
     mock_controller,
 ):
-    motor, regs = y_descent_motor(
+    motor, _regs = y_descent_motor(
         mock_controller, registers={0x0003: 2, 0x0001: 10000, 0x0233: 4000}
     )
     motor._cur_pos = 700.0
