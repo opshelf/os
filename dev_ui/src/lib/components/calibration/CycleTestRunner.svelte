@@ -8,6 +8,7 @@
 		startCycleTest,
 		type CycleTestConfig,
 		type CycleTestMode,
+		type CycleTestMotor,
 		type CycleTestSnapshot
 	} from '$lib/api';
 	import { createReconnectingEventSource, type ReconnectingEventSource } from '$lib/sse';
@@ -24,12 +25,20 @@
 		{ value: 'motion', label: 'motion: X, Y, rotate, door' }
 	];
 
+	const MOTORS: { value: CycleTestMotor; label: string }[] = [
+		{ value: 'x_axis', label: 'X' },
+		{ value: 'y_axis', label: 'Y' },
+		{ value: 'rotate', label: 'rotate' },
+		{ value: 'door', label: 'door' }
+	];
+
 	let mode = $state<CycleTestMode>('retrieve_store');
 	let target = $state<string>('');
 	let start = $state<string>('');
 	let skip = $state<string>('');
 	let shuffle = $state<boolean>(false);
 	let step = $state<boolean>(false);
+	let motors = $state<CycleTestMotor[]>(MOTORS.map((item) => item.value));
 	let loop = $state<'once' | 'forever' | 'count'>('once');
 	let loopCount = $state<number | null>(2);
 
@@ -183,7 +192,8 @@
 			skip: isMotion ? null : skip.trim() || null,
 			shuffle: isMotion ? false : shuffle,
 			loop: loop === 'once' ? null : loop === 'forever' ? 0 : Math.max(1, Number(loopCount) || 1),
-			step
+			step,
+			motors: isMotion ? motors : undefined
 		};
 	}
 
@@ -191,7 +201,7 @@
 		try {
 			window.localStorage.setItem(
 				CONFIG_STORAGE_KEY,
-				JSON.stringify({ mode, target, start, skip, shuffle, step, loop, loopCount })
+				JSON.stringify({ mode, target, start, skip, shuffle, step, loop, loopCount, motors })
 			);
 		} catch {
 			return;
@@ -212,6 +222,12 @@
 			skip = typeof stored.skip === 'string' ? stored.skip : skip;
 			shuffle = stored.shuffle === true;
 			step = stored.step === true;
+
+			// A config saved before motors could be chosen has no list: keep them all selected.
+			if (Array.isArray(stored.motors)) {
+				motors = MOTORS.map((item) => item.value).filter((value) => stored.motors.includes(value));
+			}
+
 			loop = ['once', 'forever', 'count'].includes(stored.loop) ? stored.loop : loop;
 			loopCount = typeof stored.loopCount === 'number' ? stored.loopCount : loopCount;
 		} catch {
@@ -255,6 +271,11 @@
 	}
 
 	async function didClickStart(): Promise<void> {
+		if (isMotion && motors.length === 0) {
+			postToast('error', t('Select at least one motor to cycle.'));
+			return;
+		}
+
 		const field = invalidField();
 
 		if (field !== null) {
@@ -356,7 +377,17 @@
 			</tr>
 			{#if isMotion}
 				<tr>
-					<td colspan="3">{t('Each cycle moves X, Y, rotate and the IO door once, alternating ends. Home the robot and retract the stage and Z first.')}</td>
+					<td colspan="3">
+						<span class="field-label">{t('motors to cycle')}</span>
+						<div class="inline">
+							{#each MOTORS as item (item.value)}
+								<label class="toggle"><input type="checkbox" value={item.value} bind:group={motors} disabled={isActive} /><span>{t(item.label)}</span></label>
+							{/each}
+						</div>
+					</td>
+				</tr>
+				<tr>
+					<td colspan="3">{t('Each cycle moves every selected motor once, alternating ends. Home the robot and retract the stage and Z first.')}</td>
 				</tr>
 			{/if}
 			<tr>

@@ -144,19 +144,19 @@ async def test_abort_during_a_step_cell_does_not_leave_the_run_paused() -> None:
 	assert manager.snapshot.state != "paused"
 
 
-def _motion_runner(post) -> cycle_test.CycleTestRunner:
+def _motion_runner(post, **config) -> cycle_test.CycleTestRunner:
 	manager = cycle_test.CycleTestManager()
 	manager.snapshot.loop = 1
 	runner = object.__new__(cycle_test.CycleTestRunner)
 	runner.manager = manager
 	runner.snapshot = manager.snapshot
-	runner.config = cycle_test.CycleTestConfig(mode="motion")
+	runner.config = cycle_test.CycleTestConfig(mode="motion", **config)
 	runner.client = AsyncMock()
 	runner.client.post.side_effect = post
 	runner.ref = ""
 	runner.cycle_total_s = 0.0
 	runner.door_left_open = False
-	runner.motion_plan = cycle_test.MotionPlan(x_mm=(200.0, 750.0), y_mm=(40.0, 860.0), rotate_deg=(181.0, 0.75))
+	runner.motion_plan = {"x_axis": (200.0, 750.0), "y_axis": (40.0, 860.0), "rotate": (181.0, 0.75)}
 	runner.hardware_fault = AsyncMock(return_value=None)
 	runner.wait_for_hardware_fault = AsyncMock(return_value=None)
 	return runner
@@ -200,6 +200,32 @@ async def test_motion_cycle_does_not_open_the_door_onto_a_blocked_curtain(monkey
 	assert "/api/robot/debug/door" not in posted
 	assert runner.snapshot.results[-1].code == "cycle_test_motion_curtain"
 	assert runner.door_left_open is False
+
+
+@pytest.mark.asyncio
+async def test_motion_cycle_never_moves_a_deselected_motor(monkeypatch) -> None:
+	# A motor is deselected because it must not move, for example a door with a faulty curtain.
+	posted: list[str] = []
+
+	async def post(url, **_):
+		posted.append(url)
+		return SimpleNamespace(status_code=200, json=lambda: {"success": True})
+
+	motor = SimpleNamespace(lower_lim=0, lim=950)
+	tool = SimpleNamespace(
+		motors=SimpleNamespace(by_name=lambda name: motor),
+		parameters=SimpleNamespace(ROTATION_FRONT=181.0, ROTATION_BACK=0.75),
+	)
+	monkeypatch.setattr(cycle_test, "get_root_config", lambda: SimpleNamespace(robot=SimpleNamespace(tool=tool)))
+	runner = _motion_runner(post, motors=["rotate", "x_axis"])
+	runner.motion_plan = None
+
+	for loop in (1, 2):
+		runner.snapshot.loop = loop
+		assert await runner.run_motion_loop() is True
+
+	x, rotate = (f"/api/robot/debug/motors/{name}/move" for name in ("x_axis", "rotate"))
+	assert posted == [x, rotate, x, rotate]
 
 
 def test_loopback_token_is_minted_on_a_freshly_booted_host(monkeypatch) -> None:

@@ -58,7 +58,7 @@ export const ZH_ERRORS: Record<string, string> = {
 	'cycle_test_motion_curtain': '光幕被遮挡，因此未打开 IO 门。清除光幕遮挡后重新运行测试。',
 	'cycle_test_motion_mock': '运动循环测试会移动真实电机，因此不在模拟模式下运行。',
 	'cycle_test_motion_setup': '运动循环测试无法确定移动位置。检查 X、Y、旋转和门的设置以及仓位校准。',
-	'cycle_test_motion_stage': '该设备旋转工具时会伸出滑台，因此不运行运动循环测试。',
+	'cycle_test_motion_stage': '该设备旋转工具时会伸出滑台，因此无法循环测试旋转。取消选择旋转后重新开始测试。',
 	'cycle_test_no_cells': '没有仓位符合测试设置。',
 	'cycle_test_not_paused': '循环测试未暂停。',
 	'cycle_test_not_running': '没有循环测试在运行。',

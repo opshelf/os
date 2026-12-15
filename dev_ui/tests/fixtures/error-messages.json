@@ -129,7 +129,7 @@
 	"cycle_test_motion_curtain": "The light curtain is blocked, so the IO door was not opened. Clear the curtain, then run the test again.",
 	"cycle_test_motion_mock": "The motion cycle test moves the real motors, so it does not run in mock mode.",
 	"cycle_test_motion_setup": "The motion cycle test could not work out where to move. Check the X, Y, rotate and door settings and the storage calibration.",
-	"cycle_test_motion_stage": "The motion cycle test does not run on this machine because turning the tool extends the stage.",
+	"cycle_test_motion_stage": "Rotate cannot be cycled on this machine because turning the tool extends the stage. Deselect rotate, then start the test again.",
 	"cycle_test_no_cells": "No cells match the test settings.",
 	"cycle_test_not_paused": "The cycle test is not paused.",
 	"cycle_test_not_running": "No cycle test is running.",

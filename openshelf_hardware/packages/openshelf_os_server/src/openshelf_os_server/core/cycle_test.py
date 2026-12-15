@@ -18,8 +18,10 @@ import os
 import random
 import time
 from collections import deque
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from functools import partial
 from pathlib import Path
 from typing import Any, Literal, Optional
 from uuid import uuid4
@@ -56,6 +58,12 @@ TOKEN_REFRESH_S = 600.0
 CORRELATION_HEADER = "X-Correlation-ID"
 
 CycleMode = Literal["retrieve_store", "store_retrieve", "store_only", "retrieve_only", "quick", "motion"]
+MotionMotor = Literal["x_axis", "y_axis", "rotate", "door"]
+# In the order a cycle moves them; the labels name the moves in the results and the log.
+MOTION_LABELS: dict[MotionMotor, str] = {"x_axis": "X", "y_axis": "Y", "rotate": "rotate", "door": "door"}
+# The two ends of each selected motor's travel, in millimetres (degrees for rotate). The door has
+# no entry: it only opens and closes.
+MotionPlan = dict[MotionMotor, tuple[float, float]]
 # Modes that create and delete items, so they set inventory aside and journal it.
 INVENTORY_MODES = {"retrieve_store", "store_retrieve", "store_only", "retrieve_only"}
 RunState = Literal["idle", "running", "paused", "completed", "failed", "cancelled"]
@@ -129,6 +137,11 @@ class CycleTestConfig(BaseModel):
 	shuffle: bool = False
 	loop: Optional[int] = Field(None, ge=0, description="Omit to run once, 0 to repeat until aborted, N to repeat N times")
 	step: bool = Field(False, description="Pause after every cell and continue past failures")
+	motors: list[MotionMotor] = Field(
+		default_factory=lambda: list(MOTION_LABELS),
+		min_length=1,
+		description="Motion mode only: the motors each cycle moves. Omit for all of them",
+	)
 
 	@field_validator("target", "start", "skip")
 	@classmethod
@@ -166,7 +179,7 @@ class CycleTestSnapshot(BaseModel):
 	cycles: int = Field(
 		0,
 		description=(
-			"Store and retrieve commands (quick tests in quick mode, whole X/Y/rotate/door passes in "
+			"Store and retrieve commands (quick tests in quick mode, whole passes over the selected motors in "
 			"motion mode) that succeeded, across all loops"
 		),
 	)
@@ -195,19 +208,6 @@ class CycleTestStartError(Exception):
 		super().__init__(code)
 		self.code = code
 		self.params: dict[str, Any] = dict(params or {})
-
-
-@dataclass(frozen=True)
-class MotionPlan:
-	"""The two ends of each motor's travel in motion mode, in millimetres (degrees for rotate).
-
-	X stays inside the rotation window so the rotate move never has to shift X on its own, and
-	Y stays between the lowest and highest calibrated cells, heights the robot already visits.
-	"""
-
-	x_mm: tuple[float, float]
-	y_mm: tuple[float, float]
-	rotate_deg: tuple[float, float]
 
 
 def _rotation_moves_stage() -> bool:
@@ -848,35 +848,63 @@ class CycleTestRunner:
 
 	# -- motion mode -------------------------------------------------------
 	#
-	# One cycle moves X, Y, rotate and the IO door once each, through the same guarded debug
+	# One cycle moves each selected motor (X, Y, rotate, the IO door) once, through the same guarded debug
 	# routes the motors page uses, so every interlock (tool retracted, crash latch, manual-motion
 	# guard) applies. Odd cycles go to one end of each travel and even cycles come back. The
 	# test never sends the routes' override flags: a refusal stops the run.
 
 	async def plan_motion(self) -> Optional[MotionPlan]:
-		"""The travel ends for motion mode, or None after recording why they are missing."""
+		"""The travel ends of the selected motors, or None after recording why they are missing.
+
+		Only selected motors are looked up, so a motor this machine lacks can be left out. X stays
+		inside the rotation window so the rotate move never has to shift X on its own, and Y stays
+		between the lowest and highest calibrated cells, heights the robot already visits.
+		"""
+		selected = self.config.motors
+		plan: MotionPlan = {}
 		try:
 			robot = get_root_config().robot
-			x_motor = robot.tool.motors.by_name("x_axis")
-			y_motor = robot.tool.motors.by_name("y_axis")
-			robot.tool.motors.by_name("rotate")
-			robot.io.motors.by_name("door")
-			rotation = (float(robot.tool.parameters.ROTATION_FRONT), float(robot.tool.parameters.ROTATION_BACK))
+			if "x_axis" in selected:
+				x_motor = robot.tool.motors.by_name("x_axis")
+				x_low = float(x_motor.lower_lim) + ROTATION_SAFE_X_MARGIN_MM
+				x_high = float(x_motor.lim) - ROTATION_SAFE_X_MARGIN_MM
+				if x_high <= x_low:
+					self.log(f"X travel {x_motor.lower_lim}-{x_motor.lim} mm leaves no room inside the rotation window")
+					return None
+				plan["x_axis"] = (x_low, x_high)
+			if "y_axis" in selected:
+				y_motor = robot.tool.motors.by_name("y_axis")
+				heights = await self.calibrated_heights()
+				if not heights:
+					self.log("No calibrated cells to take the Y travel from")
+					return None
+				plan["y_axis"] = (max(min(heights), float(y_motor.lower_lim)), min(max(heights), float(y_motor.lim)))
+			if "rotate" in selected:
+				robot.tool.motors.by_name("rotate")
+				parameters = robot.tool.parameters
+				plan["rotate"] = (float(parameters.ROTATION_FRONT), float(parameters.ROTATION_BACK))
+			if "door" in selected:
+				robot.io.motors.by_name("door")
 		except (KeyError, AttributeError, TypeError, ValueError) as exc:
-			logger.warning("motion cycle test has no X, Y, rotate or door settings (correlation_id=%s)", self.ref, exc_info=exc)
-			self.log("Could not read the X, Y, rotate and door settings")
+			logger.warning("motion cycle test is missing motor settings (correlation_id=%s)", self.ref, exc_info=exc)
+			self.log("Could not read the settings of the selected motors")
 			return None
 
-		x_low = float(x_motor.lower_lim) + ROTATION_SAFE_X_MARGIN_MM
-		x_high = float(x_motor.lim) - ROTATION_SAFE_X_MARGIN_MM
-		if x_high <= x_low:
-			self.log(f"X travel {x_motor.lower_lim}-{x_motor.lim} mm leaves no room inside the rotation window")
-			return None
+		targets = [
+			f"{MOTION_LABELS[motor]} {low:.1f} <-> {high:.1f} {'deg' if motor == 'rotate' else 'mm'}"
+			for motor, (low, high) in plan.items()
+		]
+		if "door" in selected:
+			targets.append("door open <-> close")
+		self.log(f"Motion targets: {', '.join(targets)}")
+		return plan
 
+	async def calibrated_heights(self) -> list[float]:
+		"""The y of every calibrated, in-service cell; empty when the grid cannot be read."""
 		resp = await self.client.get("/api/storage/grid")
 		if resp.status_code != 200:
 			self.log(f"Could not read the storage grid: {_failure(resp)[1]}")
-			return None
+			return []
 		heights: list[float] = []
 		for key in ("front_module", "back_module"):
 			for shelf in resp.json().get(key) or []:
@@ -891,18 +919,7 @@ class CycleTestRunner:
 					if float(point.get("x") or 0.0) == 0.0 and float(point["y"]) == 0.0:
 						continue
 					heights.append(float(point["y"]))
-		if not heights:
-			self.log("No calibrated cells to take the Y travel from")
-			return None
-		y_low = max(min(heights), float(y_motor.lower_lim))
-		y_high = min(max(heights), float(y_motor.lim))
-
-		plan = MotionPlan(x_mm=(x_low, x_high), y_mm=(y_low, y_high), rotate_deg=rotation)
-		self.log(
-			f"Motion targets: X {x_low:.1f} <-> {x_high:.1f} mm, Y {y_low:.1f} <-> {y_high:.1f} mm, "
-			f"rotate {rotation[0]:.2f} <-> {rotation[1]:.2f} deg, door open <-> close"
-		)
-		return plan
+		return heights
 
 	async def move_motor(self, motor: str, position: float) -> Optional[Failure]:
 		resp = await self.client.post(f"/api/robot/debug/motors/{motor}/move", json={"position_mm": position})
@@ -967,18 +984,23 @@ class CycleTestRunner:
 		plan = self.motion_plan
 
 		# Odd cycles (end 1) go to the high ends and the back angle, then open the door; even cycles
-		# (end 0) close the door first, then come back. Either way X, Y and rotate only ever move
-		# with the door shut, so a curtain break cannot land in the middle of a gantry move.
+		# (end 0) close the door first, then come back. So a run that cycles the door only moves
+		# X, Y and rotate with it shut, and a curtain break cannot land in the middle of those moves.
+		# With the door left out, the run leaves it as it found it.
 		end = snapshot.loop % 2
-		gantry: list[tuple[str, str, Any]] = [
-			("X", f"{plan.x_mm[end]:.1f} mm", lambda: self.move_motor("x_axis", plan.x_mm[end])),
-			("Y", f"{plan.y_mm[end]:.1f} mm", lambda: self.move_motor("y_axis", plan.y_mm[end])),
-			("rotate", f"{plan.rotate_deg[end]:.2f} deg", lambda: self.move_motor("rotate", plan.rotate_deg[end])),
+		moves: list[tuple[str, str, Callable[[], Awaitable[Optional[Failure]]]]] = [
+			(
+				MOTION_LABELS[motor],
+				f"{ends[end]:.2f} {'deg' if motor == 'rotate' else 'mm'}",
+				partial(self.move_motor, motor, ends[end]),
+			)
+			for motor, ends in plan.items()
 		]
-		if end == 1:
-			moves = [*gantry, ("door", "open", lambda: self.move_door("open"))]
-		else:
-			moves = [("door", "close", lambda: self.move_door("close")), *gantry]
+		if "door" in self.config.motors:
+			if end == 1:
+				moves.append(("door", "open", partial(self.move_door, "open")))
+			else:
+				moves.insert(0, ("door", "close", partial(self.move_door, "close")))
 		snapshot.total = len(moves)
 		self.manager.publish()
 
@@ -1112,7 +1134,7 @@ class CycleTestRunner:
 		if config.mode == "quick":
 			name = "Quick Pick/Place Test"
 		elif config.mode == "motion":
-			name = "Motion Cycle Test (X, Y, rotate, door)"
+			name = f"Motion Cycle Test ({', '.join(label for motor, label in MOTION_LABELS.items() if motor in config.motors)})"
 		else:
 			name = f"Cycle Test ({config.mode})"
 		final: RunState = "completed"
@@ -1228,7 +1250,7 @@ class CycleTestManager:
 				# The motion test drives the real motors through the debug routes.
 				if get_operating_mode() == OperatingMode.mock:
 					raise CycleTestStartError("cycle_test_motion_mock")
-				if _rotation_moves_stage():
+				if "rotate" in config.motors and _rotation_moves_stage():
 					raise CycleTestStartError("cycle_test_motion_stage")
 			self._abort = False
 			self._log.clear()
