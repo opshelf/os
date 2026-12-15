@@ -144,6 +144,90 @@ async def test_abort_during_a_step_cell_does_not_leave_the_run_paused() -> None:
 	assert manager.snapshot.state != "paused"
 
 
+def _motion_runner(post, **config) -> cycle_test.CycleTestRunner:
+	manager = cycle_test.CycleTestManager()
+	manager.snapshot.loop = 1
+	runner = object.__new__(cycle_test.CycleTestRunner)
+	runner.manager = manager
+	runner.snapshot = manager.snapshot
+	runner.config = cycle_test.CycleTestConfig(mode="motion", **config)
+	runner.client = AsyncMock()
+	runner.client.post.side_effect = post
+	runner.ref = ""
+	runner.cycle_total_s = 0.0
+	runner.door_left_open = False
+	runner.motion_plan = {"x_axis": (200.0, 750.0), "y_axis": (40.0, 860.0), "rotate": (181.0, 0.75)}
+	runner.hardware_fault = AsyncMock(return_value=None)
+	runner.wait_for_hardware_fault = AsyncMock(return_value=None)
+	return runner
+
+
+@pytest.mark.asyncio
+async def test_motion_cycle_stops_moving_after_a_refused_move() -> None:
+	# A refused Y move means the tool is not clear; turning or opening the door next could hit it.
+	posted: list[str] = []
+
+	async def post(url, **_):
+		posted.append(url)
+		if "y_axis" in url:
+			body = {"detail": {"code": "y_axis_tool_not_retracted", "message": "Retract the tool."}}
+			return SimpleNamespace(status_code=409, json=lambda: body)
+		return SimpleNamespace(status_code=200, json=lambda: {"success": True})
+
+	runner = _motion_runner(post)
+
+	assert await runner.run_motion_loop() is False
+	assert posted == ["/api/robot/debug/motors/x_axis/move", "/api/robot/debug/motors/y_axis/move"]
+	assert runner.snapshot.results[-1].code == "y_axis_tool_not_retracted"
+	assert runner.snapshot.cycles == 0
+
+
+@pytest.mark.asyncio
+async def test_motion_cycle_does_not_open_the_door_onto_a_blocked_curtain(monkeypatch) -> None:
+	# open_door waits for the curtain with no time limit, which would hang the run past any abort.
+	posted: list[str] = []
+
+	async def post(url, **_):
+		posted.append(url)
+		return SimpleNamespace(status_code=200, json=lambda: {"success": True})
+
+	runner = _motion_runner(post)
+	status = {"safety": {"sources": {"light_curtain": {"blocked": True, "bypassed": False}}}}
+	worker = SimpleNamespace(get_status_snapshot=AsyncMock(return_value=status))
+	monkeypatch.setattr(cycle_test, "get_robot_worker", AsyncMock(return_value=worker))
+
+	assert await runner.run_motion_loop() is False
+	assert "/api/robot/debug/door" not in posted
+	assert runner.snapshot.results[-1].code == "cycle_test_motion_curtain"
+	assert runner.door_left_open is False
+
+
+@pytest.mark.asyncio
+async def test_motion_cycle_never_moves_a_deselected_motor(monkeypatch) -> None:
+	# A motor is deselected because it must not move, for example a door with a faulty curtain.
+	posted: list[str] = []
+
+	async def post(url, **_):
+		posted.append(url)
+		return SimpleNamespace(status_code=200, json=lambda: {"success": True})
+
+	motor = SimpleNamespace(lower_lim=0, lim=950)
+	tool = SimpleNamespace(
+		motors=SimpleNamespace(by_name=lambda name: motor),
+		parameters=SimpleNamespace(ROTATION_FRONT=181.0, ROTATION_BACK=0.75),
+	)
+	monkeypatch.setattr(cycle_test, "get_root_config", lambda: SimpleNamespace(robot=SimpleNamespace(tool=tool)))
+	runner = _motion_runner(post, motors=["rotate", "x_axis"])
+	runner.motion_plan = None
+
+	for loop in (1, 2):
+		runner.snapshot.loop = loop
+		assert await runner.run_motion_loop() is True
+
+	x, rotate = (f"/api/robot/debug/motors/{name}/move" for name in ("x_axis", "rotate"))
+	assert posted == [x, rotate, x, rotate]
+
+
 def test_loopback_token_is_minted_on_a_freshly_booted_host(monkeypatch) -> None:
 	# monotonic() starts near zero after boot; an empty bearer would drop the run's identity to the dev auto-user or a 401.
 	monkeypatch.setattr(cycle_test.time, "monotonic", lambda: 120.0)

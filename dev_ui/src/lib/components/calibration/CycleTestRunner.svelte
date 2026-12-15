@@ -8,6 +8,7 @@
 		startCycleTest,
 		type CycleTestConfig,
 		type CycleTestMode,
+		type CycleTestMotor,
 		type CycleTestSnapshot
 	} from '$lib/api';
 	import { createReconnectingEventSource, type ReconnectingEventSource } from '$lib/sse';
@@ -20,7 +21,15 @@
 		{ value: 'store_retrieve', label: 'store → retrieve' },
 		{ value: 'store_only', label: 'store only' },
 		{ value: 'retrieve_only', label: 'retrieve only' },
-		{ value: 'quick', label: 'quick pick/place' }
+		{ value: 'quick', label: 'quick pick/place' },
+		{ value: 'motion', label: 'motion: X, Y, rotate, door' }
+	];
+
+	const MOTORS: { value: CycleTestMotor; label: string }[] = [
+		{ value: 'x_axis', label: 'X' },
+		{ value: 'y_axis', label: 'Y' },
+		{ value: 'rotate', label: 'rotate' },
+		{ value: 'door', label: 'door' }
 	];
 
 	let mode = $state<CycleTestMode>('retrieve_store');
@@ -29,6 +38,7 @@
 	let skip = $state<string>('');
 	let shuffle = $state<boolean>(false);
 	let step = $state<boolean>(false);
+	let motors = $state<CycleTestMotor[]>(MOTORS.map((item) => item.value));
 	let loop = $state<'once' | 'forever' | 'count'>('once');
 	let loopCount = $state<number | null>(2);
 
@@ -40,6 +50,8 @@
 	let clock: ReturnType<typeof setInterval> | null = null;
 
 	const isActive = $derived(snapshot?.state === 'running' || snapshot?.state === 'paused');
+	// The motion test moves motors, not cells, so the cell fields do not apply to it.
+	const isMotion = $derived(mode === 'motion');
 	const passedCount = $derived(snapshot?.results.filter((result) => result.passed).length ?? 0);
 	const doneCount = $derived(
 		snapshot?.results.filter((result) => result.cell !== snapshot?.current).length ?? 0
@@ -175,12 +187,13 @@
 	function buildConfig(): CycleTestConfig {
 		return {
 			mode,
-			target: target.trim() || null,
-			start: start.trim() || null,
-			skip: skip.trim() || null,
-			shuffle,
+			target: isMotion ? null : target.trim() || null,
+			start: isMotion ? null : start.trim() || null,
+			skip: isMotion ? null : skip.trim() || null,
+			shuffle: isMotion ? false : shuffle,
 			loop: loop === 'once' ? null : loop === 'forever' ? 0 : Math.max(1, Number(loopCount) || 1),
-			step
+			step,
+			motors: isMotion ? motors : undefined
 		};
 	}
 
@@ -188,7 +201,7 @@
 		try {
 			window.localStorage.setItem(
 				CONFIG_STORAGE_KEY,
-				JSON.stringify({ mode, target, start, skip, shuffle, step, loop, loopCount })
+				JSON.stringify({ mode, target, start, skip, shuffle, step, loop, loopCount, motors })
 			);
 		} catch {
 			return;
@@ -209,6 +222,12 @@
 			skip = typeof stored.skip === 'string' ? stored.skip : skip;
 			shuffle = stored.shuffle === true;
 			step = stored.step === true;
+
+			// A config saved before motors could be chosen has no list: keep them all selected.
+			if (Array.isArray(stored.motors)) {
+				motors = MOTORS.map((item) => item.value).filter((value) => stored.motors.includes(value));
+			}
+
 			loop = ['once', 'forever', 'count'].includes(stored.loop) ? stored.loop : loop;
 			loopCount = typeof stored.loopCount === 'number' ? stored.loopCount : loopCount;
 		} catch {
@@ -236,6 +255,10 @@
 	];
 
 	function invalidField(): string | null {
+		if (isMotion) {
+			return null;
+		}
+
 		for (const [name, read, pattern] of FIELD_PATTERNS) {
 			const value = read().trim();
 
@@ -248,6 +271,11 @@
 	}
 
 	async function didClickStart(): Promise<void> {
+		if (isMotion && motors.length === 0) {
+			postToast('error', t('Select at least one motor to cycle.'));
+			return;
+		}
+
 		const field = invalidField();
 
 		if (field !== null) {
@@ -311,7 +339,7 @@
 						placeholder="F, 2, F:2, 2:3, F:2:3"
 						value={target}
 						oninput={(event) => didInputCell(event, (value) => (target = value))}
-						disabled={isActive}
+						disabled={isActive || isMotion}
 					/>
 				</td>
 				<td>
@@ -322,7 +350,7 @@
 						placeholder="B:0:3"
 						value={start}
 						oninput={(event) => didInputCell(event, (value) => (start = value))}
-						disabled={isActive}
+						disabled={isActive || isMotion}
 					/>
 				</td>
 				<td>
@@ -333,20 +361,35 @@
 						placeholder="F:1"
 						value={skip}
 						oninput={(event) => didInputCell(event, (value) => (skip = value))}
-						disabled={isActive}
+						disabled={isActive || isMotion}
 					/>
 				</td>
 			</tr>
 			<tr>
 				<td colspan="3">
-					<label class="toggle"><input type="checkbox" bind:checked={shuffle} disabled={isActive} /><span>{t('shuffle')}</span></label>
+					<label class="toggle"><input type="checkbox" bind:checked={shuffle} disabled={isActive || isMotion} /><span>{t('shuffle')}</span></label>
 				</td>
 			</tr>
 			<tr>
 				<td colspan="3">
-					<label class="toggle"><input type="checkbox" bind:checked={step} disabled={isActive} /><span>{t('pause after each cell')}</span></label>
+					<label class="toggle"><input type="checkbox" bind:checked={step} disabled={isActive} /><span>{isMotion ? t('pause after each move') : t('pause after each cell')}</span></label>
 				</td>
 			</tr>
+			{#if isMotion}
+				<tr>
+					<td colspan="3">
+						<span class="field-label">{t('motors to cycle')}</span>
+						<div class="inline">
+							{#each MOTORS as item (item.value)}
+								<label class="toggle"><input type="checkbox" value={item.value} bind:group={motors} disabled={isActive} /><span>{t(item.label)}</span></label>
+							{/each}
+						</div>
+					</td>
+				</tr>
+				<tr>
+					<td colspan="3">{t('Each cycle moves every selected motor once, alternating ends. Home the robot and retract the stage and Z first.')}</td>
+				</tr>
+			{/if}
 			<tr>
 				<td colspan="3">
 					<div class="inline">

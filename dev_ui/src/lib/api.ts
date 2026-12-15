@@ -532,7 +532,10 @@ export type CycleTestMode =
 	| 'store_retrieve'
 	| 'store_only'
 	| 'retrieve_only'
-	| 'quick';
+	| 'quick'
+	| 'motion';
+
+export type CycleTestMotor = 'x_axis' | 'y_axis' | 'rotate' | 'door';
 
 export type CycleTestConfig = {
 	mode: CycleTestMode;
@@ -542,6 +545,8 @@ export type CycleTestConfig = {
 	shuffle: boolean;
 	loop: number | null;
 	step: boolean;
+	// Motion mode only; the API cycles every motor when it is left out.
+	motors?: CycleTestMotor[];
 };
 
 export type CycleTestCellResult = {

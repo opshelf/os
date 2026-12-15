@@ -49,7 +49,10 @@ async def start_cycle_test(
 	create and delete items. Before testing a cell they set aside the inventory locations in it,
 	and when the run ends, however it ends, they delete their test items and put those locations
 	back; a run interrupted by a restart is restored at startup. Quick mode only picks and
-	places trays, so it runs in any mode. Follow progress on `GET /stream`.
+	places trays, so it runs in any mode. Motion mode touches no cell: each cycle moves the
+	selected `motors` (X, Y, rotate and the IO door by default) once through the debug motor and door routes, alternating ends, and
+	stops at the first refused or failed move. It is refused in mock mode, and with rotate
+	selected on machines whose turn extends the stage. Follow progress on `GET /stream`.
 	Returns `409` while another cycle test runs.
 	"""
 	try:
