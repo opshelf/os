@@ -84,6 +84,25 @@ class CircleQuad:
         return float(np.mean(horizontal)), float(np.mean(vertical))
 
 
+@dataclass(frozen=True)
+class DetectedShape:
+    """The outline of an item found in an image."""
+
+    kind: str  # "circle", "rectangle", or "square" (a body found around a round cap)
+    # Centroid in image pixels.
+    center: Coordinate
+    # Closed outline in image pixels, for cv2.polylines.
+    outline: np.ndarray
+    # Fraction of the outline covered by binary pixels.
+    support: float
+    # Full width (x) and height (y), before rotation; both are the diameter for a circle.
+    size_px: Coordinate
+    # Rectangle rotation in degrees (counterclockwise on screen); 0 for a circle.
+    angle_deg: float = 0.0
+    # The round cap a square body was found around; None for other shapes.
+    cap: DetectedShape | None = None
+
+
 def is_vertical(start: Circle, end: Circle) -> bool:
     """Return True if the line between the two centers is steeper than 45 degrees."""
     return abs(end.y - start.y) > abs(end.x - start.x)

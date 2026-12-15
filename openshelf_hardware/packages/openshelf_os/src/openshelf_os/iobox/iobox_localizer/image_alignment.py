@@ -57,7 +57,7 @@ import cv2
 import numpy as np
 
 from openshelf_os.config import ConfigError
-from openshelf_os.iobox.iobox_localizer.geometry import Coordinate
+from openshelf_os.iobox.iobox_localizer.geometry import Coordinate, DetectedShape
 from openshelf_os.iobox.iobox_localizer.image_processing import (
     TEST_IMAGES_DIR,
     draw_baseplate,
@@ -351,23 +351,6 @@ def compare_to_calibration(
     )
 
 
-@dataclass(frozen=True)
-class DetectedShape:
-    kind: str  # "circle", "rectangle", or "square" (a body found around a round cap)
-    # Centroid in image pixels.
-    center: Coordinate
-    # Closed outline in image pixels, for cv2.polylines.
-    outline: np.ndarray
-    # Fraction of the outline covered by binary pixels.
-    support: float
-    # Circle: (radius, radius). Rectangle: (width, height) before rotation.
-    size_px: tuple[float, float]
-    # Rectangle rotation in degrees (counterclockwise on screen); 0 for a circle.
-    angle_deg: float = 0.0
-    # The round cap a square body was found around; None for other shapes.
-    cap: DetectedShape | None = None
-
-
 def min_shape_radius_px(config: UvcCamConfig) -> float:
     """Return the smallest circle radius (or half rectangle side) worth detecting.
 
@@ -437,7 +420,7 @@ def find_circle(images: AlignmentImages, min_radius_px: float, *, min_support: f
         return None
     support, px, py, r = best
     outline = np.stack(_circle_points(px, py, r, 90), axis=1).round().astype(np.int32)
-    return DetectedShape("circle", Coordinate(px, py), outline, support, (r, r))
+    return DetectedShape("circle", Coordinate(px, py), outline, support, Coordinate(2 * r, 2 * r))
 
 
 def _side_points(left: int, top: int, right: int, bottom: int, step: int = 3) -> tuple[np.ndarray, np.ndarray]:
@@ -517,7 +500,7 @@ def find_rectangle(
         Coordinate(float(cx), float(cy)),
         outline.round().astype(np.int32),
         support,
-        (float(right - left), float(bottom - top)),
+        Coordinate(float(right - left), float(bottom - top)),
         float(angle),
     )
 
@@ -558,7 +541,7 @@ def find_body(images: AlignmentImages, cap: DetectedShape) -> DetectedShape | No
     wins. Points on the empty box's own edges, or right next to the cap, are not
     counted either way.
     """
-    radius = cap.size_px[0]
+    radius = cap.size_px.x / 2
     max_offset = BODY_MAX_CENTER_OFFSET_RADII * radius
     smallest, largest = (2 * factor * radius for factor in BODY_HALF_SIDE_RADII)
     distances = np.arange(np.ceil(smallest / 2 - max_offset), largest / 2 + max_offset + 1)
@@ -619,7 +602,7 @@ def find_body(images: AlignmentImages, cap: DetectedShape) -> DetectedShape | No
     support, corners, size, angle = best
     cx, cy = corners.mean(axis=0)
     return DetectedShape(
-        "square", Coordinate(float(cx), float(cy)), corners.round().astype(np.int32), support, size, float(angle), cap
+        "square", Coordinate(float(cx), float(cy)), corners.round().astype(np.int32), support, Coordinate(*size), float(angle), cap
     )
 
 
@@ -652,13 +635,29 @@ def overlay(images: AlignmentImages, shape: DetectedShape | None) -> np.ndarray:
 class ShapeMeasurement:
     # Sides of the shape's (rotated) bounding box: width is the side running more left to
     # right in the image, length the one running more front to back. For a circle both are
-    # the radius, measured along each direction.
+    # the diameter, measured along each direction.
     width_mm: float
     length_mm: float
     centroid_px: Coordinate
     # Left-right distance from the baseplate centerline to the centroid; positive when the
     # centroid is right of the centerline in the image, negative when left.
     centerline_delta_mm: float
+    # Left-right distance between the shape's leftmost and rightmost points: the diameter of
+    # a circle, or the full extent of a rectangle including its rotation.
+    total_x_width_mm: float
+    # Front-back distance from the shape's point closest to the top of the image to the
+    # bottom side of the calibrated baseplate rectangle.
+    top_to_baseplate_bottom_mm: float
+
+
+def _half_extents_px(shape: DetectedShape) -> tuple[float, float]:
+    """Return how far ``shape`` reaches from its center, left-right and up-down in the image."""
+    across, along = shape.size_px.as_tuple
+    if shape.kind == "circle":
+        return across / 2, along / 2
+    angle = np.deg2rad(shape.angle_deg)
+    cos, sin = abs(float(np.cos(angle))), abs(float(np.sin(angle)))
+    return (across * cos + along * sin) / 2, (across * sin + along * cos) / 2
 
 
 def measure_shape(shape: DetectedShape, config: UvcCamConfig) -> ShapeMeasurement:
@@ -671,14 +670,17 @@ def measure_shape(shape: DetectedShape, config: UvcCamConfig) -> ShapeMeasuremen
     if measured is None:
         raise ValueError("the camera is not calibrated")
     scale = config.calibration_config.mm_per_px
-    across, along = shape.size_px
+    across, along = shape.size_px.as_tuple
     angle = np.deg2rad(shape.angle_deg)
+    half_x, half_y = _half_extents_px(shape)
     return ShapeMeasurement(
         # The scales differ by direction, so a rotated side is converted by its components.
         width_mm=float(np.hypot(across * np.cos(angle) * scale.x, across * np.sin(angle) * scale.y)),
         length_mm=float(np.hypot(along * np.sin(angle) * scale.x, along * np.cos(angle) * scale.y)),
         centroid_px=shape.center,
         centerline_delta_mm=(shape.center.x - measured.centerline_px) * scale.x,
+        total_x_width_mm=2 * half_x * scale.x,
+        top_to_baseplate_bottom_mm=(measured.base_origin_px.y - (shape.center.y - half_y)) * scale.y,
     )
 
 
@@ -700,14 +702,17 @@ def annotate_detection(images: AlignmentImages, shape: DetectedShape | None, con
         return painted
 
     found = measure_shape(shape, config)
-    if shape.kind == "circle":
-        size = f"radius {found.width_mm:.1f} x {found.length_mm:.1f} mm"
-    else:
-        size = f"width {found.width_mm:.1f} mm, length {found.length_mm:.1f} mm"
     # Beside the baseplate, where the text covers neither the item nor the plate.
     label_x = _baseplate_bounds(config)[2] + 15
-    for line, text in enumerate((shape.kind, size, f"centroid ({shape.center.x:.1f}, {shape.center.y:.1f}) px")):
-        _put_label(painted, text, label_x, shape.center.y + 28 * (line - 1))
+    lines = (
+        shape.kind,
+        f"width {found.width_mm:.1f} mm, length {found.length_mm:.1f} mm",
+        f"centroid ({shape.center.x:.1f}, {shape.center.y:.1f}) px",
+        f"total x width {found.total_x_width_mm:.1f} mm",
+        f"top to baseplate bottom {found.top_to_baseplate_bottom_mm:.1f} mm",
+    )
+    for line, text in enumerate(lines):
+        _put_label(painted, text, label_x, shape.center.y + 28 * (line - 2))
     return painted
 
 
@@ -801,17 +806,17 @@ def main() -> int:
     elif shape.kind == "circle":
         print(
             f"shape: circle, center ({shape.center.x:.1f}, {shape.center.y:.1f}), "
-            f"radius {shape.size_px[0]:.1f} px, support {shape.support:.2f}"
+            f"diameter {shape.size_px.x:.1f} px, support {shape.support:.2f}"
         )
     else:
         print(
             f"shape: {shape.kind}, center ({shape.center.x:.1f}, {shape.center.y:.1f}), "
-            f"{shape.size_px[0]:.0f} x {shape.size_px[1]:.0f} px at {shape.angle_deg:+.0f} deg, "
+            f"{shape.size_px.x:.0f} x {shape.size_px.y:.0f} px at {shape.angle_deg:+.0f} deg, "
             f"support {shape.support:.2f}"
         )
         if shape.cap is not None:
             cap = shape.cap
-            print(f"cap: circle, center ({cap.center.x:.1f}, {cap.center.y:.1f}), radius {cap.size_px[0]:.1f} px")
+            print(f"cap: circle, center ({cap.center.x:.1f}, {cap.center.y:.1f}), diameter {cap.size_px.x:.1f} px")
 
     if args.no_show is False:
         show(f"{source.name} vs {args.calibration_image} (press any key)", grid(images, shape))

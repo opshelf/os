@@ -27,9 +27,9 @@ export const zhCamera: Record<string, string> = {
 	'IO camera • Openshelf': 'IO 摄像头 • Openshelf',
 	'To calibrate, empty the IO box and capture a calibration image. Confirm only if the red rectangle follows the baseplate edges and the green circles sit on the four screws.':
 		'校准时，清空 IO box 并拍摄校准图像。仅当红色矩形与底板边缘重合、绿色圆圈位于四颗螺丝上时才确认。',
-	'live feed': '实时画面',
-	'processed image': '处理后的图像',
-	'no image captured': '尚未拍摄图像',
+	'Live Feed': '实时画面',
+	'Processed Image': '处理后的图像',
+	'No Image Captured': '尚未拍摄图像',
 	'Capture Image - Calibration': '拍摄图像 - 校准',
 	'Capture Image - Detection': '拍摄图像 - 检测',
 	'To test detection, place an item in the IO box and capture a detection image. The camera must be calibrated first.':
@@ -49,8 +49,10 @@ export const zhCamera: Record<string, string> = {
 	circle: '圆形',
 	rectangle: '矩形',
 	'square with round cap': '方形（圆盖）',
-	'width (radius)': '宽度（半径）',
-	'length (radius)': '长度（半径）',
+	'width (diameter)': '宽度（直径）',
+	'length (diameter)': '长度（直径）',
 	'centroid (px)': '质心 (px)',
-	'Centerline Delta': '中心线偏差'
+	'Centerline Delta': '中心线偏差',
+	'Total X Width': 'X 方向总宽度',
+	'Top to Baseplate Bottom': '顶部到底板下边缘'
 };

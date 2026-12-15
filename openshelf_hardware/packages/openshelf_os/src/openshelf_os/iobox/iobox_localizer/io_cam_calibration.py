@@ -13,7 +13,8 @@
    say they are.
 
 The baseplate is drawn in red with a yellow line midway between its left and right
-sides, the screws and vertical lines in green, and the horizontal lines in purple.
+sides, the screws in green, the vertical lines between them in blue, and the
+horizontal lines in purple.
 The measured pixel values (screw pitch and radius, baseplate origin and size,
 centerline) go into the config's ``calibration_config.measured`` section, which is
 then marked calibrated. :func:`calibrate_frames` does the same from several frames
@@ -45,7 +46,8 @@ from openshelf_os.iobox.iobox_localizer.models import CalibrationConfig, UvcCamC
 # Drawing colors, in OpenCV's BGR order.
 RECTANGLE_COLOR = (0, 0, 255)  # red
 CENTER_LINE_COLOR = (0, 255, 255)  # yellow
-CIRCLE_COLOR = (0, 255, 0)  # green: the four circles and their vertical connecting lines
+CIRCLE_COLOR = (0, 255, 0)  # green: the four circles
+VERTICAL_LINK_COLOR = (255, 0, 0)  # blue: their vertical connecting lines
 HORIZONTAL_LINK_COLOR = (255, 0, 160)  # purple: their horizontal connecting lines
 
 # Baseplate layout, measured in photos of the IO box (not taken from a drawing).
@@ -274,10 +276,10 @@ def find_plate_edges(gray: np.ndarray, rectangle: Rectangle, screws: CircleQuad)
 
 
 def draw_circle_quad(image: np.ndarray, quad: CircleQuad) -> np.ndarray:
-    """Return a copy of ``image`` with the four circles and vertical links in green, horizontal links in purple."""
+    """Return a copy of ``image`` with the four circles in green, vertical links in blue, horizontal links in purple."""
     annotated = image.copy() if image.ndim == 3 else cv2.cvtColor(image, cv2.COLOR_GRAY2BGR)
     for start, end in quad.links():
-        color = CIRCLE_COLOR if is_vertical(start, end) else HORIZONTAL_LINK_COLOR
+        color = VERTICAL_LINK_COLOR if is_vertical(start, end) else HORIZONTAL_LINK_COLOR
         cv2.line(annotated, (round(start.x), round(start.y)), (round(end.x), round(end.y)), color, 2)
     for circle in quad.corners:
         cv2.circle(annotated, (round(circle.x), round(circle.y)), max(round(circle.radius), 4) + 2, CIRCLE_COLOR, 2)

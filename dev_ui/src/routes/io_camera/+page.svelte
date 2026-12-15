@@ -188,7 +188,7 @@
 
 <div class="panes">
 	<section>
-		<h2>{t('live feed')}</h2>
+		<h2>{t('Live Feed')}</h2>
 		<div class="frame">
 			{#if streamUrl !== ''}
 				<img src={streamUrl} alt={t('camera feed')} onload={didStreamLoad} onerror={didStreamError} />
@@ -205,12 +205,12 @@
 	</section>
 
 	<section>
-		<h2>{t('processed image')}</h2>
+		<h2>{t('Processed Image')}</h2>
 		<div class="frame">
 			{#if processedImage !== null}
-				<img src={`data:image/jpeg;base64,${processedImage}`} alt={t('processed image')} />
+				<img src={`data:image/jpeg;base64,${processedImage}`} alt={t('Processed Image')} />
 			{:else}
-				<span>{t('no image captured')}</span>
+				<span>{t('No Image Captured')}</span>
 			{/if}
 		</div>
 		<button type="button" onclick={didClickConfirm} disabled={canConfirm === false}
@@ -243,17 +243,23 @@
 				<tbody>
 					<tr><td>{t('shape')}</td><td>{t(SHAPE_LABELS[detection.kind])}</td></tr>
 					<tr
-						><td>{detection.kind === 'circle' ? t('width (radius)') : t('width')}</td><td
+						><td>{detection.kind === 'circle' ? t('width (diameter)') : t('width')}</td><td
 							>{detection.width_mm.toFixed(1)} mm</td
 						></tr
 					>
 					<tr
-						><td>{detection.kind === 'circle' ? t('length (radius)') : t('length')}</td><td
+						><td>{detection.kind === 'circle' ? t('length (diameter)') : t('length')}</td><td
 							>{detection.length_mm.toFixed(1)} mm</td
 						></tr
 					>
 					<tr><td>{t('centroid (px)')}</td><td>{formatPair(detection.centroid_px, ', ')}</td></tr>
 					<tr><td>{t('Centerline Delta')}</td><td>{detection.centerline_delta_mm.toFixed(1)} mm</td></tr>
+					<tr><td>{t('Total X Width')}</td><td>{detection.total_x_width_mm.toFixed(1)} mm</td></tr>
+					<tr
+						><td>{t('Top to Baseplate Bottom')}</td><td
+							>{detection.top_to_baseplate_bottom_mm.toFixed(1)} mm</td
+						></tr
+					>
 				</tbody>
 			</table>
 		{/if}

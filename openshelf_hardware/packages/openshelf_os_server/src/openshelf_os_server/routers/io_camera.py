@@ -14,10 +14,9 @@ import cv2
 import numpy as np
 from fastapi import APIRouter, Depends, status
 from openshelf_os.config.root import RootConfig
-from openshelf_os.iobox.iobox_localizer.geometry import Coordinate
+from openshelf_os.iobox.iobox_localizer.geometry import Coordinate, DetectedShape
 from openshelf_os.iobox.iobox_localizer.image_alignment import (
     AlignmentImages,
-    DetectedShape,
     annotate_detection,
     compare_to_calibration,
     find_shape,
@@ -82,11 +81,17 @@ class Detection(BaseModel):
     kind: Literal["circle", "rectangle", "square"] = Field(
         description="Shape found; a square is a square body around a round cap."
     )
-    width_mm: float = Field(description="Bounding box side running left to right; the radius for a circle.")
-    length_mm: float = Field(description="Bounding box side running front to back; the radius for a circle.")
+    width_mm: float = Field(description="Bounding box side running left to right; the diameter for a circle.")
+    length_mm: float = Field(description="Bounding box side running front to back; the diameter for a circle.")
     centroid_px: Coordinate
     centerline_delta_mm: float = Field(
         description="Left-right distance from the baseplate centerline to the centroid; positive when right of it."
+    )
+    total_x_width_mm: float = Field(
+        description="Left-right distance between the item's leftmost and rightmost points; the diameter for a circle."
+    )
+    top_to_baseplate_bottom_mm: float = Field(
+        description="Distance from the item's point nearest the top of the image to the baseplate's bottom side."
     )
 
 
@@ -295,5 +300,7 @@ async def detect_endpoint() -> DetectionResponse:
             length_mm=found.length_mm,
             centroid_px=found.centroid_px,
             centerline_delta_mm=found.centerline_delta_mm,
+            total_x_width_mm=found.total_x_width_mm,
+            top_to_baseplate_bottom_mm=found.top_to_baseplate_bottom_mm,
         ),
     )

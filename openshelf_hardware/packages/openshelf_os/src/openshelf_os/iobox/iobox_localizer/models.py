@@ -27,7 +27,7 @@ class CalibrationConfig(BaseModel):
             description="Tape-measured lens-to-ground distance in mm, used during ground calibration.",
         )
         screw_pitch_mm: Coordinate = Field(
-            default=Coordinate(x=55, y=165.7),
+            default=Coordinate(x=55, y=138),
             description="Measured distance between the baseplate screw centers, in mm.",
         )
 

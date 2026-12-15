@@ -1196,12 +1196,16 @@ export async function confirmIOCameraCalibration(captureId: string): Promise<{ s
 
 export interface IOCameraDetection {
 	kind: 'circle' | 'rectangle' | 'square';
-	// both are the radius for a circle
+	// both are the diameter for a circle
 	width_mm: number;
 	length_mm: number;
 	centroid_px: PixelCoordinate;
 	// positive when the centroid is right of the baseplate centerline, negative when left
 	centerline_delta_mm: number;
+	// leftmost to rightmost point; the diameter for a circle
+	total_x_width_mm: number;
+	// from the item's point nearest the top of the image to the bottom of the baseplate rectangle
+	top_to_baseplate_bottom_mm: number;
 }
 
 export interface IOCameraDetectionCapture {
