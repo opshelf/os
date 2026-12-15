@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from httpx import AsyncClient
 from sqlalchemy import select
+from uvicorn.protocols.utils import ClientDisconnected
 
 from hardware.curtain import MotionSafetyInterlock
 from openshelf_os.robot.commands import HomeCommand, StoreItemCommand
@@ -217,7 +218,10 @@ class _Socket:
 			"subprotocols": [],
 		}
 		self.inbox.put_nowait({"type": "websocket.connect"})
-		self.task = asyncio.create_task(app(scope, self.inbox.get, self.outbox.put))
+		self.task = asyncio.create_task(app(scope, self.inbox.get, self._deliver))
+
+	async def _deliver(self, message: dict) -> None:
+		await self.outbox.put(message)
 
 	async def receive(self) -> dict:
 		while True:
@@ -240,6 +244,46 @@ class _Socket:
 		await self.inbox.put({"type": "websocket.disconnect", "code": code})
 		await asyncio.wait_for(self.task, timeout=2)
 
+
+class _HungUpSocket(_Socket):
+	"""A _Socket whose peer hung up right after the handshake. uvicorn has marked the
+	connection lost by then, so it answers every later send with ClientDisconnected, which
+	starlette re-raises towards the endpoint as WebSocketDisconnect(code=1006)."""
+
+	async def _deliver(self, message: dict) -> None:
+		if message["type"] in {"websocket.send", "websocket.close"}:
+			raise ClientDisconnected()
+		await self.outbox.put(message)
+
+
+@pytest.mark.anyio
+async def test_an_unauthenticated_socket_is_refused_with_4401(seeded_db) -> None:
+	"""A socket that is still there does get the refusal."""
+	socket = _Socket(query="token=expired-token")
+	assert await socket.expect("closed") == {"type": "closed", "code": 4401}
+	await asyncio.wait_for(socket.task, timeout=2)
+
+
+@pytest.mark.anyio
+async def test_a_hangup_while_the_socket_is_refused_is_not_an_error(seeded_db) -> None:
+	"""OPENSHELF-API-DY: the kiosk closed the tab while the 4401 close was being written.
+	The refusal never reaches anyone, so the disconnect ends the handler instead of
+	escaping it as an unhandled error."""
+	socket = _HungUpSocket(query="token=expired-token")
+	await asyncio.wait_for(socket.task, timeout=2)
+	assert (await socket.outbox.get())["type"] == "websocket.accept"
+	assert socket.outbox.empty()
+
+
+@pytest.mark.anyio
+async def test_a_hangup_while_the_permission_refusal_is_written_is_not_an_error(seeded_db) -> None:
+	"""The 4403 close is written the same way, so it must swallow the same hangup."""
+	viewer = SimpleNamespace(id=1, email="viewer-remote-stop@opshelf.com", role=SimpleNamespace(permissions=[]))
+	with patch("openshelf_os_server.routers.robot.get_websocket_user", AsyncMock(return_value=viewer)):
+		socket = _HungUpSocket(headers={"Authorization": "Bearer signed-but-not-robot-control"})
+		await asyncio.wait_for(socket.task, timeout=2)
+	assert (await socket.outbox.get())["type"] == "websocket.accept"
+	assert socket.outbox.empty()
 
 @pytest.mark.anyio
 async def test_websocket_stop_aborts_manual_motion_and_is_audited(

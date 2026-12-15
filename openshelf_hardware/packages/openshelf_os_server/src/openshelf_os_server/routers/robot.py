@@ -13,7 +13,7 @@ import re
 from datetime import datetime
 from typing import Any, AsyncGenerator, Callable, Iterable, List, Literal, NoReturn, Optional, cast
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, WebSocket, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, WebSocket, WebSocketDisconnect, status
 from pydantic import BaseModel, Field, FiniteFloat, TypeAdapter
 from pydantic import ValidationError as PydanticValidationError
 from openshelf_os.common import ConfigError
@@ -1372,6 +1372,22 @@ async def remote_stop(
     return RemoteStopResponse(**result)
 
 
+async def _refuse_socket(websocket: WebSocket, code: int) -> None:
+    """Close a socket the peer may already have hung up on.
+
+    A browser that reloads or closes its tab sends its own disconnect while the token is still
+    being checked. uvicorn has marked the connection lost by then and refuses the close with
+    ClientDisconnected, which starlette turns into WebSocketDisconnect(1006); either way nobody
+    is left to receive the refusal, and a socket that is already gone stops nothing, so the
+    hangup is this endpoint's documented outcome rather than a fault worth reporting."""
+    try:
+        await websocket.close(code=code)
+    except (WebSocketDisconnect, OSError) as exc:
+        logger.debug(
+            "Remote stop socket hung up before close %s: %s", code, type(exc).__name__
+        )
+
+
 @router.websocket("/remote-stop/ws")
 async def remote_stop_socket(websocket: WebSocket) -> None:
     """Remote stop channel. Authenticate with `?token=` or a bearer header; needs `robot:control`
@@ -1380,12 +1396,12 @@ async def remote_stop_socket(websocket: WebSocket) -> None:
     await websocket.accept()
     user = await get_websocket_user(websocket)
     if user is None:
-        await websocket.close(code=4401)
+        await _refuse_socket(websocket, 4401)
         return
     try:
         ensure_permissions(user, "robot:control")
     except HTTPException:
-        await websocket.close(code=4403)
+        await _refuse_socket(websocket, 4403)
         return
     await RemoteStopSession(websocket, user).run()
 
