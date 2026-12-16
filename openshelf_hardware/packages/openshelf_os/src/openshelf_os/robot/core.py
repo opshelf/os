@@ -46,7 +46,7 @@ from openshelf_os.common import (
 )
 from openshelf_os.demo_side_rename import migrate_demo_side_rename
 from openshelf_os.config.models import compare_gpio_pins_to_defaults
-from openshelf_os.config.motor_models import MotorName
+from openshelf_os.config.motor_models import MotorName, RotatePosition
 from openshelf_os.serial_ports import (
     DEFAULT_LASER_PORT,
     DEFAULT_MOTOR_PORT,
@@ -1870,7 +1870,7 @@ class Robot:
         )
         await self._access_storage_cell("pick", coord, location, loaded=True)
         self.set_operation_context(phase="io_place.rotate_to_front")
-        await self._tool.rotate_to_position("front", restore_x=False)
+        await self._tool.rotate_to_position(RotatePosition.FRONT, restore_x=False)
         # The door opens while the gantry approaches. The phase keeps its open_door name
         # for the whole step: the light curtain blocks motion during an opening door.
         self.set_operation_context(phase="io_place.open_door")
@@ -1968,7 +1968,7 @@ class Robot:
         # A store targets an available cell, so its tray comes off the shelf empty.
         await self._access_storage_cell("pick", coord, location, loaded=False)
         self.set_operation_context(phase="io_pick.rotate_to_front")
-        await self._tool.rotate_to_position("front", restore_x=False)
+        await self._tool.rotate_to_position(RotatePosition.FRONT, restore_x=False)
         self.set_operation_context(phase="io_pick.open_door")
         try:
             await run_together(
@@ -2092,7 +2092,7 @@ class Robot:
         )
         await self._tool.pick(coord, loaded=True)
         self.set_operation_context(phase="deliver_tray.rotate_to_front")
-        await self._tool.rotate_to_position("front", restore_x=False)
+        await self._tool.rotate_to_position(RotatePosition.FRONT, restore_x=False)
         self.set_operation_context(phase="deliver_tray.move_to_io")
         await self._tool.move(AxisCoordinate(position[0], position[1]))
         # A tray dropped on the way must not be reported as delivered; the door is still closed.
@@ -2124,7 +2124,7 @@ class Robot:
         self.set_operation_context(phase="return_tray.release")
         await self._set_tray_grip(engaged=False)
         self.set_operation_context(phase="return_tray.rotate_to_front")
-        await self._tool.rotate_to_position("front", restore_x=False)
+        await self._tool.rotate_to_position(RotatePosition.FRONT, restore_x=False)
         self.set_operation_context(phase="return_tray.move_to_io")
         await self._tool.move(AxisCoordinate(position[0], position[1]))
         self.set_operation_context(phase="return_tray.open_door")

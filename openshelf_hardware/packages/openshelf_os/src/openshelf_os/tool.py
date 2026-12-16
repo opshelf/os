@@ -12,7 +12,6 @@ import openshelf_os.common as c
 from enum import Enum
 from typing import (
     Optional,
-    Literal,
     List,
     Any,
     Awaitable,
@@ -33,7 +32,7 @@ from hardware.motor import (
 )
 from hardware.servo import GripState, Servo
 from openshelf_os.common import load_config_file
-from openshelf_os.config.motor_models import MotorName
+from openshelf_os.config.motor_models import MotorName, RotateLoc, RotatePosition, XRotation
 from openshelf_os.grip_telemetry import GripEvent, safe_open_fields, tray_clear_fields
 from openshelf_os.motion_invariants import (
     AXIS_MOVED_UNEXPECTEDLY_CODE,
@@ -63,9 +62,6 @@ GANTRY_WAIT_TIMEOUT = MOTOR_WAIT_TIMEOUT * 2
 GANTRY_OUTER_TIMEOUT = 120.0
 # Upper bound on the post-place camera check (settle, frame waits and a confirming second look).
 TRAY_CLEAR_CHECK_TIMEOUT_S = 15.0
-ROTATION_SAFE_X_MARGIN_MM = 200.0
-# The clearance move lands on the window edge; encoder reads settle a few hundredths either side.
-ROTATION_SAFE_X_TOLERANCE_MM = 1.0
 # X may move only while the tool sits this close to its front or back pose. At 10 deg off front
 # X still reached home; at 20 deg it stalled on the gantry ~2 mm short (lb4a-3, 2026-11-02).
 ROTATION_X_MOTION_TOLERANCE_DEG = 5.0
@@ -454,7 +450,7 @@ class Tool:
     ):
         self._motorcontroller = motorcontroller
         self._lasercontroller = lasercontroller
-        self._params = params
+        self._params: c.Tool = params
         self._logger = logging.getLogger(__name__)
         self._init_reporter: Optional[
             Callable[[str, str, str, Optional[str]], None]
@@ -1243,8 +1239,8 @@ class Tool:
     ) -> None:
         """Pick the tray at `coordinate`; `loaded=False` only when its cell is known empty."""
         try:
-            target_position: Literal["front", "back"] = (
-                "front" if coordinate.s == 0 else "back"
+            target_position = (
+                RotatePosition.FRONT if coordinate.s == 0 else RotatePosition.BACK
             )
 
             await self._gs.safe_open()
@@ -1328,8 +1324,8 @@ class Tool:
     ) -> None:
         """Set the gripped tray down at `coordinate`; `loaded=False` only for a known-empty tray."""
         try:
-            target_position: Literal["front", "back"] = (
-                "front" if coordinate.s == 0 else "back"
+            target_position = (
+                RotatePosition.FRONT if coordinate.s == 0 else RotatePosition.BACK
             )
 
             await self._rotate_before_move(coordinate, target_position)
@@ -1990,14 +1986,14 @@ class Tool:
     # ------------------------------------------------------------------ #
 
     async def rotate_to_position(
-        self, position: Literal["front", "back"], *, restore_x: bool = True
+        self, position: RotatePosition, *, restore_x: bool = True
     ) -> None:
         """Turn to `position`; restore_x=False leaves X in the rotation window for a move that follows."""
         if self._mr is None:
             raise MotorError("Rotate motor required for rotation")
 
         try:
-            param = "ROTATION_FRONT" if position == "front" else "ROTATION_BACK"
+            param = "ROTATION_FRONT" if position == RotatePosition.FRONT else "ROTATION_BACK"
             target_angle = await self.get_param(param)
 
             if target_angle is None:
@@ -2024,9 +2020,10 @@ class Tool:
             raise MovementError(f"Tool rotation failed: {str(e)}") from e
 
     async def _rotate_before_move(
-        self, coordinate: c.AxisCoordinate, position: Literal["front", "back"]
+        self, coordinate: c.AxisCoordinate, position: RotatePosition
     ) -> None:
-        """Turn to `position` before a gantry move to a target X outside the rotation window.
+        """Turn to `position` before a gantry move to a target X outside the rotation window, or
+        before any gantry move when rotate_loc sets where to turn.
 
         Turning after the move sends X back into the window and out to the target again; turning
         first, at the window point nearest the current X, keeps X on its way. Not where rotation
@@ -2047,14 +2044,13 @@ class Tool:
         ):
             return
 
-        window_min_mm, window_max_mm = self._rotation_x_window(x_motor)
-        if window_max_mm < window_min_mm or self._is_in_rotation_x_window(
-            x_motor, float(coordinate.x)
+        if self._rotate_loc() == RotateLoc.NONE and self._x_rotation().can_rotate_at_x(
+            float(coordinate.x), RotateLoc.NONE
         ):
             return
 
         target_angle = await self.get_param(
-            "ROTATION_FRONT" if position == "front" else "ROTATION_BACK"
+            "ROTATION_FRONT" if position == RotatePosition.FRONT else "ROTATION_BACK"
         )
         if target_angle is None or await self.is_rotation_at_position(target_angle):
             return
@@ -2063,7 +2059,7 @@ class Tool:
         await self.rotate_to_position(position, restore_x=False)
 
     async def move_facing(
-        self, coordinate: c.AxisCoordinate, position: Literal["front", "back"]
+        self, coordinate: c.AxisCoordinate, position: RotatePosition
     ) -> None:
         """Move to `coordinate` turned to `position`, turning first where that saves an X detour."""
         await self._rotate_before_move(coordinate, position)
@@ -2267,8 +2263,8 @@ class Tool:
                     f"z_axis={z_position:.3f}mm exceeds maximum {maximum_z_mm:.3f}mm"
                 )
 
-        # The tool only clears the gantry uprights while X is ROTATION_SAFE_X_MARGIN_MM from both
-        # ends of its travel; ensure_safe_rotation_x_position moves it there before rotating.
+        # The tool only clears the gantry uprights while X is inside the XRotation range;
+        # ensure_safe_rotation_x_position moves it there before rotating.
         x_motor = None if before_x_motion else getattr(self, "_mx", None)
         if x_motor is not None:
             if (
@@ -2278,12 +2274,14 @@ class Tool:
                 unsafe.append("x_axis is not homed")
             else:
                 x_position = float(await x_motor.get_position())
-                window_min_mm, window_max_mm = self._rotation_x_window(x_motor)
+                x_rotation = self._x_rotation()
+                rotate_loc = self._rotate_loc()
 
-                if self._is_in_rotation_x_window(x_motor, x_position) is False:
+                if x_rotation.can_rotate_at_x(x_position, rotate_loc) is False:
+                    range_min_mm, range_max_mm = x_rotation.rotation_range(rotate_loc)
                     unsafe.append(
                         f"x_axis={x_position:.3f}mm is outside the rotation window "
-                        f"{window_min_mm:.1f}-{window_max_mm:.1f}mm"
+                        f"{range_min_mm:.1f}-{range_max_mm:.1f}mm"
                     )
 
         if unsafe:
@@ -2291,25 +2289,28 @@ class Tool:
                 "Unsafe tool clearance for rotation: " + "; ".join(unsafe)
             )
 
-    @staticmethod
-    def _rotation_x_window(x_motor: Motor) -> tuple[float, float]:
-        lower_lim = float(getattr(x_motor._params, "lower_lim", 0.0))
-        return lower_lim + ROTATION_SAFE_X_MARGIN_MM, float(
-            x_motor._params.lim
-        ) - ROTATION_SAFE_X_MARGIN_MM
+    def _x_rotation(self) -> XRotation:
+        params: MotorConfig = self._mx._params
+        return XRotation(lower_lim_mm=float(params.lower_lim), lim_mm=float(params.lim))
 
-    def _is_in_rotation_x_window(self, x_motor: Motor, x_mm: float) -> bool:
-        window_min_mm, window_max_mm = self._rotation_x_window(x_motor)
-        return (
-            window_min_mm - ROTATION_SAFE_X_TOLERANCE_MM
-            <= x_mm
-            <= window_max_mm + ROTATION_SAFE_X_TOLERANCE_MM
-        )
+    def _rotate_loc(self) -> RotateLoc:
+        """Where rotate_loc makes every turn happen.
+
+        Raises RotationClearanceError when the config has no rotate motor or leaves its
+        rotate_loc unset; only an explicit "none" allows a turn anywhere in the window.
+        """
+        try:
+            loc = self._params.motors.by_name(MotorName.ROTATE).rotate_loc
+            assert isinstance(loc, RotateLoc)
+            return loc
+        except (KeyError, AssertionError) as e:
+            raise RotationClearanceError("Rotate motor required for rotate_loc") from e
 
     async def ensure_safe_rotation_x_position(
         self, *, allow_unhomed_x: bool = False
     ) -> Optional[float]:
-        """Move a homed X into the rotation window; return the X to restore, or None.
+        """Move a homed X into the rotation window, or to the set rotate_loc; return the X to
+        restore, or None.
 
         `allow_unhomed_x` is for a manual turn after an X crash: it trusts the unhomed X reading,
         but only to check the window. It never drives X on that reading, which reads 0 wherever
@@ -2320,14 +2321,8 @@ class Tool:
         if x_motor is None:
             return None
 
-        window_min_mm, window_max_mm = self._rotation_x_window(x_motor)
-
-        if window_max_mm < window_min_mm:
-            margin_mm = ROTATION_SAFE_X_MARGIN_MM
-            raise ConfigError(
-                "X axis limit is too small for safe rotation margin "
-                f"({window_max_mm - window_min_mm + margin_mm * 2} < {margin_mm * 2})"
-            )
+        x_rotation = self._x_rotation()
+        window_min_mm, window_max_mm = x_rotation.rotation_range(RotateLoc.NONE)
 
         if getattr(x_motor, "_is_homed", True) is False:
             if allow_unhomed_x is False:
@@ -2335,14 +2330,27 @@ class Tool:
                     "Unsafe tool clearance for rotation: x_axis is not homed"
                 )
             x_mm = float(await x_motor.get_position())
-            if self._is_in_rotation_x_window(x_motor, x_mm) is False:
+            rotate_loc = self._rotate_loc()
+            if x_rotation.can_rotate_at_x(x_mm, rotate_loc) is False:
+                range_min_mm, range_max_mm = x_rotation.rotation_range(rotate_loc)
                 raise RotationClearanceError(
                     f"Unsafe tool clearance for rotation: unhomed x_axis={x_mm:.3f}mm is outside "
-                    f"the rotation window {window_min_mm:.1f}-{window_max_mm:.1f}mm"
+                    f"the rotation window {range_min_mm:.1f}-{range_max_mm:.1f}mm"
                 )
             return None
 
         current_x = await x_motor.get_position()
+        rotate_loc = self._rotate_loc()
+
+        if rotate_loc != RotateLoc.NONE:
+            if x_rotation.can_rotate_at_x(float(current_x), rotate_loc):
+                return None
+            # This drives X from anywhere on its travel, so a tool still out in a cell must be
+            # refused before the move, not by the clearance check after it.
+            await self._assert_rotation_clearance(before_x_motion=True)
+            rotate_x_mm, _ = x_rotation.rotation_range(rotate_loc)
+            await x_motor.move_to_position(rotate_x_mm)
+            return current_x
 
         if current_x < window_min_mm:
             await x_motor.move_to_position(window_min_mm)
@@ -2404,8 +2412,8 @@ class Tool:
     ) -> None:
         """X guard: a rotated tool clears the gantry uprights only inside the rotation window, so
         X may move there at any angle; anywhere else, and a home, needs the front/back pose."""
-        if target_mm is not None and self._is_in_rotation_x_window(
-            self._mx, float(target_mm)
+        if target_mm is not None and self._x_rotation().can_rotate_at_x(
+            float(target_mm), RotateLoc.NONE
         ):
             return
 

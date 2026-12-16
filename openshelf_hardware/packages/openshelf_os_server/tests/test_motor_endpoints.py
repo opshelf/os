@@ -355,14 +355,15 @@ async def test_rotate_move_trusts_an_unhomed_x_reading(client: AsyncClient) -> N
 
 @pytest.mark.anyio
 async def test_rotate_move_with_unhomed_x_outside_the_window_says_where_to_jog_x(client: AsyncClient) -> None:
+	from openshelf_os.config.motor_models import RotateLoc, XRotation
 	from openshelf_os.exceptions import RotationClearanceError
 
 	mock_worker = _mock_worker()
 	tool = mock_worker._robot._tool
 	tool._mx._is_homed = False
 	tool._mx.get_position = AsyncMock(return_value=120.0)
-	tool._rotation_x_window = MagicMock(return_value=(200.0, 750.0))
-	tool._is_in_rotation_x_window = MagicMock(return_value=False)
+	tool._x_rotation = MagicMock(return_value=XRotation(lower_lim_mm=0.0, lim_mm=950.0, offset_mm=200.0))
+	tool._rotate_loc = MagicMock(return_value=RotateLoc.NONE)
 	tool.ensure_safe_rotation_x_position = AsyncMock(
 		side_effect=RotationClearanceError("Unsafe tool clearance for rotation: unhomed x_axis=120.000mm is outside the rotation window 200.0-750.0mm")
 	)

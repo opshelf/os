@@ -3,6 +3,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from httpx import AsyncClient
+from openshelf_os.config.motor_models import RotatePosition
 from openshelf_os.exceptions import MotionInvariantError, MotorError, MovementError
 
 from openshelf_os_server.routers import calibration
@@ -79,12 +80,12 @@ def _mock_worker_for_move(stage_position: float = 0.0):
 @pytest.mark.anyio
 @pytest.mark.parametrize(
 	("side", "expected_rotation", "expected_slide"),
-	[("front_module", "front", 40.0), ("back_module", "back", 45.0)],
+	[("front_module", RotatePosition.FRONT, 40.0), ("back_module", RotatePosition.BACK, 45.0)],
 )
 async def test_move_to_cell_rotates_before_z_extension(
 	client: AsyncClient,
 	side: str,
-	expected_rotation: str,
+	expected_rotation: RotatePosition,
 	expected_slide: float,
 ) -> None:
 	worker, tool, order = _mock_worker_for_move(stage_position=expected_slide)

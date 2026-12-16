@@ -18,6 +18,7 @@ from openshelf_os.config_migrations import (
     v010_remove_angle_calibration_keys,
     v011_remove_weight_guard_keys,
     v012_laser_distance_units,
+    v013_rotate_loc,
 )
 
 Migration = Callable[[dict[str, Any]], tuple[dict[str, Any], list[str]]]
@@ -34,6 +35,7 @@ MIGRATIONS: dict[int, Migration] = {
     10: v010_remove_angle_calibration_keys.migrate,
     11: v011_remove_weight_guard_keys.migrate,
     12: v012_laser_distance_units.migrate,
+    13: v013_rotate_loc.migrate,
 }
 
 

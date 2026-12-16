@@ -2372,12 +2372,17 @@ async def move_motor(
         params: dict[str, object] = {}
         x_motor = getattr(worker._robot._tool, "_mx", None)
         if motor_name == MotorName.ROTATE and x_motor is not None and getattr(x_motor, "_is_homed", True) is False:
-            # The tool never drives an unhomed X into the rotation window; the engineer jogs it there.
+            # The tool never drives an unhomed X to where it may turn; the engineer jogs it there.
             tool = worker._robot._tool
-            if tool._is_in_rotation_x_window(x_motor, float(await x_motor.get_position())) is False:
-                window_min_mm, window_max_mm = tool._rotation_x_window(x_motor)
+            x_rotation = tool._x_rotation()
+            rotate_loc = tool._rotate_loc()
+            if x_rotation.can_rotate_at_x(float(await x_motor.get_position()), rotate_loc) is False:
+                min_mm, max_mm = x_rotation.rotation_range(rotate_loc)
+                if min_mm == max_mm:
+                    min_mm -= x_rotation.tolerance_mm
+                    max_mm += x_rotation.tolerance_mm
                 code = "rotation_x_window"
-                params = {"min": f"{window_min_mm:.0f}", "max": f"{window_max_mm:.0f}"}
+                params = {"min": f"{min_mm:.0f}", "max": f"{max_mm:.0f}"}
         raise api_error(status.HTTP_409_CONFLICT, code, "", params) from exc
     except (GripVerificationError, MotionInvariantError) as exc:
         # The tool trip latch refuses before any write: the axis never moved, and the worker keeps

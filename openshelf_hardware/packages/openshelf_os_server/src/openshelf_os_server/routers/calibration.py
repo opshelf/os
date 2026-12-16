@@ -17,7 +17,7 @@ from openshelf_os_server.sse import EventSourceResponse
 
 from openshelf_os.common import AxisCoordinate
 from openshelf_os.common import Parameters
-from openshelf_os.config.motor_models import MotorName
+from openshelf_os.config.motor_models import MotorName, RotatePosition
 from openshelf_os.config.settings import DemoFridgeDoorPositionsSettings
 from openshelf_os.exceptions import FridgeSafetyError
 from openshelf_os.tool import TOOL_AXES, require_grip
@@ -830,7 +830,7 @@ async def _move_tool_to_coordinate(
 	try:
 		async with manual_motion_guard("calibration_move", worker=worker):
 			await _clear_motors_for_move(tool, gantry=True, gripper=True, stage=True, rotation=True)
-			await tool.move_facing(coord, "front" if coord.s == 0 else "back")
+			await tool.move_facing(coord, RotatePosition.FRONT if coord.s == 0 else RotatePosition.BACK)
 
 			if tool._mg is not None:
 				grip_ext = await tool.get_param("Z_EXTENSION_PLACE")
@@ -1479,7 +1479,7 @@ async def grip_probe(request: GripProbeRequest) -> list[GripProbePoint]:
 		)
 
 	tool = worker._robot._tool
-	target_position: Literal["front", "back"] = "front" if coordinate.s == 0 else "back"
+	target_position = RotatePosition.FRONT if coordinate.s == 0 else RotatePosition.BACK
 	points: list[GripProbePoint] = []
 
 	async with manual_motion_guard("calibration_grip_probe", worker=worker):
@@ -2414,7 +2414,7 @@ async def move_to_iobox_position(position: IOBoxPositionName) -> IOBoxPositionRe
 		try:
 			await _refuse_latched_alarms(tool)
 			await _retract_tool_for_move(tool, worker)
-			await tool.rotate_to_position("front", restore_x=False)
+			await tool.rotate_to_position(RotatePosition.FRONT, restore_x=False)
 		except (MotorError, HardwareMotorError) as e:
 			await _raise_motor_error(worker, "robot_move_to_iobox_failed", e, axes=[MotorName.ROTATE])
 
@@ -2586,7 +2586,7 @@ async def test_iobox_sequence(with_gripper: bool = False):
 		try:
 			await _refuse_latched_alarms(tool)
 			await _retract_tool_for_move(tool, worker)
-			await tool.rotate_to_position("front", restore_x=False)
+			await tool.rotate_to_position(RotatePosition.FRONT, restore_x=False)
 		except (MotorError, HardwareMotorError) as e:
 			await _raise_motor_error(worker, "iobox_test_failed", e)
 
@@ -2662,7 +2662,7 @@ async def test_iobox_multi_item_cycle():
 		try:
 			await _refuse_latched_alarms(tool)
 			await _retract_tool_for_move(tool, worker)
-			await tool.rotate_to_position("front", restore_x=False)
+			await tool.rotate_to_position(RotatePosition.FRONT, restore_x=False)
 		except (MotorError, HardwareMotorError) as e:
 			await _raise_motor_error(worker, "iobox_multi_item_test_failed", e)
 

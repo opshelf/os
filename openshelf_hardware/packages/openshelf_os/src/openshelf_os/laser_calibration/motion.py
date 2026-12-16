@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import contextlib
 
+from openshelf_os.config.motor_models import RotatePosition
+
 from .core import *
 
 async def get_scan_position(tool: Any) -> tuple[float, float]:
@@ -84,11 +86,11 @@ async def enter_scan_mode(tool: Any, side: StorageModuleSide, scan_config: Any) 
 	await ensure_scan_tool_ready(tool)
 
 	side_number = 0
-	target_position = "front"
+	target_position = RotatePosition.FRONT
 
 	if side == StorageModuleSide.BACK:
 		side_number = 1
-		target_position = "back"
+		target_position = RotatePosition.BACK
 
 	stage_extension_mm = get_laser_scan_pose_stage_mm(scan_config)
 	z_extension_mm = await get_laser_scan_z_extension_mm(tool, scan_config)
