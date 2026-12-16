@@ -5,6 +5,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field, model_validator
 
 from openshelf_os.config.models import Robot
+from openshelf_os.config.motor_models import MotorName
 from openshelf_os.config.schema import require_current_schema
 from openshelf_os.config.settings import (
     AuthSettings,
@@ -73,7 +74,7 @@ class RootConfig(BaseModel):
             return self
 
         try:
-            stage = self.robot.tool.motors.by_name("stage")
+            stage = self.robot.tool.motors.by_name(MotorName.STAGE)
         except KeyError as exc:
             raise ValueError(
                 "robot.tool.motors must contain an enabled stage motor when the demo fridge is enabled"

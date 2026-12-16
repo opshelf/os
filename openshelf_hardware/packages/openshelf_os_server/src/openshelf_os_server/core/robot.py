@@ -6,6 +6,7 @@ import sentry_sdk
 
 from openshelf_os import robot as r
 import openshelf_os.robot.worker as r_worker
+from openshelf_os.config.motor_models import MotorName
 from openshelf_os.faults import FAULT_MESSAGES
 from openshelf_os.common import (
     ConfigError,
@@ -42,7 +43,7 @@ robot_instance: Optional["r.Robot"] = None
 event_listener: Optional[RobotEventListener] = None
 robot_initialization_error: Optional[str] = None
 robot_initialization_error_type: Optional[str] = None
-CRITICAL_MOTOR_COMPONENTS = {"x_axis", "y_axis", "z_axis", "stage", "rotate", "door"}
+CRITICAL_MOTOR_COMPONENTS = {MotorName.X_AXIS, MotorName.Y_AXIS, MotorName.Z_AXIS, MotorName.STAGE, MotorName.ROTATE, MotorName.DOOR}
 BARCODE_CONNECT_TIMEOUT_S = 5.0
 SERVICE_RESTARTED_MID_MOTION_REASON = (
     "The service restarted while the robot was running a command. Check the robot, then reset it."
@@ -151,8 +152,8 @@ def _apply_startup_needs_home(
     startup_home_skip_reason: Optional[str],
 ) -> None:
     critical_motor_components = set(CRITICAL_MOTOR_COMPONENTS)
-    if "fridge_door" in robot.get_init_component_names():
-        critical_motor_components.add("fridge_door")
+    if MotorName.FRIDGE_DOOR in robot.get_init_component_names():
+        critical_motor_components.add(MotorName.FRIDGE_DOOR)
     failed = tracker.failed_components(degrading_only=True)
     failed_motor_components = [component for component in failed if component in critical_motor_components]
     if home_on_init is False:

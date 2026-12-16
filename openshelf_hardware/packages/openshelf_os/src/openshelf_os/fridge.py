@@ -7,6 +7,7 @@ from typing import Awaitable, Callable, Literal, Optional
 from hardware.controller import SharedModbusController as Controller
 from hardware.motor import Motor
 from openshelf_os.config.settings import DemoFridgeCellSettings, DemoFridgeSettings
+from openshelf_os.config.motor_models import MotorName
 from openshelf_os.exceptions import ConfigError, FridgeSafetyError, MotorError
 from openshelf_os.storage import StorageModuleCellLocation
 
@@ -95,7 +96,7 @@ class DemoFridge:
         if self._init_reporter is None:
             return
         try:
-            self._init_reporter("fridge_door", phase, detail, reason, code, params)
+            self._init_reporter(MotorName.FRIDGE_DOOR, phase, detail, reason, code, params)
         except Exception:
             pass
 

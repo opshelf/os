@@ -33,6 +33,7 @@ from hardware.motor import (
 )
 from hardware.servo import GripState, Servo
 from openshelf_os.common import load_config_file
+from openshelf_os.config.motor_models import MotorName
 from openshelf_os.grip_telemetry import GripEvent, safe_open_fields, tray_clear_fields
 from openshelf_os.motion_invariants import (
     AXIS_MOVED_UNEXPECTEDLY_CODE,
@@ -78,7 +79,7 @@ DEFAULT_ROTATION_Z_MAX_EXTENSION_MM = 5.0
 STAGE_HOLD_POLL_S = 0.005
 Y_STARTUP_HOME_CLEARANCE_MM = 10.0
 # What Tool.home() with no axes homes.
-TOOL_AXES = ("x_axis", "y_axis", "z_axis", "stage", "rotate")
+TOOL_AXES = (MotorName.X_AXIS, MotorName.Y_AXIS, MotorName.Z_AXIS, MotorName.STAGE, MotorName.ROTATE)
 Y_STARTUP_HOME_PEAK_CURRENT = 30
 
 
@@ -367,7 +368,7 @@ def rewrap_gripper_fault(error: Exception, message: str) -> Exception:
 def _create_motor_if_enabled(
     controller: Controller,
     motors: c.Motors,
-    name: str,
+    name: MotorName,
     safety,
     logger: logging.Logger,
     gpio=None,
@@ -464,7 +465,7 @@ class Tool:
         self._mx: Optional[Motor] = _create_motor_if_enabled(
             motorcontroller,
             motors,
-            "x_axis",
+            MotorName.X_AXIS,
             safety,
             self._logger,
             gpio,
@@ -474,7 +475,7 @@ class Tool:
         self._my: Optional[Motor] = _create_motor_if_enabled(
             motorcontroller,
             motors,
-            "y_axis",
+            MotorName.Y_AXIS,
             safety,
             self._logger,
             gpio,
@@ -484,7 +485,7 @@ class Tool:
         self._mg: Optional[Motor] = _create_motor_if_enabled(
             motorcontroller,
             motors,
-            "z_axis",
+            MotorName.Z_AXIS,
             safety,
             self._logger,
             gpio,
@@ -494,7 +495,7 @@ class Tool:
         self._ms: Optional[Motor] = _create_motor_if_enabled(
             motorcontroller,
             motors,
-            "stage",
+            MotorName.STAGE,
             safety,
             self._logger,
             gpio,
@@ -504,7 +505,7 @@ class Tool:
         self._mr: Optional[Motor] = _create_motor_if_enabled(
             motorcontroller,
             motors,
-            "rotate",
+            MotorName.ROTATE,
             safety,
             self._logger,
             gpio,
@@ -588,11 +589,11 @@ class Tool:
 
     def _tool_axis_motors(self) -> list[tuple[str, Motor]]:
         motors = (
-            ("x_axis", self._mx),
-            ("y_axis", self._my),
-            ("z_axis", self._mg),
-            ("stage", self._ms),
-            ("rotate", self._mr),
+            (MotorName.X_AXIS, self._mx),
+            (MotorName.Y_AXIS, self._my),
+            (MotorName.Z_AXIS, self._mg),
+            (MotorName.STAGE, self._ms),
+            (MotorName.ROTATE, self._mr),
         )
         return [(axis, motor) for axis, motor in motors if motor is not None]
 
@@ -790,11 +791,11 @@ class Tool:
         self, failed_config_motors: List[Motor], failed_components: Collection[str] = ()
     ) -> None:
         for component, motor in (
-            ("x_axis", self._mx),
-            ("y_axis", self._my),
-            ("z_axis", self._mg),
-            ("stage", self._ms),
-            ("rotate", self._mr),
+            (MotorName.X_AXIS, self._mx),
+            (MotorName.Y_AXIS, self._my),
+            (MotorName.Z_AXIS, self._mg),
+            (MotorName.STAGE, self._ms),
+            (MotorName.ROTATE, self._mr),
         ):
             if (
                 motor is None
@@ -1145,11 +1146,11 @@ class Tool:
 
     def _motor_snapshot(self) -> dict[str, dict[str, Any]]:
         motors = {
-            "x_axis": getattr(self, "_mx", None),
-            "y_axis": getattr(self, "_my", None),
-            "z_axis": getattr(self, "_mg", None),
-            "stage": getattr(self, "_ms", None),
-            "rotate": getattr(self, "_mr", None),
+            MotorName.X_AXIS: getattr(self, "_mx", None),
+            MotorName.Y_AXIS: getattr(self, "_my", None),
+            MotorName.Z_AXIS: getattr(self, "_mg", None),
+            MotorName.STAGE: getattr(self, "_ms", None),
+            MotorName.ROTATE: getattr(self, "_mr", None),
         }
         return {
             axis: self._snapshot_motor(axis, motor) for axis, motor in motors.items()
@@ -1437,7 +1438,7 @@ class Tool:
             )
             return [
                 f"{axis}={result}"
-                for axis, result in zip(("x_axis", "y_axis"), stop_results)
+                for axis, result in zip((MotorName.X_AXIS, MotorName.Y_AXIS), stop_results)
                 if isinstance(result, Exception)
             ]
 
@@ -1456,8 +1457,8 @@ class Tool:
             moving = [
                 (axis, motor, target)
                 for axis, motor, target in (
-                    ("y_axis", self._my, coordinate.y),
-                    ("x_axis", self._mx, coordinate.x),
+                    (MotorName.Y_AXIS, self._my, coordinate.y),
+                    (MotorName.X_AXIS, self._mx, coordinate.x),
                 )
                 if _is_settled_at(motor, target) is False
                 and self._holds_commanded_target(axis, motor, target) is False
@@ -1532,7 +1533,7 @@ class Tool:
     def _commanded_gantry_motors(
         self, starts: dict[str, Awaitable[bool]] | None
     ) -> dict[str, Motor]:
-        gantry_motors = {"x_axis": self._mx, "y_axis": self._my}
+        gantry_motors = {MotorName.X_AXIS: self._mx, MotorName.Y_AXIS: self._my}
         if starts is not None:
             return {axis: gantry_motors[axis] for axis in starts}
         missing_pending_marker = object()
@@ -1654,8 +1655,8 @@ class Tool:
                         axis_statuses = _status_names(statuses)
                         error = MovementError(
                             f"{failure}: "
-                            f"x={axis_statuses.get('x_axis', 'UNKNOWN')}, "
-                            f"y={axis_statuses.get('y_axis', 'UNKNOWN')}"
+                            f"x={axis_statuses.get(MotorName.X_AXIS, 'UNKNOWN')}, "
+                            f"y={axis_statuses.get(MotorName.Y_AXIS, 'UNKNOWN')}"
                         )
                         _record_gantry_stop_errors(error, stop_errors)
                         raise error
@@ -1701,7 +1702,7 @@ class Tool:
         if self._mg is not None:
             limits.append(
                 (
-                    "z_axis",
+                    MotorName.Z_AXIS,
                     self._mg,
                     max(
                         self._get_float_param(
@@ -1718,7 +1719,7 @@ class Tool:
         if self._ms is not None:
             limits.append(
                 (
-                    "stage",
+                    MotorName.STAGE,
                     self._ms,
                     max(
                         self._get_float_param(
@@ -1879,7 +1880,7 @@ class Tool:
             or self.motion_invariants.position_continuity == "off"
         ):
             return {}
-        parked = {"x_axis": self._mx, "stage": self._ms, "z_axis": self._mg}
+        parked = {MotorName.X_AXIS: self._mx, MotorName.STAGE: self._ms, MotorName.Z_AXIS: self._mg}
         positions: dict[str, float] = {}
         for axis, motor in parked.items():
             if motor is None or not self._is_axis_homed(motor):
@@ -2654,7 +2655,7 @@ class Tool:
         def z_retract() -> Awaitable[None]:
             return self._move_axis_to_retracted_position(
                 self._mg,
-                axis_name="z_axis",
+                axis_name=MotorName.Z_AXIS,
                 target_mm=self._get_float_param(
                     "Z_RETRACT_POSITION_MM", DEFAULT_Z_RETRACT_TARGET_MM
                 ),
@@ -2671,7 +2672,7 @@ class Tool:
                 trace["ss"] = round(time.monotonic(), 4)
             return self._move_axis_to_retracted_position(
                 self._ms,
-                axis_name="stage",
+                axis_name=MotorName.STAGE,
                 target_mm=self._get_float_param(
                     "STAGE_RETRACT_POSITION_MM", DEFAULT_STAGE_RETRACT_TARGET_MM
                 ),
@@ -2906,7 +2907,7 @@ class Tool:
                 try:
                     await self._ms.home()
                 except Exception as retract_error:
-                    self._emit_init("stage", "failed", "home", code="homing_failed")
+                    self._emit_init(MotorName.STAGE, "failed", "home", code="homing_failed")
                     self._logger.warning(
                         "Stage retract after a failed rotation home failed",
                         exc_info=retract_error,
@@ -2950,15 +2951,15 @@ class Tool:
         # emergency stop) leaves wrong coordinates; the X guard refuses it for a homed X with the
         # tool rotated, so the tool is straightened first. The rotate sequence then re-homes X
         # verified with the tool straight, which sets the zero every later move uses.
-        will_home_rotate = should_home("rotate") and self._mr is not None
+        will_home_rotate = should_home(MotorName.ROTATE) and self._mr is not None
         for motor, axis in (
-            (self._mg, "z_axis"),
-            (self._ms, "stage"),
-            (self._mx, "x_axis"),
+            (self._mg, MotorName.Z_AXIS),
+            (self._ms, MotorName.STAGE),
+            (self._mx, MotorName.X_AXIS),
         ):
             if motor is None or should_home(axis) is False:
                 continue
-            provisional = axis == "x_axis" and will_home_rotate
+            provisional = axis == MotorName.X_AXIS and will_home_rotate
             if provisional is True and getattr(motor, "_is_homed", False) is True:
                 # The X guard refuses even a provisional home of a homed X while the tool is off
                 # its front/back pose (e.g. after an abort); straighten the tool first. Isolated
@@ -2976,7 +2977,7 @@ class Tool:
                 await motor.home(provisional=provisional)
 
         # The rotate sequence re-homes the provisional X itself, verified.
-        if should_home("rotate"):
+        if should_home(MotorName.ROTATE):
             if isolate is True:
                 await self._home_rotate_isolated(
                     failed_config_motors, failed_home_motors
@@ -2984,7 +2985,7 @@ class Tool:
             elif self._mr is not None:
                 await self._home_rotate_sequence()
 
-        if should_home("y_axis") and self._my is not None:
+        if should_home(MotorName.Y_AXIS) and self._my is not None:
             if isolate is True and any(
                 self._did_motor_configure_fail(motor, failed_config_motors) is True
                 or any(
@@ -2995,12 +2996,12 @@ class Tool:
             ):
                 # Y would travel past a stage or Z that may still be extended.
                 self._emit_init(
-                    "y_axis", "failed", "home", code="z_stage_home_required"
+                    MotorName.Y_AXIS, "failed", "home", code="z_stage_home_required"
                 )
             elif isolate is True:
                 await self._home_step_isolated(
                     self._my,
-                    "y_axis",
+                    MotorName.Y_AXIS,
                     failed_config_motors,
                     pre_home_clearance_mm=y_pre_home_clearance_mm,
                 )
@@ -3070,7 +3071,7 @@ class Tool:
             )
             for motor in (self._mx, self._ms)
         ):
-            self._emit_init("rotate", "failed", "home", code="x_stage_home_required")
+            self._emit_init(MotorName.ROTATE, "failed", "home", code="x_stage_home_required")
             return False
         try:
             await self._home_rotate_sequence()
@@ -3078,7 +3079,7 @@ class Tool:
         except Exception as e:
             if self._ms is not None and getattr(self._ms, "_is_homed", True) is False:
                 failed_home_motors.append(self._ms)
-            self._emit_init("rotate", "failed", "home", code="homing_obstructed")
+            self._emit_init(MotorName.ROTATE, "failed", "home", code="homing_obstructed")
             self._logger.warning("init rotate home failed: %s", e, exc_info=e)
             return False
 

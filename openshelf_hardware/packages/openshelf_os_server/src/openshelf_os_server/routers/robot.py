@@ -17,6 +17,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, WebSocket
 from pydantic import BaseModel, Field, FiniteFloat, TypeAdapter
 from pydantic import ValidationError as PydanticValidationError
 from openshelf_os.common import ConfigError
+from openshelf_os.config.motor_models import MotorName
 from openshelf_os.config.settings import BARCODE_MAX_LENGTH
 import contextlib
 from openshelf_os.exceptions import (
@@ -261,7 +262,7 @@ def _clear_matching_motor_crash_state(worker: RobotWorker, motor_name: str, moto
 
 def _extended_y_motion_scope(worker: RobotWorker, motor_name: str, allow_extended_tool: bool, action: str):
     """The developer-confirmed y-axis clearance override, or no scope at all."""
-    if allow_extended_tool is False or motor_name != "y_axis":
+    if allow_extended_tool is False or motor_name != MotorName.Y_AXIS:
         return contextlib.nullcontext()
     logger.warning(
         "Developer override: y_axis %s with the stage or z axis possibly extended or unhomed", action
@@ -1989,7 +1990,7 @@ async def home_motor(
     if skip_pre_home_approach is True:
         if get_operating_mode() != OperatingMode.development:
             raise api_error(status.HTTP_403_FORBIDDEN, "development_mode_only", "")
-        if motor_name != "y_axis":
+        if motor_name != MotorName.Y_AXIS:
             raise api_error(status.HTTP_400_BAD_REQUEST, "pre_home_approach_y_only")
 
     motor = worker._robot._get_motor_by_name(motor_name)
@@ -2013,11 +2014,11 @@ async def home_motor(
             extended_y_scope = _extended_y_motion_scope(worker, motor_name, allow_extended_tool, "home")
             if motor_name in TOOL_AXES:
                 worker._robot._tool.clear_motion_trip()
-            if motor_name == "rotate":
+            if motor_name == MotorName.ROTATE:
                 # The full sequence also recovers an unhomed X: a provisional X home gives the
                 # clearance move coordinates, and X re-homes verified once the tool is straight.
                 await worker._robot._tool._home_rotate_sequence()
-            elif motor_name == "fridge_door":
+            elif motor_name == MotorName.FRIDGE_DOOR:
                 # Homes against the end stop, then parks the door at its closed center.
                 await worker._robot._fridge.home_door()
             elif skip_pre_home_approach is True:
@@ -2050,8 +2051,8 @@ async def home_motor(
         raise api_error(status.HTTP_409_CONFLICT, "y_axis_tool_not_retracted", "") from exc
     except Exception as exc:
         logger.error("Motor home failed: %s", exc, exc_info=exc)
-        if motor_name == "fridge_door":
-            worker.set_needs_home(f"Motor home failed: {exc}", axes=["fridge_door"])
+        if motor_name == MotorName.FRIDGE_DOOR:
+            worker.set_needs_home(f"Motor home failed: {exc}", axes=[MotorName.FRIDGE_DOOR])
             await worker.get_status_snapshot(force_refresh=True)
         raise hardware_api_error(
             exc,
@@ -2334,10 +2335,10 @@ async def move_motor(
         ):
             if isinstance(motor, Motor):
                 motor.ensure_not_faulted()
-            if motor_name == "fridge_door":
+            if motor_name == MotorName.FRIDGE_DOOR:
                 # The fridge checks the tool is retracted before the door moves.
                 await worker._robot._fridge.move_door_to(request.position_mm)
-            elif motor_name == "rotate":
+            elif motor_name == MotorName.ROTATE:
                 if await worker._robot._tool.is_rotation_at_position(request.position_mm):
                     return {"success": True, "motor": motor_name, "position_mm": request.position_mm}
 
@@ -2370,7 +2371,7 @@ async def move_motor(
         code = "rotation_tool_not_clear"
         params: dict[str, object] = {}
         x_motor = getattr(worker._robot._tool, "_mx", None)
-        if motor_name == "rotate" and x_motor is not None and getattr(x_motor, "_is_homed", True) is False:
+        if motor_name == MotorName.ROTATE and x_motor is not None and getattr(x_motor, "_is_homed", True) is False:
             # The tool never drives an unhomed X into the rotation window; the engineer jogs it there.
             tool = worker._robot._tool
             if tool._is_in_rotation_x_window(x_motor, float(await x_motor.get_position())) is False:
@@ -2422,7 +2423,7 @@ async def run_y_descent_trial(
     if get_operating_mode() != OperatingMode.development:
         raise api_error(status.HTTP_403_FORBIDDEN, "development_mode_only", "")
 
-    motor = worker._robot._get_motor_by_name("y_axis")
+    motor = worker._robot._get_motor_by_name(MotorName.Y_AXIS)
     if motor is None:
         raise api_error(status.HTTP_404_NOT_FOUND, "motor_not_configured", "")
 
@@ -2462,15 +2463,15 @@ async def run_y_descent_trial(
             except MotorConfigError:
                 # A refusal touches nothing; a failed restore may leave a trial current behind.
                 if getattr(motor, "_trial_restore_failed", False) is True:
-                    worker.set_needs_home("Y descent trial settings not restored on y_axis", axes=["y_axis"])
+                    worker.set_needs_home("Y descent trial settings not restored on y_axis", axes=[MotorName.Y_AXIS])
                 raise
             except YAxisClearanceError:
                 raise
             except Exception:
-                worker.set_needs_home("Y descent trial failed on y_axis", axes=["y_axis"])
+                worker.set_needs_home("Y descent trial failed on y_axis", axes=[MotorName.Y_AXIS])
                 raise
             if result.completed is False:
-                worker.set_needs_home(f"Y descent trial ended {result.outcome} on y_axis", axes=["y_axis"])
+                worker.set_needs_home(f"Y descent trial ended {result.outcome} on y_axis", axes=[MotorName.Y_AXIS])
             await worker.get_status_snapshot(force_refresh=True)
     except HTTPException:
         raise
@@ -2535,7 +2536,7 @@ async def control_door(
         raise api_error(status.HTTP_409_CONFLICT, "io_door_tool_not_retracted", "") from exc
     except Exception as exc:
         logger.error("Door %s failed: %s", action, exc, exc_info=exc)
-        await _mark_debug_fault_needs_home(worker, exc, ["door"])
+        await _mark_debug_fault_needs_home(worker, exc, [MotorName.DOOR])
         raise hardware_api_error(
             exc,
             status.HTTP_503_SERVICE_UNAVAILABLE,

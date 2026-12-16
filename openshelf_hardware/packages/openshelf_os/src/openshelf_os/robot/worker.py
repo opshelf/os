@@ -28,6 +28,7 @@ from openshelf_os.barcode_service import (
     BarcodeService,
     describe_missing_scanner,
 )
+from openshelf_os.config.motor_models import MotorName
 from openshelf_os.correlation import correlation_id_var
 from openshelf_os.exceptions import (
     GripVerificationError,
@@ -187,13 +188,13 @@ def _axis_motors(robot: Any) -> dict[str, Any]:
     tool = getattr(robot, "_tool", None)
     io = getattr(robot, "_io", None)
     motors = {
-        "x_axis": getattr(tool, "_mx", None),
-        "y_axis": getattr(tool, "_my", None),
-        "z_axis": getattr(tool, "_mg", None),
-        "stage": getattr(tool, "_ms", None),
-        "rotate": getattr(tool, "_mr", None),
-        "door": getattr(io, "_md", None),
-        "fridge_door": getattr(getattr(robot, "_fridge", None), "_door", None),
+        MotorName.X_AXIS: getattr(tool, "_mx", None),
+        MotorName.Y_AXIS: getattr(tool, "_my", None),
+        MotorName.Z_AXIS: getattr(tool, "_mg", None),
+        MotorName.STAGE: getattr(tool, "_ms", None),
+        MotorName.ROTATE: getattr(tool, "_mr", None),
+        MotorName.DOOR: getattr(io, "_md", None),
+        MotorName.FRIDGE_DOOR: getattr(getattr(robot, "_fridge", None), "_door", None),
     }
     return {axis: motor for axis, motor in motors.items() if motor is not None}
 
@@ -241,7 +242,7 @@ def with_tool_clearance_axes(robot: Any, axes: list[str]) -> list[str]:
     Y homing travels past them, so recovery homes them first (every home orders the tool axes
     before Y) instead of offering a lone y-axis home the guard would refuse.
     """
-    if "y_axis" not in axes:
+    if MotorName.Y_AXIS not in axes:
         return axes
     tool = getattr(robot, "_tool", None)
     not_retracted = getattr(tool, "tool_axes_not_retracted", None)
@@ -450,13 +451,13 @@ def _transform_robot_status(robot_status_payload: Dict[str, Any]) -> Dict[str, A
 
     return {
         "gantry": {
-            "x_axis": _normalize_axis_status(((robot_status_payload.get("gantry") or {}).get("x_axis"))),
-            "y_axis": _normalize_axis_status(((robot_status_payload.get("gantry") or {}).get("y_axis"))),
+            MotorName.X_AXIS: _normalize_axis_status(((robot_status_payload.get("gantry") or {}).get(MotorName.X_AXIS))),
+            MotorName.Y_AXIS: _normalize_axis_status(((robot_status_payload.get("gantry") or {}).get(MotorName.Y_AXIS))),
         },
         "tool": {
-            "z_axis": _normalize_axis_status(((robot_status_payload.get("tool") or {}).get("z_axis"))),
-            "stage": _normalize_axis_status(((robot_status_payload.get("tool") or {}).get("stage"))),
-            "rotate": _normalize_axis_status(((robot_status_payload.get("tool") or {}).get("rotate"))),
+            MotorName.Z_AXIS: _normalize_axis_status(((robot_status_payload.get("tool") or {}).get(MotorName.Z_AXIS))),
+            MotorName.STAGE: _normalize_axis_status(((robot_status_payload.get("tool") or {}).get(MotorName.STAGE))),
+            MotorName.ROTATE: _normalize_axis_status(((robot_status_payload.get("tool") or {}).get(MotorName.ROTATE))),
         },
         "state": {
             "current_cell": state_payload.get("current_cell"),

@@ -12,6 +12,7 @@ from hardware.curtain import CurtainMonitor, CurtainSensor
 from hardware.exceptions import MotorError as HardwareMotorError
 from hardware.motor import Motor
 from openshelf_os.common import load_config_file
+from openshelf_os.config.motor_models import MotorName
 from openshelf_os.exceptions import ConfigError, IOBoxError, IODoorClearanceError, MotorError
 from openshelf_os.scale_manager import DisabledScaleManager, ScaleManager
 
@@ -27,7 +28,7 @@ DOOR_HOME_TRIP_HOLD_S = 0.8
 def _create_motor_if_enabled(
     controller: Controller,
     motors: c.Motors,
-    name: str,
+    name: MotorName,
     safety,
     logger: logging.Logger,
     gpio=None,
@@ -83,7 +84,7 @@ class IOBox:
         self._init_reporter: Callable[[str, str, str, str | None], None] | None = None
 
         self._md: Motor | None = _create_motor_if_enabled(
-            motorcontroller, self._params.motors, "door", safety, self._logger, self._gpio,
+            motorcontroller, self._params.motors, MotorName.DOOR, safety, self._logger, self._gpio,
             home_limit_pin="io_lim_min", home_trip_hold_s=DOOR_HOME_TRIP_HOLD_S,
         )
         self._scale: ScaleManager | DisabledScaleManager = (
@@ -129,7 +130,7 @@ class IOBox:
 
         if self._md is not None:
             try:
-                self._md._params = self._params.motors.by_name("door")
+                self._md._params = self._params.motors.by_name(MotorName.DOOR)
             except KeyError:
                 self._logger.warning("Door motor missing while reloading IO parameters")
 
@@ -173,7 +174,7 @@ class IOBox:
             try:
                 await self._md.configure()
                 if home_on_init is False:
-                    self._emit_init("door", "ready")
+                    self._emit_init(MotorName.DOOR, "ready")
             except Exception as e:
                 self._status = IOBoxStatus.ERROR
                 if isolate is False:
@@ -320,7 +321,7 @@ class IOBox:
             self._door_motion_lock.release()
 
     def door_open_target_mm(self) -> float:
-        return float(self._params.motors.by_name("door").lim)
+        return float(self._params.motors.by_name(MotorName.DOOR).lim)
 
     async def read_settled_weight(self, timeout_s: float) -> tuple[Optional[float], float]:
         """(grams, seconds waited) once the scale reports a stable reading, read the way the IO box
@@ -454,7 +455,7 @@ class IOBox:
 
                 await self._home_door_if_unhomed()
                 await self._move_door_with_retry(
-                    self._params.motors.by_name("door").lim,
+                    self._params.motors.by_name(MotorName.DOOR).lim,
                     operation="open",
                 )
                 await self.refresh_door_state(force=True)
@@ -484,7 +485,7 @@ class IOBox:
 
         try:
             async with self._door_motion_lock:
-                door_cfg = self._params.motors.by_name("door")
+                door_cfg = self._params.motors.by_name(MotorName.DOOR)
                 await self._home_door_if_unhomed()
                 await self._move_door_with_retry(
                     door_cfg.lower_lim,
@@ -529,7 +530,7 @@ class IOBox:
                 # An unhomed drive counts from wherever power-up found the door, so a
                 # positional close could drive it into the open end stop instead.
                 if not self._curtain_state and self._md.is_homed() is True:
-                    door_cfg = self._params.motors.by_name("door")
+                    door_cfg = self._params.motors.by_name(MotorName.DOOR)
                     await self._move_door_with_retry(
                         door_cfg.lower_lim,
                         operation="pre_home_close",
@@ -627,7 +628,7 @@ class IOBox:
 
     def mark_door_ready(self) -> None:
         if self._md is not None and self._status is not IOBoxStatus.ERROR:
-            self._emit_init("door", "ready")
+            self._emit_init(MotorName.DOOR, "ready")
 
     def _door_zero_clamp_mm(self) -> float:
         """How far below zero a closed door may read.
@@ -638,7 +639,7 @@ class IOBox:
         """
         home_tolerance_mm = 0.0
         try:
-            door_cfg = self._params.motors.by_name("door")
+            door_cfg = self._params.motors.by_name(MotorName.DOOR)
             home_tolerance_mm = float(getattr(door_cfg, "home_zero_tolerance_mm", 0.0) or 0.0)
         except Exception:
             pass
@@ -786,7 +787,7 @@ class IOBox:
 
             return self._door_open
 
-        door_limit = self._params.motors.by_name("door").lim
+        door_limit = self._params.motors.by_name(MotorName.DOOR).lim
         position_mm = self._normalize_door_position(position_mm)
 
         if self._is_door_position_out_of_range(position_mm, door_limit) is not False:

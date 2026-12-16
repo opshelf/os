@@ -12,6 +12,7 @@ from typing import Any
 
 from sqlalchemy import delete, func, select
 
+from openshelf_os.config.motor_models import MotorName
 from openshelf_os_server.core.bin_storage import reserved_bin_locations
 from openshelf_os_server.core.command_lifecycle import ensure_target_not_in_flight
 from openshelf_os_server.utils.audit_constants import record_enqueued_command
@@ -612,8 +613,8 @@ class MockRobotRuntime:
 			"tray_on_tool": False,
 			"gripper_activation_pending": False,
 			"robot_status": {
-				"gantry": {"x_axis": axis, "y_axis": axis},
-				"tool": {"z_axis": axis, "stage": axis, "rotate": axis},
+				"gantry": {MotorName.X_AXIS: axis, MotorName.Y_AXIS: axis},
+				"tool": {MotorName.Z_AXIS: axis, MotorName.STAGE: axis, MotorName.ROTATE: axis},
 				"state": {"current_cell": None},
 				"storage": storage,
 				"cabinet_doors": {

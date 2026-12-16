@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from openshelf_os.config.motor_models import MotorName
 from openshelf_os.laser_calibration.defaults import (
 	EXPECTED_HOLE_HEIGHT_MM,
 	EXPECTED_HOLE_WIDTH_MM,
@@ -899,8 +900,8 @@ async def sample_scan_point(
 	await tool.gantry_wait(
 		should_abort=should_abort,
 		starts={
-			"y_axis": tool._my.move_to_position_no_wait(y_mm),
-			"x_axis": tool._mx.move_to_position_no_wait(x_mm),
+			MotorName.Y_AXIS: tool._my.move_to_position_no_wait(y_mm),
+			MotorName.X_AXIS: tool._mx.move_to_position_no_wait(x_mm),
 		},
 	)
 	raise_if_cancelled(should_abort)

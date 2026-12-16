@@ -15,6 +15,8 @@ from typing import Any, Awaitable, Callable, Iterator, Optional
 
 from hardware.exceptions import CommunicationError, MotorError
 
+from openshelf_os.config.motor_models import MotorName
+
 from .core import (
 	LineGapSegment,
 	depth_to_label,
@@ -1243,7 +1245,7 @@ async def _scan_axis_flying_pass(
 	printer = progress_printer
 	raise_if_cancelled(should_abort)
 
-	scan_axis_name, hold_axis_name = ("x_axis", "y_axis") if axis == "x" else ("y_axis", "x_axis")
+	scan_axis_name, hold_axis_name = (MotorName.X_AXIS, MotorName.Y_AXIS) if axis == "x" else (MotorName.Y_AXIS, MotorName.X_AXIS)
 	await tool.gantry_wait(
 		should_abort=should_abort,
 		starts={
@@ -1587,8 +1589,8 @@ async def scan_shelf_scout_line_flying(
 		await tool.gantry_wait(
 			should_abort=should_abort,
 			starts={
-				"x_axis": tool._mx.move_to_position_no_wait(x_mm),
-				"y_axis": tool._my.move_to_position_no_wait(y_mm),
+				MotorName.X_AXIS: tool._mx.move_to_position_no_wait(x_mm),
+				MotorName.Y_AXIS: tool._my.move_to_position_no_wait(y_mm),
 			},
 		)
 		raise_if_cancelled(should_abort)

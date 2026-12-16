@@ -4,6 +4,7 @@ import copy
 from pathlib import Path
 from statistics import median
 
+from openshelf_os.config.motor_models import MotorName
 from openshelf_os.laser_calibration.defaults import EXPECTED_HOLE_HEIGHT_MM, Z_OFFSET_MODEL_PARAM_TOLERANCE_MM
 from openshelf_os.storage import CellStatus
 from openshelf_os.tool import TOOL_AXES
@@ -559,10 +560,10 @@ class ScopeRunnerMixin:
 
         try:
             await worker._robot._io.home_door()
-            homed_axes.append("door")
+            homed_axes.append(MotorName.DOOR)
         except Exception as exc:
             logger.warning("laser_auto_calibration_abort_door_home_failed", exc_info=True)
-            worker.set_needs_home(f"Laser calibration abort door home failed: {exc}", axes=["door"])
+            worker.set_needs_home(f"Laser calibration abort door home failed: {exc}", axes=[MotorName.DOOR])
 
         worker.clear_needs_home_after_homing(homed_axes)
         await worker.get_status_snapshot(force_refresh=True)
