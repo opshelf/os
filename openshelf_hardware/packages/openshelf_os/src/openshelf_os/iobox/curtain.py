@@ -1,11 +1,12 @@
 import logging
 from collections.abc import Callable
 
-import openshelf_os.common as c
 from hardware.curtain import CurtainMonitor, CurtainSensor
+
+import openshelf_os.common as c
 from openshelf_os.exceptions import ConfigError
 
-logger = logging.getLogger(__name__)
+LOG = logging.getLogger(__name__)
 
 CURTAIN_PIN = "light_curtain"
 
@@ -41,11 +42,11 @@ class IOCurtain:
         curtain_cfg = getattr(self._params, "curtain", None)
 
         if curtain_cfg is None:
-            logger.info("Curtain sensor configuration missing; skipping setup")
+            LOG.info("Curtain sensor configuration missing; skipping setup")
             return
 
         if not curtain_cfg.enabled:
-            logger.info("Curtain sensor disabled via config")
+            LOG.info("Curtain sensor disabled via config")
             return
 
         self._emit_init("light_curtain", "configuring")
@@ -53,7 +54,9 @@ class IOCurtain:
             poll_interval = curtain_cfg.poll_interval_s
 
             if self._gpio is None or self._gpio.has_pin(CURTAIN_PIN) is False:
-                raise ConfigError(f"Light curtain requires shared GPIO pin '{CURTAIN_PIN}'")
+                raise ConfigError(
+                    f"Light curtain requires shared GPIO pin '{CURTAIN_PIN}'"
+                )
 
             curtain_input = self._gpio.input(CURTAIN_PIN)
             self._monitor = CurtainMonitor(
@@ -63,7 +66,7 @@ class IOCurtain:
             )
             await self._monitor.start()
 
-            logger.info(
+            LOG.info(
                 "Curtain monitor started",
                 extra={
                     "pin_name": CURTAIN_PIN,
@@ -75,7 +78,9 @@ class IOCurtain:
             )
             self._emit_init("light_curtain", "ready")
         except Exception:
-            self._emit_init("light_curtain", "failed", code="light_curtain_start_failed")
+            self._emit_init(
+                "light_curtain", "failed", code="light_curtain_start_failed"
+            )
             raise
 
     def get_state(self) -> bool | None:
@@ -96,7 +101,7 @@ class IOCurtain:
         if blocked:
             self._on_blocked()
 
-        logger.debug(
+        LOG.debug(
             "Curtain state change",
             extra={
                 "blocked": blocked,
@@ -113,7 +118,7 @@ class IOCurtain:
         try:
             self._listener(self._blocked)
         except Exception as exc:
-            logger.warning("Curtain listener failed: %s", exc, exc_info=exc)
+            LOG.warning("Curtain listener failed: %s", exc, exc_info=exc)
 
     async def stop(self) -> None:
         monitor, self._monitor = self._monitor, None
