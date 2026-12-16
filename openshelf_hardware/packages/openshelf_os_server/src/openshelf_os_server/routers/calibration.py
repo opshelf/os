@@ -2414,7 +2414,7 @@ async def move_to_iobox_position(position: IOBoxPositionName) -> IOBoxPositionRe
 		try:
 			await _refuse_latched_alarms(tool)
 			await _retract_tool_for_move(tool, worker)
-			await tool.rotate_to_position(RotatePosition.FRONT, restore_x=False)
+			await tool.rotate_to_position(RotatePosition.FRONT, next_x_mm=float(x))
 		except (MotorError, HardwareMotorError) as e:
 			await _raise_motor_error(worker, "robot_move_to_iobox_failed", e, axes=[MotorName.ROTATE])
 
@@ -2586,7 +2586,7 @@ async def test_iobox_sequence(with_gripper: bool = False):
 		try:
 			await _refuse_latched_alarms(tool)
 			await _retract_tool_for_move(tool, worker)
-			await tool.rotate_to_position(RotatePosition.FRONT, restore_x=False)
+			await tool.rotate_to_position(RotatePosition.FRONT, next_x_mm=float(iobox_current.pickup_low_x))
 		except (MotorError, HardwareMotorError) as e:
 			await _raise_motor_error(worker, "iobox_test_failed", e)
 
@@ -2662,7 +2662,7 @@ async def test_iobox_multi_item_cycle():
 		try:
 			await _refuse_latched_alarms(tool)
 			await _retract_tool_for_move(tool, worker)
-			await tool.rotate_to_position(RotatePosition.FRONT, restore_x=False)
+			await tool.rotate_to_position(RotatePosition.FRONT, next_x_mm=float(iobox_current.multi_item_x))
 		except (MotorError, HardwareMotorError) as e:
 			await _raise_motor_error(worker, "iobox_multi_item_test_failed", e)
 

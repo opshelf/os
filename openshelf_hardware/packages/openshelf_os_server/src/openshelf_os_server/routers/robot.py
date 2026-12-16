@@ -2375,8 +2375,9 @@ async def move_motor(
             # The tool never drives an unhomed X to where it may turn; the engineer jogs it there.
             tool = worker._robot._tool
             x_rotation = tool._x_rotation()
-            rotate_loc = tool._rotate_loc()
-            if x_rotation.can_rotate_at_x(float(await x_motor.get_position()), rotate_loc) is False:
+            x_mm = float(await x_motor.get_position())
+            rotate_loc = x_rotation.shortest_trip_loc(x_mm, tool._rotate_loc())
+            if x_rotation.can_rotate_at_x(x_mm, rotate_loc) is False:
                 min_mm, max_mm = x_rotation.rotation_range(rotate_loc)
                 if min_mm == max_mm:
                     min_mm -= x_rotation.tolerance_mm

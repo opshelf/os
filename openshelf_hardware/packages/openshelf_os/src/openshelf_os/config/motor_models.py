@@ -49,10 +49,12 @@ class RotatePosition(StrEnum):
 
 
 class RotateLoc(StrEnum):
-    """The end of the X rotation window every turn happens at: near is low X, far is high X."""
+    """The end of the X rotation window every turn happens at: near is low X, far is high X, and
+    either is whichever of the two makes X travel least. None turns anywhere in the window."""
 
     NEAR = "near"
     FAR = "far"
+    EITHER = "either"
     NONE = "none"
 
 
@@ -82,9 +84,33 @@ class XRotation(BaseModel):
             )
         return self
 
+    def shortest_trip_loc(
+        self, x_mm: float, rotate_loc: RotateLoc, next_x_mm: float | None = None
+    ) -> RotateLoc:
+        """Settle EITHER as NEAR or FAR, whichever makes X travel least from `x_mm` to the turn
+        and on to `next_x_mm`; any other rotate_loc is returned as it is.
+
+        Without `next_x_mm` X comes back to `x_mm`, so the closer end wins. Equal trips also go
+        to the closer end, then to NEAR.
+        """
+        if rotate_loc != RotateLoc.EITHER:
+            return rotate_loc
+        end_x_mm = x_mm if next_x_mm is None else next_x_mm
+
+        def trip(loc: RotateLoc) -> tuple[float, float]:
+            turn_x_mm, _ = self.rotation_range(loc)
+            to_turn_mm = abs(x_mm - turn_x_mm)
+            # Rounded so that float noise does not decide between equal trips.
+            return round(to_turn_mm + abs(end_x_mm - turn_x_mm), 3), to_turn_mm
+
+        return min((RotateLoc.NEAR, RotateLoc.FAR), key=trip)
+
     def rotation_range(self, rotate_loc: RotateLoc) -> tuple[float, float]:
         """The (min, max) X a turn may start at: the whole window for NONE, or only its near
-        (low X) or far (high X) edge."""
+        (low X) or far (high X) edge. EITHER has no single range: pass it through
+        shortest_trip_loc."""
+        if rotate_loc == RotateLoc.EITHER:
+            raise ValueError("rotate_loc 'either' has no single range; use shortest_trip_loc first")
         near_mm = self.lower_lim_mm + self.offset_mm
         far_mm = self.lim_mm - self.offset_mm
         if rotate_loc == RotateLoc.NEAR:
@@ -94,8 +120,8 @@ class XRotation(BaseModel):
         return near_mm, far_mm
 
     def can_rotate_at_x(self, x_mm: float, rotate_loc: RotateLoc) -> bool:
-        """Whether `x_mm` is inside `rotation_range(rotate_loc)`, give or take the tolerance."""
-        min_mm, max_mm = self.rotation_range(rotate_loc)
+        """Whether `x_mm` is inside the range for `rotate_loc`, give or take the tolerance."""
+        min_mm, max_mm = self.rotation_range(self.shortest_trip_loc(x_mm, rotate_loc))
         return min_mm - self.tolerance_mm <= x_mm <= max_mm + self.tolerance_mm
 
 
@@ -118,7 +144,7 @@ class Motor(BaseModel):
     rotation_safe_stage_extension_enabled: bool = Field(default=False)
     rotation_safe_stage_extension_mm: float = Field(default=8.5, ge=0)
     # Rotate only, and required there: X moves to this end of the rotation window before every
-    # turn. "none" turns anywhere in the window, moving X only when it is outside.
+    # turn; "either" picks the end that makes X travel least. "none" turns anywhere in the window, moving X only when it is outside.
     rotate_loc: RotateLoc | None = Field(default=None)
     Ip: int = Field(..., ge=0)
     # Y only: peak current (0.1 A) for moves that go down, including the homing seek. Lifting
@@ -182,7 +208,7 @@ class Motor(BaseModel):
         if self.motor_name == MotorName.ROTATE:
             if self.rotate_loc is None:
                 raise ValueError(
-                    f"Motor '{self.motor_name}': rotate_loc is required; set near, far or none"
+                    f"Motor '{self.motor_name}': rotate_loc is required; set near, far, either or none"
                 )
         elif self.rotate_loc is not None:
             raise ValueError(

@@ -1986,9 +1986,13 @@ class Tool:
     # ------------------------------------------------------------------ #
 
     async def rotate_to_position(
-        self, position: RotatePosition, *, restore_x: bool = True
+        self, position: RotatePosition, *, next_x_mm: float | None = None
     ) -> None:
-        """Turn to `position`; restore_x=False leaves X in the rotation window for a move that follows."""
+        """Turn to `position`, then put X back where it was.
+
+        Give `next_x_mm` when a move to that X follows: X then stays where it turned, and
+        rotate_loc "either" turns at the end that makes the whole trip shortest.
+        """
         if self._mr is None:
             raise MotorError("Rotate motor required for rotation")
 
@@ -2002,13 +2006,13 @@ class Tool:
             if await self.is_rotation_at_position(target_angle):
                 return
 
-            original_x = await self.ensure_safe_rotation_x_position()
+            original_x = await self.ensure_safe_rotation_x_position(next_x_mm=next_x_mm)
 
             try:
                 await self.ensure_safe_rotation_stage_extension()
                 await self._mr.move_to_position(target_angle)
             finally:
-                if restore_x is True:
+                if next_x_mm is None:
                     await self.restore_safe_rotation_x_position(original_x)
 
         except Exception as e:
@@ -2056,7 +2060,7 @@ class Tool:
             return
 
         await self._ensure_retracted()
-        await self.rotate_to_position(position, restore_x=False)
+        await self.rotate_to_position(position, next_x_mm=float(coordinate.x))
 
     async def move_facing(
         self, coordinate: c.AxisCoordinate, position: RotatePosition
@@ -2275,7 +2279,7 @@ class Tool:
             else:
                 x_position = float(await x_motor.get_position())
                 x_rotation = self._x_rotation()
-                rotate_loc = self._rotate_loc()
+                rotate_loc = x_rotation.shortest_trip_loc(x_position, self._rotate_loc())
 
                 if x_rotation.can_rotate_at_x(x_position, rotate_loc) is False:
                     range_min_mm, range_max_mm = x_rotation.rotation_range(rotate_loc)
@@ -2307,10 +2311,10 @@ class Tool:
             raise RotationClearanceError("Rotate motor required for rotate_loc") from e
 
     async def ensure_safe_rotation_x_position(
-        self, *, allow_unhomed_x: bool = False
+        self, *, allow_unhomed_x: bool = False, next_x_mm: float | None = None
     ) -> Optional[float]:
         """Move a homed X into the rotation window, or to the set rotate_loc; return the X to
-        restore, or None.
+        restore, or None. `next_x_mm` is where X goes after the turn, when not back.
 
         `allow_unhomed_x` is for a manual turn after an X crash: it trusts the unhomed X reading,
         but only to check the window. It never drives X on that reading, which reads 0 wherever
@@ -2330,7 +2334,7 @@ class Tool:
                     "Unsafe tool clearance for rotation: x_axis is not homed"
                 )
             x_mm = float(await x_motor.get_position())
-            rotate_loc = self._rotate_loc()
+            rotate_loc = x_rotation.shortest_trip_loc(x_mm, self._rotate_loc())
             if x_rotation.can_rotate_at_x(x_mm, rotate_loc) is False:
                 range_min_mm, range_max_mm = x_rotation.rotation_range(rotate_loc)
                 raise RotationClearanceError(
@@ -2348,7 +2352,9 @@ class Tool:
             # This drives X from anywhere on its travel, so a tool still out in a cell must be
             # refused before the move, not by the clearance check after it.
             await self._assert_rotation_clearance(before_x_motion=True)
-            rotate_x_mm, _ = x_rotation.rotation_range(rotate_loc)
+            rotate_x_mm, _ = x_rotation.rotation_range(
+                x_rotation.shortest_trip_loc(float(current_x), rotate_loc, next_x_mm)
+            )
             await x_motor.move_to_position(rotate_x_mm)
             return current_x
 
