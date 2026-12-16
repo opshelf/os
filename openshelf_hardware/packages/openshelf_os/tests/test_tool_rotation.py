@@ -27,7 +27,7 @@ async def test_is_rotated_back_compares_motor_to_configured_back_angle() -> None
     tool.is_rotation_at_position.assert_awaited_once_with(184.0)
 
 
-def _motors(rotate_loc: RotateLoc = RotateLoc.NONE) -> SimpleNamespace:
+def _motors(rotate_loc: RotateLoc = RotateLoc.NEITHER) -> SimpleNamespace:
     return SimpleNamespace(by_name=lambda _name: SimpleNamespace(rotate_loc=rotate_loc))
 
 
@@ -420,7 +420,7 @@ def _tool_for_place(
     rotate_deg: float = 4.0,
     stage_extension_enabled: bool = False,
     extended_mm: float = 0.0,
-    rotate_loc: RotateLoc = RotateLoc.NONE,
+    rotate_loc: RotateLoc = RotateLoc.NEITHER,
 ) -> tuple[Tool, list[str]]:
     """A tool on a 0-600 mm X axis (rotation window 75-525 mm) whose motions append to `events`."""
     events: list[str] = []

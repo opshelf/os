@@ -522,7 +522,7 @@ def test_v11_leaves_a_config_without_a_scale_unchanged():
 
 
 def test_v13_sets_rotate_loc_only_where_the_rotate_motor_lacks_it():
-    # Without it the rotate motor fails validation and the API does not start.
+    # Without it the model's default would change where an existing machine turns.
     def config(rotate: dict) -> dict:
         return {"robot": {"tool": {"motors": [{"motor_name": "x_axis"}, {"motor_name": "rotate", **rotate}]}}}
 
@@ -531,7 +531,7 @@ def test_v13_sets_rotate_loc_only_where_the_rotate_motor_lacks_it():
         snapshot = copy.deepcopy(before)
         after, changes = v013.migrate(before)
         assert before == snapshot
-        assert after == config({"rotate_loc": "none"})
+        assert after == config({"rotate_loc": "neither"})
         assert len(changes) == 1
 
     after, changes = v013.migrate(config({"rotate_loc": "far"}))

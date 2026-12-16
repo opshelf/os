@@ -43,7 +43,7 @@ def test_invalid_descent_current_is_rejected(overrides, message):
 
 def test_home_current_is_optional_and_allowed_on_any_axis_up_to_ip():
     assert Motor(**Y_AXIS).home_Ip is None
-    assert Motor(**{**Y_AXIS, "motor_name": "rotate", "rotate_loc": "none", "Ip": 36, "home_Ip": 36}).home_Ip == 36
+    assert Motor(**{**Y_AXIS, "motor_name": "rotate", "Ip": 36, "home_Ip": 36}).home_Ip == 36
 
 
 @pytest.mark.parametrize(
@@ -59,7 +59,7 @@ def test_invalid_home_current_is_rejected(home_ip, message):
 
 
 def test_fast_home_speed_must_exceed_the_final_speed_and_is_refused_on_y():
-    rotate = {**Y_AXIS, "motor_name": "rotate", "rotate_loc": "none", "Ip": 36, "ret_rpm": 36, "home_rpm": 12}
+    rotate = {**Y_AXIS, "motor_name": "rotate", "Ip": 36, "ret_rpm": 36, "home_rpm": 12}
     assert Motor(**rotate, home_fast_rpm=24).home_fast_rpm == 24
     with pytest.raises(ValidationError, match="must exceed the final homing speed"):
         Motor(**rotate, home_fast_rpm=12)

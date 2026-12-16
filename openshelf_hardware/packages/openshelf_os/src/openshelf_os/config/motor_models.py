@@ -50,12 +50,12 @@ class RotatePosition(StrEnum):
 
 class RotateLoc(StrEnum):
     """The end of the X rotation window every turn happens at: near is low X, far is high X, and
-    either is whichever of the two makes X travel least. None turns anywhere in the window."""
+    either is whichever of the two makes X travel least. Neither turns anywhere in the window."""
 
     NEAR = "near"
     FAR = "far"
     EITHER = "either"
-    NONE = "none"
+    NEITHER = "neither"
 
 
 class XRotation(BaseModel):
@@ -106,7 +106,7 @@ class XRotation(BaseModel):
         return min((RotateLoc.NEAR, RotateLoc.FAR), key=trip)
 
     def rotation_range(self, rotate_loc: RotateLoc) -> tuple[float, float]:
-        """The (min, max) X a turn may start at: the whole window for NONE, or only its near
+        """The (min, max) X a turn may start at: the whole window for NEITHER, or only its near
         (low X) or far (high X) edge. EITHER has no single range: pass it through
         shortest_trip_loc."""
         if rotate_loc == RotateLoc.EITHER:
@@ -143,8 +143,9 @@ class Motor(BaseModel):
     limit_switches_enabled: bool = Field(default=True)
     rotation_safe_stage_extension_enabled: bool = Field(default=False)
     rotation_safe_stage_extension_mm: float = Field(default=8.5, ge=0)
-    # Rotate only, and required there: X moves to this end of the rotation window before every
-    # turn; "either" picks the end that makes X travel least. "none" turns anywhere in the window, moving X only when it is outside.
+    # Rotate only, where leaving it out means "either". X moves to this end of the rotation
+    # window before every turn; "either" picks the end that makes X travel least. "neither"
+    # turns anywhere in the window, moving X only when it is outside.
     rotate_loc: RotateLoc | None = Field(default=None)
     Ip: int = Field(..., ge=0)
     # Y only: peak current (0.1 A) for moves that go down, including the homing seek. Lifting
@@ -196,7 +197,7 @@ class Motor(BaseModel):
 
     @field_validator("lim")
     @classmethod
-    def _lim_positive(cls, v: int | float) -> int | float:
+    def _lim_positive(cls, v: float) -> int | float:
         """Reject a travel limit of zero or less."""
         if v <= 0:
             raise ValueError("lim must be > 0")
@@ -204,12 +205,10 @@ class Motor(BaseModel):
 
     @model_validator(mode="after")
     def _validate_rotate_loc(self) -> Self:
-        """Require rotate_loc on the rotate motor and refuse it on any other."""
+        """Default rotate_loc to EITHER on the rotate motor and refuse it on any other."""
         if self.motor_name == MotorName.ROTATE:
             if self.rotate_loc is None:
-                raise ValueError(
-                    f"Motor '{self.motor_name}': rotate_loc is required; set near, far, either or none"
-                )
+                self.rotate_loc = RotateLoc.EITHER
         elif self.rotate_loc is not None:
             raise ValueError(
                 f"Motor '{self.motor_name}': rotate_loc is only supported on rotate"

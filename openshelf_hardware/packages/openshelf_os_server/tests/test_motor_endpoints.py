@@ -363,7 +363,7 @@ async def test_rotate_move_with_unhomed_x_outside_the_window_says_where_to_jog_x
 	tool._mx._is_homed = False
 	tool._mx.get_position = AsyncMock(return_value=120.0)
 	tool._x_rotation = MagicMock(return_value=XRotation(lower_lim_mm=0.0, lim_mm=950.0, offset_mm=200.0))
-	tool._rotate_loc = MagicMock(return_value=RotateLoc.NONE)
+	tool._rotate_loc = MagicMock(return_value=RotateLoc.NEITHER)
 	tool.ensure_safe_rotation_x_position = AsyncMock(
 		side_effect=RotationClearanceError("Unsafe tool clearance for rotation: unhomed x_axis=120.000mm is outside the rotation window 200.0-750.0mm")
 	)

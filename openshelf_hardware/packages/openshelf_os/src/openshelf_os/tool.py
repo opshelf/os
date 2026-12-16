@@ -2048,8 +2048,8 @@ class Tool:
         ):
             return
 
-        if self._rotate_loc() == RotateLoc.NONE and self._x_rotation().can_rotate_at_x(
-            float(coordinate.x), RotateLoc.NONE
+        if self._rotate_loc() == RotateLoc.NEITHER and self._x_rotation().can_rotate_at_x(
+            float(coordinate.x), RotateLoc.NEITHER
         ):
             return
 
@@ -2301,7 +2301,7 @@ class Tool:
         """Where rotate_loc makes every turn happen.
 
         Raises RotationClearanceError when the config has no rotate motor or leaves its
-        rotate_loc unset; only an explicit "none" allows a turn anywhere in the window.
+        rotate_loc unset; only an explicit "neither" allows a turn anywhere in the window.
         """
         try:
             loc = self._params.motors.by_name(MotorName.ROTATE).rotate_loc
@@ -2326,7 +2326,7 @@ class Tool:
             return None
 
         x_rotation = self._x_rotation()
-        window_min_mm, window_max_mm = x_rotation.rotation_range(RotateLoc.NONE)
+        window_min_mm, window_max_mm = x_rotation.rotation_range(RotateLoc.NEITHER)
 
         if getattr(x_motor, "_is_homed", True) is False:
             if allow_unhomed_x is False:
@@ -2346,7 +2346,7 @@ class Tool:
         current_x = await x_motor.get_position()
         rotate_loc = self._rotate_loc()
 
-        if rotate_loc != RotateLoc.NONE:
+        if rotate_loc != RotateLoc.NEITHER:
             if x_rotation.can_rotate_at_x(float(current_x), rotate_loc):
                 return None
             # This drives X from anywhere on its travel, so a tool still out in a cell must be
@@ -2419,7 +2419,7 @@ class Tool:
         """X guard: a rotated tool clears the gantry uprights only inside the rotation window, so
         X may move there at any angle; anywhere else, and a home, needs the front/back pose."""
         if target_mm is not None and self._x_rotation().can_rotate_at_x(
-            float(target_mm), RotateLoc.NONE
+            float(target_mm), RotateLoc.NEITHER
         ):
             return
 
