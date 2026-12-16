@@ -15,6 +15,7 @@ from openshelf_os_server.core.logging_config import get_correlation_id
 from openshelf_os_server.core.manual_motion import manual_motion_guard
 from openshelf_os_server.errors import failure_detail
 from .snapshot_runner import SnapshotRunnerMixin
+from openshelf_os.config.motor_models import MotorName
 from openshelf_os.robot.worker import fault_needs_home_axes, unhomed_axes
 
 
@@ -257,7 +258,7 @@ class LaserAutoCalibrationManager(
             logger.warning("laser_auto_calibration_retract_check_failed", exc_info=check_error)
             is_retracted = False
         if is_retracted is False:
-            axes = sorted(set(axes) | {"z_axis", "stage"})
+            axes = sorted(set(axes) | {MotorName.Z_AXIS, MotorName.STAGE})
         if not axes:
             return
         reason = (

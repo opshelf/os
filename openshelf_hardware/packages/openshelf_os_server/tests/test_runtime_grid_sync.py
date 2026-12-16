@@ -3,6 +3,7 @@
 from types import SimpleNamespace
 
 import pytest
+from sqlalchemy import delete
 
 from openshelf_os.config.settings import (
     CompartmentLayoutSettings,
@@ -21,7 +22,7 @@ from openshelf_os.storage import (
     StorageGrid,
 )
 from openshelf_os_server.core import bin_storage
-from openshelf_os_server.database.models import Item, ItemLocation
+from openshelf_os_server.database.models import Item, ItemLocation, StorageBin
 from openshelf_os_server.database.session import AsyncSessionLocal
 from openshelf_os_server.routers import storage as storage_router
 from openshelf_os_server.settings import get_root_config
@@ -97,8 +98,15 @@ async def test_bin_config_sync_replaces_the_live_robot_reservations(monkeypatch)
         storage_router.robot_core, "robot_worker", SimpleNamespace(_robot=robot)
     )
 
-    async with AsyncSessionLocal() as db:
-        await bin_storage.BinStorageService(db).sync_config()
+    try:
+        async with AsyncSessionLocal() as db:
+            await bin_storage.BinStorageService(db).sync_config()
 
-    assert ("front_module", 4, 2) in robot._reserved_cell_locations
-    assert ("back_module", 9, 9) not in robot._reserved_cell_locations
+        assert ("front_module", 4, 2) in robot._reserved_cell_locations
+        assert ("back_module", 9, 9) not in robot._reserved_cell_locations
+    finally:
+        # The database is shared by every test module: a bin left here is cleared, and counted,
+        # by the laser calibration tests that empty the front side.
+        async with AsyncSessionLocal() as db:
+            await db.execute(delete(StorageBin).where(StorageBin.barcode == "900000000903"))
+            await db.commit()

@@ -46,6 +46,7 @@ from openshelf_os.common import (
 )
 from openshelf_os.demo_side_rename import migrate_demo_side_rename
 from openshelf_os.config.models import compare_gpio_pins_to_defaults
+from openshelf_os.config.motor_models import MotorName, RotatePosition
 from openshelf_os.serial_ports import (
     DEFAULT_LASER_PORT,
     DEFAULT_MOTOR_PORT,
@@ -144,13 +145,13 @@ InitProgressReporter = Callable[
 ]
 
 _INIT_MOTOR_COMPONENTS = [
-    "x_axis",
-    "y_axis",
-    "z_axis",
-    "stage",
-    "rotate",
-    "door",
-    "fridge_door",
+    MotorName.X_AXIS,
+    MotorName.Y_AXIS,
+    MotorName.Z_AXIS,
+    MotorName.STAGE,
+    MotorName.ROTATE,
+    MotorName.DOOR,
+    MotorName.FRIDGE_DOOR,
 ]
 
 
@@ -167,10 +168,10 @@ class PowerRail(NamedTuple):
 V24_POWER_RAILS: Dict[str, PowerRail] = {
     "pwr_out0": PowerRail(
         "tool drives and gripper",
-        ("x_axis", "y_axis", "z_axis", "stage", "rotate"),
+        (MotorName.X_AXIS, MotorName.Y_AXIS, MotorName.Z_AXIS, MotorName.STAGE, MotorName.ROTATE),
         gripper=True,
     ),
-    "pwr_out1": PowerRail("IO box", ("door",)),
+    "pwr_out1": PowerRail("IO box", (MotorName.DOOR,)),
     "pwr_out2": PowerRail("peripherals", ()),
     "pwr_out3": PowerRail("aux", ()),
 }
@@ -179,9 +180,9 @@ V24_POWER_RAILS: Dict[str, PowerRail] = {
 # door drives; no relay feeds Z, stage, rotate or the gripper. X is listed per the schematic
 # even though lb5-2's X relay did not drop its drive, because an unlisted axis would stay homed.
 N3_POWER_RAILS: Dict[str, PowerRail] = {
-    "pwr_out0": PowerRail("X axis drive", ("x_axis",)),
-    "pwr_y": PowerRail("Y axis drive", ("y_axis",)),
-    "pwr_out1": PowerRail("IO box", ("door", "fridge_door")),
+    "pwr_out0": PowerRail("X axis drive", (MotorName.X_AXIS,)),
+    "pwr_y": PowerRail("Y axis drive", (MotorName.Y_AXIS,)),
+    "pwr_out1": PowerRail("IO box", (MotorName.DOOR, MotorName.FRIDGE_DOOR)),
     "pwr_out2": PowerRail("network switch", ()),
     "pwr_out3": PowerRail("aux 1", ()),
     "pwr_aux2": PowerRail("aux 2", ()),
@@ -1246,9 +1247,9 @@ class Robot:
 
     async def get_diagnostic_snapshot(self) -> dict[str, Any]:
         motors: dict[str, dict[str, Any]] = {}
-        axes = ["x_axis", "y_axis", "z_axis", "stage", "rotate", "door"]
+        axes = [MotorName.X_AXIS, MotorName.Y_AXIS, MotorName.Z_AXIS, MotorName.STAGE, MotorName.ROTATE, MotorName.DOOR]
         if getattr(self, "_fridge", None) is not None:
-            axes.append("fridge_door")
+            axes.append(MotorName.FRIDGE_DOOR)
         for axis in axes:
             try:
                 motors[axis] = self._motor_diagnostic_snapshot(
@@ -1479,16 +1480,16 @@ class Robot:
             else None
         )
         motors = {
-            "x_axis": gantry_status.x_axis,
-            "y_axis": gantry_status.y_axis,
-            "z_axis": tool_status.z_axis,
-            "stage": tool_status.stage or AxisTelemetry(),
-            "rotate": tool_status.rotate or AxisTelemetry(),
-            "door": await self._build_axis_status(getattr(self._io, "_md", None)),
+            MotorName.X_AXIS: gantry_status.x_axis,
+            MotorName.Y_AXIS: gantry_status.y_axis,
+            MotorName.Z_AXIS: tool_status.z_axis,
+            MotorName.STAGE: tool_status.stage or AxisTelemetry(),
+            MotorName.ROTATE: tool_status.rotate or AxisTelemetry(),
+            MotorName.DOOR: await self._build_axis_status(getattr(self._io, "_md", None)),
         }
         fridge = getattr(self, "_fridge", None)
         if fridge is not None:
-            motors["fridge_door"] = await self._build_axis_status(fridge._door)
+            motors[MotorName.FRIDGE_DOOR] = await self._build_axis_status(fridge._door)
 
         status = RobotStatus(
             gantry=gantry_status,
@@ -1869,7 +1870,7 @@ class Robot:
         )
         await self._access_storage_cell("pick", coord, location, loaded=True)
         self.set_operation_context(phase="io_place.rotate_to_front")
-        await self._tool.rotate_to_position("front", restore_x=False)
+        await self._tool.rotate_to_position(RotatePosition.FRONT, next_x_mm=float(ppl[0]))
         # The door opens while the gantry approaches. The phase keeps its open_door name
         # for the whole step: the light curtain blocks motion during an opening door.
         self.set_operation_context(phase="io_place.open_door")
@@ -1967,7 +1968,7 @@ class Robot:
         # A store targets an available cell, so its tray comes off the shelf empty.
         await self._access_storage_cell("pick", coord, location, loaded=False)
         self.set_operation_context(phase="io_pick.rotate_to_front")
-        await self._tool.rotate_to_position("front", restore_x=False)
+        await self._tool.rotate_to_position(RotatePosition.FRONT, next_x_mm=float(pph[0]))
         self.set_operation_context(phase="io_pick.open_door")
         try:
             await run_together(
@@ -2091,7 +2092,7 @@ class Robot:
         )
         await self._tool.pick(coord, loaded=True)
         self.set_operation_context(phase="deliver_tray.rotate_to_front")
-        await self._tool.rotate_to_position("front", restore_x=False)
+        await self._tool.rotate_to_position(RotatePosition.FRONT, next_x_mm=float(position[0]))
         self.set_operation_context(phase="deliver_tray.move_to_io")
         await self._tool.move(AxisCoordinate(position[0], position[1]))
         # A tray dropped on the way must not be reported as delivered; the door is still closed.
@@ -2123,7 +2124,7 @@ class Robot:
         self.set_operation_context(phase="return_tray.release")
         await self._set_tray_grip(engaged=False)
         self.set_operation_context(phase="return_tray.rotate_to_front")
-        await self._tool.rotate_to_position("front", restore_x=False)
+        await self._tool.rotate_to_position(RotatePosition.FRONT, next_x_mm=float(position[0]))
         self.set_operation_context(phase="return_tray.move_to_io")
         await self._tool.move(AxisCoordinate(position[0], position[1]))
         self.set_operation_context(phase="return_tray.open_door")
@@ -2556,11 +2557,11 @@ class Robot:
         if command.axes is None or set(TOOL_AXES) <= set(command.axes):
             # The whole tool is home, so the fingers are out of any cell.
             await self._tool.reteach_gripper_if_owed("home")
-        if command.axes is None or "door" in command.axes:
+        if command.axes is None or MotorName.DOOR in command.axes:
             await self._io.home_door()
         fridge = getattr(self, "_fridge", None)
         if fridge is not None and (
-            command.axes is None or "fridge_door" in command.axes
+            command.axes is None or MotorName.FRIDGE_DOOR in command.axes
         ):
             await fridge.home_door()
 
@@ -2720,11 +2721,11 @@ class Robot:
 
     def get_motor_names(self) -> Dict[str, List[str]]:
         names = {
-            "io": ["door"],
-            "tool": ["x_axis", "y_axis", "z_axis", "stage", "rotate"],
+            "io": [MotorName.DOOR],
+            "tool": [MotorName.X_AXIS, MotorName.Y_AXIS, MotorName.Z_AXIS, MotorName.STAGE, MotorName.ROTATE],
         }
         if getattr(self, "_fridge", None) is not None:
-            names["io"].append("fridge_door")
+            names["io"].append(MotorName.FRIDGE_DOOR)
         return names
 
     def get_motor_info(self) -> Dict[str, List[Dict[str, object]]]:
@@ -2746,15 +2747,15 @@ class Robot:
 
     def _get_motor_by_name(self, name: str) -> Optional["Motor"]:
         tool_motors = {
-            "x_axis": self._tool._mx,
-            "y_axis": self._tool._my,
-            "z_axis": self._tool._mg,
-            "stage": self._tool._ms,
-            "rotate": self._tool._mr,
+            MotorName.X_AXIS: self._tool._mx,
+            MotorName.Y_AXIS: self._tool._my,
+            MotorName.Z_AXIS: self._tool._mg,
+            MotorName.STAGE: self._tool._ms,
+            MotorName.ROTATE: self._tool._mr,
         }
         io_motors = {
-            "door": self._io._md,
-            "fridge_door": self._fridge._door
+            MotorName.DOOR: self._io._md,
+            MotorName.FRIDGE_DOOR: self._fridge._door
             if getattr(self, "_fridge", None) is not None
             else None,
         }
@@ -2795,17 +2796,17 @@ class Robot:
         await self.release_gripper()
         await self._tool.retract_empty()
         await self._tool.reactivate_gripper("recover")
-        if self._io.get_door_state() is True or (axes is not None and "door" in axes):
+        if self._io.get_door_state() is True or (axes is not None and MotorName.DOOR in axes):
             await self._io.home_door()
         else:
             await self._io.ensure_door_homed()
         # A grip fault inside the fridge leaves its door open; the tool is out now, so close it.
         fridge = getattr(self, "_fridge", None)
-        if fridge is not None and axes is not None and "fridge_door" in axes:
+        if fridge is not None and axes is not None and MotorName.FRIDGE_DOOR in axes:
             await fridge.home_door()
         elif fridge is not None and fridge._door.is_homed() is True:
             await fridge.close_door()
-        tool_axes = [axis for axis in axes or [] if axis not in ("door", "fridge_door")]
+        tool_axes = [axis for axis in axes or [] if axis not in (MotorName.DOOR, MotorName.FRIDGE_DOOR)]
         if tool_axes:
             await self._tool.home(axes=tool_axes)
 

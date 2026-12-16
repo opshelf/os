@@ -23,6 +23,7 @@ import logging
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
+from openshelf_os.config.motor_models import RotatePosition
 from openshelf_os.storage import StorageModuleSide
 
 from .core import print_status, raise_if_cancelled
@@ -134,7 +135,7 @@ class HoleStopMeasurement:
 async def probe_cell(tool: Any, coordinate: Any) -> Any:
 	"""probe_grip_at the coordinate's own z, moving there with the fingers in from wherever the tool is."""
 	await tool._gs.safe_open()
-	await tool.move_facing(coordinate, "front" if coordinate.s == 0 else "back")
+	await tool.move_facing(coordinate, RotatePosition.FRONT if coordinate.s == 0 else RotatePosition.BACK)
 	return await probe_grip_at(tool, coordinate, float(coordinate.z_offset))
 
 
@@ -282,7 +283,7 @@ async def run_grip_edge_sweep(
 	from openshelf_os.common import AxisCoordinate  # noqa: PLC0415
 
 	offset_x_mm, offset_y_mm = (0.0, 0.0) if xy_offset is None else (float(xy_offset[0]), float(xy_offset[1]))
-	target_position = "front" if side == StorageModuleSide.FRONT else "back"
+	target_position = RotatePosition.FRONT if side == StorageModuleSide.FRONT else RotatePosition.BACK
 	s_value = 0 if side == StorageModuleSide.FRONT else 1
 	result = GripEdgeResult()
 	await tool._gs.safe_open()

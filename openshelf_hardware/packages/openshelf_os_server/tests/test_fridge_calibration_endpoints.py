@@ -7,7 +7,7 @@ from fastapi import FastAPI, HTTPException
 from httpx import ASGITransport, AsyncClient
 
 from openshelf_os.common import RootConfig
-from openshelf_os.config.models import Motor
+from openshelf_os.config.motor_models import Motor
 from openshelf_os.config.settings import DemoFridgeSettings
 import openshelf_os.fridge as fridge_module
 from openshelf_os.exceptions import MovementError

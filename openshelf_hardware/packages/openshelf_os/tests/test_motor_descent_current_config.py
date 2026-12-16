@@ -3,7 +3,7 @@
 import pytest
 from pydantic import ValidationError
 
-from openshelf_os.config.models import Motor
+from openshelf_os.config.motor_models import Motor
 
 Y_AXIS = {
     "motor_name": "y_axis",

@@ -13,6 +13,7 @@ from unittest.mock import AsyncMock
 import pytest
 from openshelf_os.common import AxisCoordinate
 from openshelf_os.config.models import Tool as ToolConfig
+from openshelf_os.config_migrations.runner import migrate_config
 from openshelf_os.exceptions import MovementError
 from openshelf_os.tool import Tool
 from pydantic import ValidationError
@@ -85,7 +86,8 @@ def stage_start(events):
 
 
 def test_the_hold_is_off_by_default_and_bounded():
-    tool = json.loads((FIXTURES / "lb4a-4-config.json").read_text())["robot"]["tool"]
+    config, _ = migrate_config(json.loads((FIXTURES / "lb4a-4-config.json").read_text()))
+    tool = config["robot"]["tool"]
 
     assert ToolConfig.model_validate(tool).place_retract_stage_hold_mm == 0.0
     held = {**tool, "place_retract_stage_hold_mm": 15}

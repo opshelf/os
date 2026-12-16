@@ -3,7 +3,7 @@ import hashlib
 from typing import Any, Literal, Optional
 from pydantic import BaseModel, Field, field_validator, model_validator
 
-from openshelf_os.config.models import Motor
+from openshelf_os.config.motor_models import Motor, MotorId, MotorName
 
 # Item and tray barcodes are arbitrary customer strings; the item and sizer columns are
 # VARCHAR(255), so the API and config schemas share that bound instead of a UPC-A shape.
@@ -223,9 +223,9 @@ class DemoFridgeSettings(BaseModel):
     @model_validator(mode="after")
     def validate_enabled_fridge(self) -> "DemoFridgeSettings":
         if self.motor is not None:
-            if self.motor.motor_name != "fridge_door":
+            if self.motor.motor_name != MotorName.FRIDGE_DOOR:
                 raise ValueError("demo.fridge.motor.motor_name must be 'fridge_door'")
-            if self.motor.motor_id != 20:
+            if self.motor.motor_id != MotorId.FRIDGE_DOOR:
                 raise ValueError("demo.fridge.motor.motor_id must be 20")
 
         if self.enabled is True and self.motor is None:

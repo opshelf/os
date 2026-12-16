@@ -109,7 +109,7 @@ async def test_recover_opens_the_gripper_before_the_tool_withdraws_and_homes_onl
         clear_motion_trip=lambda: None,
         retract_empty=AsyncMock(side_effect=lambda: order.append("retract")),
         reactivate_gripper=AsyncMock(side_effect=lambda reason: order.append(f"activate ({reason})")),
-        home=AsyncMock(side_effect=lambda **kwargs: order.append(f"home {kwargs['axes']}")),
+        home=AsyncMock(side_effect=lambda **kwargs: order.append(f"home {', '.join(kwargs['axes'])}")),
     )
     robot._io = SimpleNamespace(
         get_door_state=lambda: True,
@@ -120,7 +120,7 @@ async def test_recover_opens_the_gripper_before_the_tool_withdraws_and_homes_onl
     await robot.handle_command(RecoverCommand(axes=["y_axis"]))
 
     # The activation stroke runs with the fingers in free air, re-teaching a travel a power cut left wrong.
-    assert order == ["open fingers", "retract", "activate (recover)", "close door", "home ['y_axis']"]
+    assert order == ["open fingers", "retract", "activate (recover)", "close door", "home y_axis"]
 
 
 async def test_recover_refuses_without_touching_the_fingers_while_the_tool_may_hold_a_tray():

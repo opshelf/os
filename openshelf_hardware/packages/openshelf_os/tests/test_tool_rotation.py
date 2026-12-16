@@ -1,10 +1,15 @@
+import json
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
 
 from openshelf_os.common import AxisCoordinate
-from openshelf_os.exceptions import MovementError, RotationClearanceError
+from openshelf_os.config.motor_models import MotorName, RotateLoc, RotatePosition
+from openshelf_os.config.models import Tool as ToolConfig
+from openshelf_os.config_migrations.runner import migrate_config
+from openshelf_os.exceptions import ConfigError, MovementError, RotationClearanceError
 from openshelf_os.tool import (
     Tool,
 )
@@ -20,6 +25,10 @@ async def test_is_rotated_back_compares_motor_to_configured_back_angle() -> None
 
     tool.get_param.assert_awaited_once_with("ROTATION_BACK")
     tool.is_rotation_at_position.assert_awaited_once_with(184.0)
+
+
+def _motors(rotate_loc: RotateLoc = RotateLoc.NEITHER) -> SimpleNamespace:
+    return SimpleNamespace(by_name=lambda _name: SimpleNamespace(rotate_loc=rotate_loc))
 
 
 def _mock_stage_motor(
@@ -49,6 +58,7 @@ def _mock_x_motor(
 async def test_home_rotate_sequence_rehomes_x_verified_when_its_home_is_provisional() -> None:
     # Isolated init left X provisionally homed after rotate failed; a rotate-only home must verify it.
     tool = Tool.__new__(Tool)
+    tool._params = SimpleNamespace(motors=_motors())
     tool._mx = _mock_x_motor(position=300.0)
     tool._mx._is_homed = True
     tool._mx._is_home_provisional = True
@@ -66,6 +76,7 @@ async def test_home_rotate_sequence_rehomes_x_verified_when_its_home_is_provisio
 async def test_home_rotate_sequence_homes_unhomed_x_before_clearance_move() -> None:
     events: list[str] = []
     tool = Tool.__new__(Tool)
+    tool._params = SimpleNamespace(motors=_motors())
     tool._mx = _mock_x_motor(position=0.0)
     tool._mx._is_homed = False
     tool._mx._is_home_provisional = False
@@ -87,7 +98,18 @@ async def test_home_rotate_sequence_homes_unhomed_x_before_clearance_move() -> N
 
     await tool._home_rotate_sequence()
 
-    assert events == ["home_x:provisional", "x:200.0", "home_rotate", "x:0.0", "home_x"]
+    assert events == ["home_x:provisional", "x:75.0", "home_rotate", "x:0.0", "home_x"]
+
+
+@pytest.mark.asyncio
+async def test_x_travel_too_short_to_turn_is_refused_before_the_gantry_moves() -> None:
+    tool, events = _tool_for_place(x_mm=70.0)
+    tool._mx._params.lim = 149.0
+
+    with pytest.raises(ConfigError, match="X travel 0-149mm is too short to rotate 75mm from each end"):
+        await tool.move_facing(AxisCoordinate(x=70.0, y=0.0, s=1), RotatePosition.BACK)
+
+    assert events == []
 
 
 @pytest.mark.asyncio
@@ -109,6 +131,7 @@ async def test_rotate_to_position_restores_original_x_after_safe_edge_move() -> 
     rotate_motor.move_to_position = AsyncMock(side_effect=lambda position: events.append(f"rotate:{position}"))
 
     tool = Tool.__new__(Tool)
+    tool._params = SimpleNamespace(motors=_motors())
     tool._ms = None
     tool._mr = rotate_motor
     tool._mx = x_motor
@@ -118,10 +141,10 @@ async def test_rotate_to_position_restores_original_x_after_safe_edge_move() -> 
         'ROTATION_BACK': 184.0,
     }[name])
 
-    await tool.rotate_to_position("front")
+    await tool.rotate_to_position(RotatePosition.FRONT)
 
     assert events == [
-        "x_move:200.0",
+        "x_move:75.0",
         "rotate:4.0",
         "x_move:25.0",
     ]
@@ -161,7 +184,7 @@ async def test_rotate_to_position_refuses_unsafe_stage_clearance(
     }[name])
 
     with pytest.raises(MovementError, match=error):
-        await tool.rotate_to_position("front")
+        await tool.rotate_to_position(RotatePosition.FRONT)
 
     rotate_motor.move_to_position.assert_not_awaited()
     tool._handle_fault.assert_awaited_once()
@@ -192,7 +215,7 @@ async def test_rotate_to_position_refuses_unsafe_z_clearance() -> None:
     }[name])
 
     with pytest.raises(MovementError, match="z_axis=1.000mm exceeds maximum 0.500mm"):
-        await tool.rotate_to_position("front")
+        await tool.rotate_to_position(RotatePosition.FRONT)
 
     rotate_motor.move_to_position.assert_not_awaited()
     tool._handle_fault.assert_awaited_once()
@@ -207,7 +230,7 @@ def _tool_for_x_window_check(*, x_mm: float | None, is_homed: bool = True) -> tu
     tool._params = SimpleNamespace(parameters=SimpleNamespace(
         ROTATION_STAGE_MAX_EXTENSION_MM=0.5,
         ROTATION_Z_MAX_EXTENSION_MM=0.5,
-    ))
+    ), motors=_motors())
     tool._ms = None
     tool._mg = None
     tool._mr = rotate_motor
@@ -230,8 +253,8 @@ def _tool_for_x_window_check(*, x_mm: float | None, is_homed: bool = True) -> tu
 @pytest.mark.parametrize(
 	"x_mm, is_homed, error",
 	[
-		pytest.param(150.0, True, "outside the rotation window 200.0-750.0mm", id="near_min_end"),
-		pytest.param(800.0, True, "outside the rotation window 200.0-750.0mm", id="near_max_end"),
+		pytest.param(50.0, True, "outside the rotation window 75.0-875.0mm", id="near_min_end"),
+		pytest.param(900.0, True, "outside the rotation window 75.0-875.0mm", id="near_max_end"),
 		pytest.param(400.0, False, "x_axis is not homed", id="unhomed"),
 	],
 )
@@ -239,7 +262,7 @@ async def test_rotate_to_position_refuses_outside_the_x_window(x_mm: float, is_h
     tool, rotate_motor = _tool_for_x_window_check(x_mm=x_mm, is_homed=is_homed)
 
     with pytest.raises(MovementError, match=error):
-        await tool.rotate_to_position("front")
+        await tool.rotate_to_position(RotatePosition.FRONT)
 
     rotate_motor.move_to_position.assert_not_awaited()
     tool._handle_fault.assert_awaited_once()
@@ -392,9 +415,14 @@ async def test_home_rotate_sequence_refuses_extended_z_before_any_x_motion() -> 
 
 
 def _tool_for_place(
-    *, x_mm: float, rotate_deg: float = 4.0, stage_extension_enabled: bool = False, extended_mm: float = 0.0
+    *,
+    x_mm: float,
+    rotate_deg: float = 4.0,
+    stage_extension_enabled: bool = False,
+    extended_mm: float = 0.0,
+    rotate_loc: RotateLoc = RotateLoc.NEITHER,
 ) -> tuple[Tool, list[str]]:
-    """A tool on a 0-600 mm X axis (rotation window 200-400 mm) whose motions append to `events`."""
+    """A tool on a 0-600 mm X axis (rotation window 75-525 mm) whose motions append to `events`."""
     events: list[str] = []
     axes = {"x": x_mm, "rotate": rotate_deg, "stage": extended_mm, "z": extended_mm}
 
@@ -416,7 +444,7 @@ def _tool_for_place(
     tool._params = SimpleNamespace(parameters=SimpleNamespace(
         ROTATION_STAGE_MAX_EXTENSION_MM=0.5,
         ROTATION_Z_MAX_EXTENSION_MM=0.5,
-    ))
+    ), motors=_motors(rotate_loc))
     tool._mx = motor("x")
     tool._mx._params = SimpleNamespace(lim=600.0, lower_lim=0.0)
     tool._mr = motor("rotate")
@@ -462,11 +490,11 @@ async def test_place_turns_before_the_move_when_x_already_clears_the_uprights() 
 
 @pytest.mark.asyncio
 async def test_place_turns_at_the_nearest_window_edge_instead_of_returning_from_the_target() -> None:
-    tool, events = _tool_for_place(x_mm=520.0)
+    tool, events = _tool_for_place(x_mm=560.0)
 
     await tool.place(AxisCoordinate(x=550.0, y=100.0, s=1))
 
-    assert events == ["x:400.0", "rotate:184.0", "move:550.0", "retract"]
+    assert events == ["x:525.0", "rotate:184.0", "move:550.0", "retract"]
 
 
 @pytest.mark.asyncio
@@ -478,7 +506,7 @@ async def test_place_keeps_move_then_rotate_where_rotation_extends_the_stage() -
         side_effect=lambda: events.append("open_door")
     ))
 
-    assert events == ["move:550.0", "open_door", "x:400.0", "rotate:184.0", "x:550.0", "retract"]
+    assert events == ["move:550.0", "open_door", "x:525.0", "rotate:184.0", "x:550.0", "retract"]
 
 
 @pytest.mark.asyncio
@@ -515,7 +543,7 @@ async def test_gripper_probe_turns_at_the_window_edge_nearest_a_low_x_start(monk
 
     await grip_edge.probe_cell(tool, AxisCoordinate(x=50.0, y=100.0, s=1, z_offset=12.0))
 
-    assert events == ["x:200.0", "rotate:184.0", "move:50.0"]
+    assert events == ["x:75.0", "rotate:184.0", "move:50.0"]
 
 
 @pytest.mark.asyncio
@@ -552,7 +580,7 @@ async def test_unhomed_x_refuses_rotation_as_a_clearance_refusal() -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("x_mm", [200.0, 475.0, 750.0])
+@pytest.mark.parametrize("x_mm", [75.0, 475.0, 875.0])
 async def test_manual_rotate_trusts_an_unhomed_x_inside_the_window_without_moving_it(x_mm: float) -> None:
     # An X crash leaves X unhomed; the engineer jogs X into the window and straightens the tool.
     tool, _ = _tool_for_x_window_check(x_mm=x_mm, is_homed=False)
@@ -565,15 +593,15 @@ async def test_manual_rotate_trusts_an_unhomed_x_inside_the_window_without_movin
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("x_mm", [0.0, 150.0, 800.0])
+@pytest.mark.parametrize("x_mm", [0.0, 50.0, 900.0])
 async def test_manual_rotate_refuses_an_unhomed_x_outside_the_window_without_moving_it(x_mm: float) -> None:
     # After a power cycle an unhomed X reads 0 wherever it stands, so it is never driven on that reading.
     tool, _ = _tool_for_x_window_check(x_mm=x_mm, is_homed=False)
     del tool.ensure_safe_rotation_x_position
 
-    with pytest.raises(RotationClearanceError, match="outside the rotation window 200.0-750.0mm"):
+    with pytest.raises(RotationClearanceError, match="outside the rotation window 75.0-875.0mm"):
         await tool.ensure_safe_rotation_x_position(allow_unhomed_x=True)
-    with pytest.raises(RotationClearanceError, match="outside the rotation window 200.0-750.0mm"):
+    with pytest.raises(RotationClearanceError, match="outside the rotation window 75.0-875.0mm"):
         await tool.ensure_safe_rotation_stage_extension(allow_unhomed_x=True)
 
     tool._mx.move_to_position.assert_not_awaited()
@@ -585,3 +613,125 @@ async def test_rotation_clearance_still_requires_a_homed_x_by_default() -> None:
 
     with pytest.raises(RotationClearanceError, match="x_axis is not homed"):
         await tool.ensure_safe_rotation_stage_extension()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "rotate_loc, rotate_x_mm",
+    [(RotateLoc.NEAR, 75.0), (RotateLoc.FAR, 525.0)],
+)
+async def test_rotate_loc_turns_at_its_end_though_x_and_the_target_are_inside_the_window(
+    rotate_loc: RotateLoc, rotate_x_mm: float
+) -> None:
+    tool, events = _tool_for_place(x_mm=300.0, extended_mm=10.0, rotate_loc=rotate_loc)
+
+    await tool.place(AxisCoordinate(x=350.0, y=100.0, s=1))
+
+    assert events == ["retract", f"x:{rotate_x_mm}", "rotate:184.0", "move:350.0", "retract"]
+
+
+@pytest.mark.asyncio
+async def test_rotate_loc_leaves_a_tool_already_facing_the_cell_on_its_direct_path() -> None:
+    tool, events = _tool_for_place(x_mm=300.0, rotate_deg=184.0, rotate_loc=RotateLoc.NEAR)
+
+    await tool.place(AxisCoordinate(x=350.0, y=100.0, s=1))
+
+    assert events == ["move:350.0", "retract"]
+
+
+@pytest.mark.asyncio
+async def test_rotate_loc_refuses_to_drag_an_extended_tool_to_the_turn() -> None:
+    # A manual turn with the tool out in a cell: X now leaves from anywhere, not just the ends.
+    tool, events = _tool_for_place(x_mm=300.0, extended_mm=10.0, rotate_loc=RotateLoc.NEAR)
+
+    with pytest.raises(RotationClearanceError, match="stage=10.000mm exceeds maximum"):
+        await tool.ensure_safe_rotation_x_position(allow_unhomed_x=True)
+
+    assert events == []
+
+
+@pytest.mark.asyncio
+async def test_rotate_loc_refuses_a_turn_elsewhere_in_the_window() -> None:
+    tool, _ = _tool_for_place(x_mm=300.0, rotate_loc=RotateLoc.NEAR)
+
+    with pytest.raises(RotationClearanceError, match="x_axis=300.000mm is outside the rotation window 75.0-75.0mm"):
+        await tool.ensure_safe_rotation_stage_extension()
+
+    tool._mx._is_homed = False
+    with pytest.raises(RotationClearanceError, match="unhomed x_axis=300.000mm"):
+        await tool.ensure_safe_rotation_x_position(allow_unhomed_x=True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("rotate_loc, edge", [("near", "min"), ("far", "max")])
+async def test_rotate_loc_in_the_config_file_sets_where_the_tool_turns(rotate_loc: str, edge: str) -> None:
+    # The other tests fake the motors list; this one takes rotate_loc and X's travel from a
+    # machine's config, so a setting that never reaches the tool is caught.
+    fixture = Path(__file__).parent / "fixtures" / "lb4a-4-config.json"
+    raw, _ = migrate_config(json.loads(fixture.read_text()))
+    motors = {motor["motor_name"]: motor for motor in raw["robot"]["tool"]["motors"]}
+    motors["rotate"]["rotate_loc"] = rotate_loc
+    config = ToolConfig.model_validate(raw["robot"]["tool"])
+    tool, events = _tool_for_place(x_mm=300.0)
+    tool._params = config
+    tool._mx._params = config.motors.by_name(MotorName.X_AXIS)
+    x = motors["x_axis"]
+    turn_x_mm = float(x.get("lower_lim", 0) + 75 if edge == "min" else x["lim"] - 75)
+
+    await tool.move_facing(AxisCoordinate(x=350.0, y=100.0, s=1), RotatePosition.BACK)
+
+    assert events == [f"x:{turn_x_mm}", "rotate:184.0", "move:350.0"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("rotate_loc, rotate_x_mm", [(RotateLoc.NEAR, 75.0), (RotateLoc.FAR, 525.0)])
+async def test_rotate_loc_opens_the_door_before_a_turn_that_extends_the_stage(
+    rotate_loc: RotateLoc, rotate_x_mm: float
+) -> None:
+    tool, events = _tool_for_place(x_mm=300.0, stage_extension_enabled=True, rotate_loc=rotate_loc)
+
+    await tool.place(AxisCoordinate(x=350.0, y=100.0, s=1), before_approach=AsyncMock(
+        side_effect=lambda: events.append("open_door")
+    ))
+
+    assert events == ["move:350.0", "open_door", f"x:{rotate_x_mm}", "rotate:184.0", "x:350.0", "retract"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "x_mm, target_mm, rotate_x_mm",
+    [
+        pytest.param(200.0, 500.0, 525.0, id="far_is_shorter_though_x_is_nearer_near"),
+        pytest.param(400.0, 100.0, 75.0, id="near_is_shorter_though_x_is_nearer_far"),
+        pytest.param(60.0, 550.0, 75.0, id="equal_trips_turn_at_the_closer_end"),
+    ],
+)
+async def test_rotate_loc_either_turns_where_the_whole_trip_is_shortest(
+    x_mm: float, target_mm: float, rotate_x_mm: float
+) -> None:
+    tool, events = _tool_for_place(x_mm=x_mm, rotate_loc=RotateLoc.EITHER)
+
+    await tool.place(AxisCoordinate(x=target_mm, y=100.0, s=1))
+
+    assert events == [f"x:{rotate_x_mm}", "rotate:184.0", f"move:{target_mm}", "retract"]
+
+
+@pytest.mark.asyncio
+async def test_rotate_loc_either_turns_at_the_closer_end_when_x_comes_back() -> None:
+    tool, events = _tool_for_place(x_mm=310.0, rotate_loc=RotateLoc.EITHER)
+
+    await tool.rotate_to_position(RotatePosition.BACK)
+
+    assert events == ["x:525.0", "rotate:184.0", "x:310.0"]
+
+
+@pytest.mark.asyncio
+async def test_rotate_loc_either_refuses_a_turn_between_the_ends() -> None:
+    tool, _ = _tool_for_place(x_mm=310.0, rotate_loc=RotateLoc.EITHER)
+
+    with pytest.raises(RotationClearanceError, match="x_axis=310.000mm is outside the rotation window 525.0-525.0mm"):
+        await tool.ensure_safe_rotation_stage_extension()
+
+    tool._mx._is_homed = False
+    with pytest.raises(RotationClearanceError, match="unhomed x_axis=310.000mm"):
+        await tool.ensure_safe_rotation_x_position(allow_unhomed_x=True)

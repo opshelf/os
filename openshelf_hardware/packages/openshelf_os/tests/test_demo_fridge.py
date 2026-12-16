@@ -157,7 +157,7 @@ def test_calibration_only_fridge_validates_saved_door_positions() -> None:
             "motor_name must be 'fridge_door'",
         ),
         (
-            lambda data: data["demo"]["fridge"]["motor"].update(motor_id=19),
+            lambda data: data["demo"]["fridge"]["motor"].update(motor_id=31),
             "motor_id must be 20",
         ),
         (

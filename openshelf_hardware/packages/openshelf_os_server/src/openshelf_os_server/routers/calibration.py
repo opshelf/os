@@ -17,6 +17,7 @@ from openshelf_os_server.sse import EventSourceResponse
 
 from openshelf_os.common import AxisCoordinate
 from openshelf_os.common import Parameters
+from openshelf_os.config.motor_models import MotorName, RotatePosition
 from openshelf_os.config.settings import DemoFridgeDoorPositionsSettings
 from openshelf_os.exceptions import FridgeSafetyError
 from openshelf_os.tool import TOOL_AXES, require_grip
@@ -450,8 +451,8 @@ def _clear_matching_tool_motor_crash_state(worker, axes: list[str]) -> None:
 	reason = getattr(worker, "_crash_reason", None)
 	tool = worker._robot._tool
 	axis_to_motors = {
-		"stage": tool._ms,
-		"z_axis": tool._mg,
+		MotorName.STAGE: tool._ms,
+		MotorName.Z_AXIS: tool._mg,
 	}
 
 	for axis in axes:
@@ -510,7 +511,7 @@ async def _open_iobox_door_or_raise(worker, io, action_code: str) -> None:
 		logger.warning("IO door open refused", exc_info=e)
 		raise api_error(status.HTTP_409_CONFLICT, "io_door_tool_not_retracted") from e
 	except (IOBoxError, MotorError, HardwareMotorError) as e:
-		await _raise_motor_error(worker, action_code, e, axes=["door"])
+		await _raise_motor_error(worker, action_code, e, axes=[MotorName.DOOR])
 
 
 async def _retract_tool_for_move(
@@ -829,7 +830,7 @@ async def _move_tool_to_coordinate(
 	try:
 		async with manual_motion_guard("calibration_move", worker=worker):
 			await _clear_motors_for_move(tool, gantry=True, gripper=True, stage=True, rotation=True)
-			await tool.move_facing(coord, "front" if coord.s == 0 else "back")
+			await tool.move_facing(coord, RotatePosition.FRONT if coord.s == 0 else RotatePosition.BACK)
 
 			if tool._mg is not None:
 				grip_ext = await tool.get_param("Z_EXTENSION_PLACE")
@@ -893,7 +894,7 @@ def _get_stage_limit(tool) -> float:
 
 def _get_stage_limit_from_config(config) -> Optional[float]:
 	try:
-		stage_motor = config.robot.tool.motors.by_name("stage")
+		stage_motor = config.robot.tool.motors.by_name(MotorName.STAGE)
 	except KeyError:
 		return None
 	return stage_motor.lim
@@ -1335,9 +1336,9 @@ async def jog_axis(request: JogRequest) -> PositionResponse:
 			await _raise_motor_error(worker, "axis_jog_failed", e)
 		axes: Optional[list[str]] = None
 		if request.axis == "z":
-			axes = ["z_axis"]
+			axes = [MotorName.Z_AXIS]
 		elif request.axis == "stage":
-			axes = ["stage"]
+			axes = [MotorName.STAGE]
 		await _raise_motor_error(worker, "axis_jog_failed", e, axes=axes)
 	except ToolError as e:
 		# A motor abort check (motion invariant, grip latch) raises unwrapped: classify it so only
@@ -1478,7 +1479,7 @@ async def grip_probe(request: GripProbeRequest) -> list[GripProbePoint]:
 		)
 
 	tool = worker._robot._tool
-	target_position: Literal["front", "back"] = "front" if coordinate.s == 0 else "back"
+	target_position = RotatePosition.FRONT if coordinate.s == 0 else RotatePosition.BACK
 	points: list[GripProbePoint] = []
 
 	async with manual_motion_guard("calibration_grip_probe", worker=worker):
@@ -1975,10 +1976,10 @@ async def home_tool_motors() -> CalibrationStatusResponse:
 			await tool._ms.home()
 			await tool._mg.home()
 	except (MotorError, HardwareMotorError) as e:
-		await _raise_motor_error(worker, "tool_motors_home_failed", e, axes=["stage", "z_axis"])
+		await _raise_motor_error(worker, "tool_motors_home_failed", e, axes=[MotorName.STAGE, MotorName.Z_AXIS])
 
-	worker.clear_needs_home_axes(["stage", "z_axis"])
-	_clear_matching_tool_motor_crash_state(worker, ["stage", "z_axis"])
+	worker.clear_needs_home_axes([MotorName.STAGE, MotorName.Z_AXIS])
+	_clear_matching_tool_motor_crash_state(worker, [MotorName.STAGE, MotorName.Z_AXIS])
 	await worker.get_status_snapshot(force_refresh=True)
 
 	return CalibrationStatusResponse(
@@ -2129,8 +2130,8 @@ def _is_uncalibrated_pickup(x: float, y: float) -> bool:
 	return int(x) == 0 and int(y) == 0
 
 
-def _get_tool_motor_limits(tool, config, motor_name: Literal["x_axis", "y_axis"]) -> tuple[float, float] | None:
-	motor = getattr(tool, "_mx" if motor_name == "x_axis" else "_my", None)
+def _get_tool_motor_limits(tool, config, motor_name: MotorName) -> tuple[float, float] | None:
+	motor = getattr(tool, "_mx" if motor_name == MotorName.X_AXIS else "_my", None)
 	params = getattr(motor, "_params", None)
 	if params is not None and hasattr(params, "lim"):
 		return (float(getattr(params, "lower_lim", 0.0)), float(params.lim))
@@ -2174,8 +2175,8 @@ def _validate_iobox_pickup_positions(
 	multi_item_x: float | None = None,
 	multi_item_y: float | None = None,
 ) -> None:
-	x_limits = _get_tool_motor_limits(tool, config, "x_axis")
-	y_limits = _get_tool_motor_limits(tool, config, "y_axis")
+	x_limits = _get_tool_motor_limits(tool, config, MotorName.X_AXIS)
+	y_limits = _get_tool_motor_limits(tool, config, MotorName.Y_AXIS)
 
 	low_zero = _is_uncalibrated_pickup(pickup_low_x, pickup_low_y)
 	high_zero = _is_uncalibrated_pickup(pickup_high_x, pickup_high_y)
@@ -2193,7 +2194,7 @@ def _validate_iobox_pickup_positions(
 
 def _get_iobox_door_config(config):
 	try:
-		return config.robot.io.motors.by_name("door")
+		return config.robot.io.motors.by_name(MotorName.DOOR)
 	except KeyError as exc:
 		raise api_error(status.HTTP_503_SERVICE_UNAVAILABLE, "motor_not_configured", "") from exc
 
@@ -2315,7 +2316,7 @@ async def save_iobox_door_position(request: IOBoxDoorPositionRequest):
 
 	motors = config.robot.io.motors.root
 	for index, motor_config in enumerate(motors):
-		if motor_config.motor_name == "door":
+		if motor_config.motor_name == MotorName.DOOR:
 			motors[index] = updated_door_config
 			break
 
@@ -2413,9 +2414,9 @@ async def move_to_iobox_position(position: IOBoxPositionName) -> IOBoxPositionRe
 		try:
 			await _refuse_latched_alarms(tool)
 			await _retract_tool_for_move(tool, worker)
-			await tool.rotate_to_position("front", restore_x=False)
+			await tool.rotate_to_position(RotatePosition.FRONT, next_x_mm=float(x))
 		except (MotorError, HardwareMotorError) as e:
-			await _raise_motor_error(worker, "robot_move_to_iobox_failed", e, axes=["rotate"])
+			await _raise_motor_error(worker, "robot_move_to_iobox_failed", e, axes=[MotorName.ROTATE])
 
 		await _open_iobox_door_or_raise(worker, io, "robot_move_to_iobox_failed")
 
@@ -2515,9 +2516,9 @@ async def jog_iobox_axis(request: IOBoxJogRequest) -> IOBoxPositionResponse:
 			await _raise_motor_error(worker, "iobox_axis_jog_failed", e)
 		axes: Optional[list[str]] = None
 		if request.axis == "z":
-			axes = ["z_axis"]
+			axes = [MotorName.Z_AXIS]
 		elif request.axis == "stage":
-			axes = ["stage"]
+			axes = [MotorName.STAGE]
 		await _raise_motor_error(worker, "iobox_axis_jog_failed", e, axes=axes)
 	except ToolError as e:
 		await _raise_motor_error(worker, "iobox_axis_jog_failed", e)
@@ -2585,7 +2586,7 @@ async def test_iobox_sequence(with_gripper: bool = False):
 		try:
 			await _refuse_latched_alarms(tool)
 			await _retract_tool_for_move(tool, worker)
-			await tool.rotate_to_position("front", restore_x=False)
+			await tool.rotate_to_position(RotatePosition.FRONT, next_x_mm=float(iobox_current.pickup_low_x))
 		except (MotorError, HardwareMotorError) as e:
 			await _raise_motor_error(worker, "iobox_test_failed", e)
 
@@ -2661,7 +2662,7 @@ async def test_iobox_multi_item_cycle():
 		try:
 			await _refuse_latched_alarms(tool)
 			await _retract_tool_for_move(tool, worker)
-			await tool.rotate_to_position("front", restore_x=False)
+			await tool.rotate_to_position(RotatePosition.FRONT, next_x_mm=float(iobox_current.multi_item_x))
 		except (MotorError, HardwareMotorError) as e:
 			await _raise_motor_error(worker, "iobox_multi_item_test_failed", e)
 
@@ -2757,8 +2758,8 @@ async def save_iobox_calibration(request: IOBoxSaveRequest):
 			await worker._robot._io.home_door()
 		except Exception as e:
 			worker.clear_needs_home_after_homing(homed_axes)
-			await _raise_motor_error(worker, "door_control_failed", e, axes=["door"])
-		homed_axes.append("door")
+			await _raise_motor_error(worker, "door_control_failed", e, axes=[MotorName.DOOR])
+		homed_axes.append(MotorName.DOOR)
 
 		_iobox_current = _round_iobox_position(
 			IOBoxPositionResponse(
@@ -3016,7 +3017,7 @@ async def move_fridge_door_for_calibration(request: FridgeDoorMoveRequest):
 		logger.warning("Fridge door move refused", exc_info=exc)
 		raise api_error(status.HTTP_409_CONFLICT, "tool_not_retracted", "") from exc
 	except (MotorError, HardwareMotorError) as exc:
-		await _raise_motor_error(worker, "fridge_door_move_failed", exc, axes=["fridge_door"])
+		await _raise_motor_error(worker, "fridge_door_move_failed", exc, axes=[MotorName.FRIDGE_DOOR])
 	except ToolError as exc:
 		# The pre-door tool retract failed: the tool axes lost their position, not the door.
 		await _raise_motor_error(worker, "fridge_door_move_failed", exc)
