@@ -30,9 +30,10 @@ import httpx
 from pydantic import BaseModel, Field, field_validator, model_validator
 from sqlalchemy import delete, select, text
 
+from openshelf_os.config.motor_models import RotateLoc, XRotation
+from openshelf_os.exceptions import ConfigError
 from openshelf_os.operating_mode import OperatingMode
 from openshelf_os.robot.core import DEMO_MAP_MISSING_SUFFIX
-from openshelf_os.tool import ROTATION_SAFE_X_MARGIN_MM
 from openshelf_os_server.core import robot as robot_core
 from openshelf_os_server.core.auth import AuthService
 from openshelf_os_server.core.robot import get_robot_worker
@@ -857,8 +858,9 @@ class CycleTestRunner:
 		"""The travel ends of the selected motors, or None after recording why they are missing.
 
 		Only selected motors are looked up, so a motor this machine lacks can be left out. X stays
-		inside the rotation window so the rotate move never has to shift X on its own, and Y stays
-		between the lowest and highest calibrated cells, heights the robot already visits.
+		inside the rotation window, so with rotate_loc "neither" the rotate move never has to shift X
+		on its own (any other rotate_loc sends X to its set end first), and Y stays between the lowest
+		and highest calibrated cells, heights the robot already visits.
 		"""
 		selected = self.config.motors
 		plan: MotionPlan = {}
@@ -866,10 +868,17 @@ class CycleTestRunner:
 			robot = get_root_config().robot
 			if "x_axis" in selected:
 				x_motor = robot.tool.motors.by_name("x_axis")
-				x_low = float(x_motor.lower_lim) + ROTATION_SAFE_X_MARGIN_MM
-				x_high = float(x_motor.lim) - ROTATION_SAFE_X_MARGIN_MM
+				no_room = f"X travel {x_motor.lower_lim}-{x_motor.lim} mm leaves no room inside the rotation window"
+				try:
+					x_low, x_high = XRotation(
+						lower_lim_mm=float(x_motor.lower_lim), lim_mm=float(x_motor.lim)
+					).rotation_range(RotateLoc.NEITHER)
+				except ConfigError as exc:
+					logger.warning("motion cycle test X travel is too short (correlation_id=%s)", self.ref, exc_info=exc)
+					self.log(no_room)
+					return None
 				if x_high <= x_low:
-					self.log(f"X travel {x_motor.lower_lim}-{x_motor.lim} mm leaves no room inside the rotation window")
+					self.log(no_room)
 					return None
 				plan["x_axis"] = (x_low, x_high)
 			if "y_axis" in selected:
