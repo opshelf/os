@@ -10,11 +10,11 @@ import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
-import hardware.motion_log
+import hardware.motors.motion_log
 import pytest
 from hardware.exceptions import ModbusError
-from hardware.motor import Motor
-from hardware.servo import GripState, Servo
+from hardware.motors.motor import Motor
+from hardware.motors.servo import GripState, Servo
 from openshelf_os import grip_telemetry
 from openshelf_os.common import AxisCoordinate
 from openshelf_os.correlation import correlation_id_var
@@ -58,13 +58,13 @@ class Capture:
 
 @pytest.fixture(autouse=True)
 def telemetry_enabled(monkeypatch) -> None:
-    monkeypatch.setattr(hardware.motion_log, "ENABLED", True)
+    monkeypatch.setattr(hardware.motors.motion_log, "ENABLED", True)
 
 
 @pytest.fixture
 def motion_log(monkeypatch) -> Capture:
     capture = Capture()
-    monkeypatch.setattr(hardware.motion_log, "MOTION_LOG", capture)
+    monkeypatch.setattr(hardware.motors.motion_log, "MOTION_LOG", capture)
     return capture
 
 
@@ -332,7 +332,7 @@ async def test_a_pick_grip_adds_six_bounded_drive_reads_and_low_rate_retract_sam
 async def test_telemetry_off_a_pick_and_place_read_what_the_checks_need_and_record_nothing(
     motion_log, monkeypatch, caplog
 ):
-    monkeypatch.setattr(hardware.motion_log, "ENABLED", False)
+    monkeypatch.setattr(hardware.motors.motion_log, "ENABLED", False)
     # The tray re-seats before the retract check: that check, the place arrival check and their
     # warnings do not depend on telemetry.
     bus = ToolBus(
@@ -371,7 +371,7 @@ async def test_telemetry_failures_leave_the_pick_untouched(monkeypatch):
         raise RuntimeError("disk gone")
 
     monkeypatch.setattr(
-        hardware.motion_log, "MOTION_LOG", SimpleNamespace(write=broken_write)
+        hardware.motors.motion_log, "MOTION_LOG", SimpleNamespace(write=broken_write)
     )
 
     await tool.pick(COORD)

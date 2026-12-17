@@ -151,7 +151,7 @@ async def test_run_session_cancel_homes_via_abort_without_needs_home() -> None:
 async def test_abort_during_grip_probe_with_contact_left_flags_needs_home() -> None:
     """The abort cancels the probe while the fingers are in a tray hole and still touch it after
     the close: the session must end failed with needs_home, never stuck cancelling."""
-    from hardware.servo import GripState
+    from hardware.motors.servo import GripState
     from openshelf_os.common import AxisCoordinate
     from openshelf_os.laser_calibration.grip_edge import probe_grip_at
     from openshelf_os.tool import Tool

@@ -17,8 +17,8 @@ from collections import deque
 from collections.abc import Callable
 from typing import Any
 
-from hardware import motion_log
-from hardware.servo import GripObject, GripState
+from hardware.motors import motion_log
+from hardware.motors.servo import GripObject, GripState
 
 from openshelf_os.correlation import correlation_id_var
 

@@ -35,3 +35,4 @@ docs/
 
 # Agent instruction files and local agent settings.
 .pi/*
+iobox

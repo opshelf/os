@@ -9,7 +9,7 @@ BASE = pathlib.Path(__file__).resolve()
 sys.path.insert(0, str(BASE.parents[1] / "src"))
 sys.path.insert(0, str(BASE.parents[3] / "packages" / "hardware" / "src"))
 
-from hardware.motor import FollowingErrorSample
+from hardware.motors.motor import FollowingErrorSample
 from openshelf_os.robot.y_descent_trial import _PauseAt, peak_following_error
 
 # 10000 ppr command pulses and 4000 cpr encoder counts at 40 mm/rev.

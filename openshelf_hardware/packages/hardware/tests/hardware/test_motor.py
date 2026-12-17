@@ -6,11 +6,10 @@ import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, call
 
-import hardware.motion_log
-import hardware.motion_start
-import hardware.servo
+import hardware.motors.motion_log
+import hardware.motors.motion_start
+import hardware.motors.servo
 import pytest
-from hardware import motor_helpers
 from hardware.curtain import MotionSafetyInterlock
 from hardware.exceptions import (
     ModbusError,
@@ -20,7 +19,8 @@ from hardware.exceptions import (
     MotorLimitError,
     MotorSafetyStopError,
 )
-from hardware.motor import (
+from hardware.motors import motor_helpers
+from hardware.motors.motor import (
     BRAKE_RELEASE_MARGIN_S,
     MotionAlarmState,
     MotionFaultState,
@@ -29,7 +29,7 @@ from hardware.motor import (
     Motor,
     MotorStatus,
 )
-from hardware.servo import GripObject, Servo
+from hardware.motors.servo import GripObject, Servo
 
 
 def make_motor_params(**overrides):
@@ -125,7 +125,7 @@ async def test_servo_ignores_stale_result_until_motion_seen(mock_controller):
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("position", "gripped"),
-    [(0x13, True), (0x20 + hardware.servo.GRIP_POSITION_MARGIN, True), (0x90, False)],
+    [(0x13, True), (0x20 + hardware.motors.servo.GRIP_POSITION_MARGIN, True), (0x90, False)],
 )
 async def test_servo_drop_flag_is_a_reseated_grip_only_within_the_grip_window(
     mock_controller, position, gripped
@@ -142,13 +142,13 @@ async def test_servo_drop_flag_is_a_reseated_grip_only_within_the_grip_window(
     "status", [0xF3, 0x33], ids=["none_with_drop", "moving_with_drop"]
 )
 def test_a_drop_without_contact_is_no_grip(status):
-    state = hardware.servo.GripState(status, 0, 0x13, 0x32, open_position=0x20)
+    state = hardware.motors.servo.GripState(status, 0, 0x13, 0x32, open_position=0x20)
 
     assert state.dropped and not state.gripped and not state.reseated
 
 
 def test_a_grip_without_drop_is_not_reseated():
-    state = hardware.servo.GripState(0x71, 0, 0x13, 0x32, open_position=0x20)
+    state = hardware.motors.servo.GripState(0x71, 0, 0x13, 0x32, open_position=0x20)
 
     assert state.gripped and not state.reseated
 
@@ -345,7 +345,7 @@ async def test_concurrent_starts_on_different_drives_land_the_start_gap_apart(
 
     assert len(started_at) == 3
     gaps = [later - earlier for earlier, later in itertools.pairwise(started_at)]
-    assert min(gaps) >= hardware.motion_start.MIN_START_GAP_S
+    assert min(gaps) >= hardware.motors.motion_start.MIN_START_GAP_S
 
 
 @pytest.mark.asyncio
@@ -354,18 +354,18 @@ async def test_a_heavy_axis_waits_out_another_heavy_axis_ramp_without_holding_up
 ):
     # X and Y accelerating together stack their late-ramp peaks on the one 24 V input; the
     # stage starting meanwhile must not queue behind Y's wait.
-    monkeypatch.setattr(hardware.motion_start, "MAX_RAMP_HOLD_S", 0.1)
+    monkeypatch.setattr(hardware.motors.motion_start, "MAX_RAMP_HOLD_S", 0.1)
     started_at: dict[str, float] = {}
 
     async def start(source: str, ramp_s: float | None) -> None:
-        async with hardware.motion_start.start_slot(source, ramp_s):
+        async with hardware.motors.motion_start.start_slot(source, ramp_s):
             started_at[source] = time.monotonic()
 
     await start("x_axis", 10.0)  # a ramp far longer than the cap
     await asyncio.gather(start("y_axis", 0.05), start("stage", 10.0))
 
     held_s = started_at["y_axis"] - started_at["x_axis"]
-    assert hardware.motion_start.MAX_RAMP_HOLD_S <= held_s < 0.5
+    assert hardware.motors.motion_start.MAX_RAMP_HOLD_S <= held_s < 0.5
     assert started_at["stage"] - started_at["x_axis"] < 0.05
 
 
@@ -639,8 +639,8 @@ async def test_the_enable_waits_the_configured_brake_release(mock_controller):
 async def test_enable_after_disable_waits_out_brake_engagement(
     mock_controller, monkeypatch
 ):
-    monkeypatch.setattr("hardware.motor.DISABLE_CONFIRM_MARGIN_S", 0.0)
-    monkeypatch.setattr("hardware.motor.BRAKE_RELEASE_MARGIN_S", 0.0)
+    monkeypatch.setattr("hardware.motors.motor.DISABLE_CONFIRM_MARGIN_S", 0.0)
+    monkeypatch.setattr("hardware.motors.motor.BRAKE_RELEASE_MARGIN_S", 0.0)
     motor = Motor(
         mock_controller,
         make_motor_params(
@@ -663,7 +663,7 @@ async def test_enable_after_disable_waits_out_brake_engagement(
 async def test_move_is_refused_when_the_drive_never_reports_enabled(
     mock_controller, monkeypatch
 ):
-    monkeypatch.setattr("hardware.motor.ENABLE_CONFIRM_TIMEOUT_S", 0.05)
+    monkeypatch.setattr("hardware.motors.motor.ENABLE_CONFIRM_TIMEOUT_S", 0.05)
     motor = Motor(
         mock_controller,
         make_motor_params(
@@ -974,7 +974,7 @@ async def test_home_fails_when_the_limit_input_never_engages(
     mock_controller, monkeypatch
 ):
     # The module constant, not real time, drives the poll timeout.
-    monkeypatch.setattr("hardware.motor.HOME_LIMIT_VERIFY_TIMEOUT_S", 0.0)
+    monkeypatch.setattr("hardware.motors.motor.HOME_LIMIT_VERIFY_TIMEOUT_S", 0.0)
     limit_input = SimpleNamespace(name="x_lim_min", read=lambda: False)
     motor = Motor(mock_controller, make_motor_params(), home_limit_input=limit_input)
     motor.clear_alarm = AsyncMock()
@@ -1022,7 +1022,7 @@ async def test_home_parked_on_a_blocked_interlock_logs_while_it_waits(
 ):
     # lb4a-9 2026-11-30: a debug z home parked here for 17 minutes holding the manual-motion lock,
     # and nothing in the log said so. The wait line must appear while it is parked, not after.
-    caplog.set_level(logging.INFO, logger="hardware.motor")
+    caplog.set_level(logging.INFO, logger="hardware.motors.motor")
     motor = _limit_checked_home_motor(mock_controller, AsyncMock())
     motor._params.motor_name = "z_axis"
     motor._home_limit_input = SimpleNamespace(name="z_lim_min", read=lambda: True)
@@ -1703,7 +1703,7 @@ async def test_provisional_home_of_an_unhomed_axis_skips_the_guard_and_the_limit
 ):
     # Rotate homing needs X coordinates even when the tool angle holds X off its switch;
     # without this an unhomed X and a rotated tool block each other for good.
-    monkeypatch.setattr("hardware.motor.HOME_LIMIT_VERIFY_TIMEOUT_S", 0.0)
+    monkeypatch.setattr("hardware.motors.motor.HOME_LIMIT_VERIFY_TIMEOUT_S", 0.0)
     guard = AsyncMock(side_effect=RuntimeError("tool rotated"))
     motor = _limit_checked_home_motor(mock_controller, guard)
 
@@ -1794,7 +1794,7 @@ async def test_y_axis_home_zeroes_only_after_clearing_the_trip(mock_controller):
 async def test_y_axis_home_fails_when_the_drive_drops_the_zero(
     mock_controller, monkeypatch
 ):
-    monkeypatch.setattr("hardware.motor.ZERO_SETTLE_TIMEOUT_S", 0.0)
+    monkeypatch.setattr("hardware.motors.motor.ZERO_SETTLE_TIMEOUT_S", 0.0)
     motor = y_home_motor(mock_controller)
     echo_registers(mock_controller, {0x0159: 0x24, 0x602D: 2500})
 
@@ -1953,7 +1953,7 @@ async def test_servo_grip_force_configures_preset_1_and_refuses_out_of_range(
 ):
     """Grip force writes only preset 1 (0x03EC) while keeping release (0x03EE) at 0x80;
     zero or >0xFF force is rejected before writing to the drive."""
-    monkeypatch.setattr(hardware.servo, "DEACTIVATE_HOLD_S", 0)
+    monkeypatch.setattr(hardware.motors.servo, "DEACTIVATE_HOLD_S", 0)
     mock_controller.read_holding_register_block = AsyncMock(
         return_value=(0xF1, 0xFD << 8, 0)
     )
@@ -1987,7 +1987,7 @@ async def test_servo_configure_reactivates_an_activated_gripper_before_its_prese
 ):
     """A gripper that kept its power since a bad activation keeps the wrong finger travel it
     learned (lb4a-9, 2026-12-12), so configure always re-runs the 0 -> 1 activation."""
-    monkeypatch.setattr(hardware.servo, "DEACTIVATE_HOLD_S", 0)
+    monkeypatch.setattr(hardware.motors.servo, "DEACTIVATE_HOLD_S", 0)
     mock_controller.read_holding_register_block = AsyncMock(
         side_effect=[
             (0xF1, (0xFC << 8) | 0x04, 0),  # activated, fault-free, retracted
@@ -1998,7 +1998,7 @@ async def test_servo_configure_reactivates_an_activated_gripper_before_its_prese
     )
     servo = Servo(mock_controller)
 
-    with caplog.at_level(logging.INFO, logger="hardware.servo"):
+    with caplog.at_level(logging.INFO, logger="hardware.motors.servo"):
         await servo.configure("recover")
 
     calls = mock_controller.write_single_register.await_args_list
@@ -2895,7 +2895,7 @@ async def test_a_failing_motion_log_write_still_stops_an_axis_whose_monitoring_f
 async def test_telemetry_off_configure_and_alarm_reset_read_no_diagnostics(
     mock_controller, monkeypatch, motion_log_stays_out_of_the_runtime_data_dir
 ):
-    monkeypatch.setattr(hardware.motion_log, "ENABLED", False)
+    monkeypatch.setattr(hardware.motors.motion_log, "ENABLED", False)
     motor = Motor(mock_controller, y_axis_params())
     expected_registers = persistent_brake_registers()
     mock_controller.read_holding_registers.side_effect = lambda _unit, address: (

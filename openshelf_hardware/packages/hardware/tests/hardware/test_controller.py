@@ -212,7 +212,7 @@ async def test_a_stop_after_the_bus_watch_tripped_is_bounded(silent_serial_port)
     from types import SimpleNamespace
 
     from hardware.exceptions import MotorError
-    from hardware.motor import Motor, MotionWaitState
+    from hardware.motors.motor import Motor, MotionWaitState
 
     controller = SharedModbusController(silent_serial_port, 9600, timeout=2.0)
     await controller.connect()

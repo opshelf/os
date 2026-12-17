@@ -22,7 +22,7 @@ from dataclasses import dataclass, field
 from typing import Any, Literal
 
 from hardware.exceptions import MotorError, MotorTimeoutError
-from hardware.motor import FollowingErrorSample
+from hardware.motors.motor import FollowingErrorSample
 
 logger = logging.getLogger(__name__)
 

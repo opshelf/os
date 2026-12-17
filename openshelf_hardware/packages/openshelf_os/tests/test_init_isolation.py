@@ -217,7 +217,7 @@ async def test_failed_configure_leaves_no_sibling_writing_registers():
 
 
 def _real_y_motor(tool: Tool, emitted: list[tuple]):
-    from hardware.motor import Motor
+    from hardware.motors.motor import Motor
 
     y = Motor(AsyncMock(), SimpleNamespace(
         motor_id=2, motor_name="y_axis", lim=1000.0, home_rpm=100, ret_rpm=200, rpm=300,

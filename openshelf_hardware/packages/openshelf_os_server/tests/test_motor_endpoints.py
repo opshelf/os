@@ -839,7 +839,7 @@ async def test_move_faulted_motor_returns_error_immediately_even_at_current_posi
 	client: AsyncClient,
 ) -> None:
 	from types import SimpleNamespace
-	from hardware.motor import Motor
+	from hardware.motors.motor import Motor
 
 	controller = MagicMock()
 	controller.write_single_register = AsyncMock()

@@ -9,8 +9,8 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-import hardware.servo
-from hardware.servo import Servo
+import hardware.motors.servo
+from hardware.motors.servo import Servo
 from openshelf_os.exceptions import MotorError, TrayOnToolError
 from openshelf_os.robot.commands import HomeCommand, RetrieveItemCommand
 from openshelf_os.robot.core import STARTUP_HOME_SKIPPED_TRAY_ON_TOOL, Robot
@@ -214,7 +214,7 @@ async def test_startup_after_an_interrupted_motion_defers_activating_an_unpowere
 async def test_recover_reactivates_once_the_tray_is_off_the_tool(monkeypatch):
     """Recover refuses while the deferred gripper may hold the tray. After the operator takes it
     off and releases, recover re-teaches the travel with the fingers out in free air."""
-    monkeypatch.setattr(hardware.servo, "DEACTIVATE_HOLD_S", 0)
+    monkeypatch.setattr(hardware.motors.servo, "DEACTIVATE_HOLD_S", 0)
     bus = GripperBus(UNPOWERED)
     tool = make_tool(bus)
     tool.retract_empty = AsyncMock(side_effect=lambda: bus.writes.append(("retract",)))  # type: ignore[method-assign]
@@ -248,7 +248,7 @@ async def test_recover_reactivates_once_the_tray_is_off_the_tool(monkeypatch):
 async def test_a_release_that_activated_on_a_possible_tray_is_retaught_by_the_reset_home(monkeypatch):
     """The operator may release the deferred gripper with the tray still in it, and that activation
     can teach a wrong travel. A home that brings the whole tool out re-teaches it."""
-    monkeypatch.setattr(hardware.servo, "DEACTIVATE_HOLD_S", 0)
+    monkeypatch.setattr(hardware.motors.servo, "DEACTIVATE_HOLD_S", 0)
     bus = GripperBus(UNPOWERED)
     tool = make_tool(bus)
     tool.home = AsyncMock(side_effect=lambda **_: bus.writes.append(("home",)))  # type: ignore[method-assign]
@@ -270,7 +270,7 @@ async def test_a_release_that_activated_on_a_possible_tray_is_retaught_by_the_re
 async def test_initialize_reteaches_the_gripper_only_after_its_home(monkeypatch):
     """Initialize resets a tool that may have stopped in a cell with the fingers in a tray window;
     a stroke there would splay them into the tray, so it waits until the tool is home."""
-    monkeypatch.setattr(hardware.servo, "DEACTIVATE_HOLD_S", 0)
+    monkeypatch.setattr(hardware.motors.servo, "DEACTIVATE_HOLD_S", 0)
     bus = GripperBus(EMPTY)
     tool = make_tool(bus)
     tool.home = AsyncMock(side_effect=lambda **_: bus.writes.append(("home",)))  # type: ignore[method-assign]
@@ -285,7 +285,7 @@ async def test_initialize_reteaches_the_gripper_only_after_its_home(monkeypatch)
 async def test_a_startup_with_the_tool_reading_empty_reteaches_after_the_startup_home(monkeypatch):
     """A set latch with a powered gripper that reads empty: presets only, then the stroke once the
     startup home has brought the tool out of any cell."""
-    monkeypatch.setattr(hardware.servo, "DEACTIVATE_HOLD_S", 0)
+    monkeypatch.setattr(hardware.motors.servo, "DEACTIVATE_HOLD_S", 0)
     bus = GripperBus(EMPTY)
     tool = make_tool(bus)
     tool.home = AsyncMock(side_effect=lambda **_: bus.writes.append(("home",)))  # type: ignore[method-assign]
@@ -308,7 +308,7 @@ async def test_a_startup_with_the_tool_reading_empty_reteaches_after_the_startup
 async def test_a_startup_home_that_left_the_tool_out_owes_the_reteach_without_stroking(monkeypatch):
     """An isolated startup home carries on past a failed Z; a stroke with the tool still in a cell
     would splay the fingers into a tray window and learn a wrong travel."""
-    monkeypatch.setattr(hardware.servo, "DEACTIVATE_HOLD_S", 0)
+    monkeypatch.setattr(hardware.motors.servo, "DEACTIVATE_HOLD_S", 0)
     bus = GripperBus(EMPTY)
     tool = make_tool(bus)
     tool._failed_config_motors = []

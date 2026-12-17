@@ -1,9 +1,9 @@
 from pathlib import Path
 from unittest.mock import AsyncMock, Mock
 
-import hardware.motion_log
-import hardware.motion_start
-import hardware.motor
+import hardware.motors.motion_log
+import hardware.motors.motion_start
+import hardware.motors.motor
 import pytest
 
 
@@ -15,7 +15,7 @@ def motion_fault_dumps_stay_out_of_the_runtime_data_dir(
     # openshelf_hardware/ wrote test dumps next to a device's real ones, where the
     # newest-256 prune could evict them.
     monkeypatch.setattr(
-        hardware.motor, "MOTION_FAULT_DUMP_DIR", tmp_path / "motion_faults"
+        hardware.motors.motor, "MOTION_FAULT_DUMP_DIR", tmp_path / "motion_faults"
     )
 
 
@@ -23,10 +23,10 @@ def motion_fault_dumps_stay_out_of_the_runtime_data_dir(
 def motion_log_stays_out_of_the_runtime_data_dir(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
-    log = hardware.motion_log.MotionLog(tmp_path / "motion_log")
-    monkeypatch.setattr(hardware.motion_log, "MOTION_LOG", log)
+    log = hardware.motors.motion_log.MotionLog(tmp_path / "motion_log")
+    monkeypatch.setattr(hardware.motors.motion_log, "MOTION_LOG", log)
     # The drive tests cover telemetry on; a test of it off turns it off before building a motor.
-    monkeypatch.setattr(hardware.motion_log, "ENABLED", True)
+    monkeypatch.setattr(hardware.motors.motion_log, "ENABLED", True)
     yield log
     log.close()
 
@@ -34,9 +34,9 @@ def motion_log_stays_out_of_the_runtime_data_dir(
 @pytest.fixture(autouse=True)
 def motion_starts_do_not_carry_over_between_tests():
     # A ramp recorded by one test's start would hold the next test's starts.
-    hardware.motion_start.reset()
+    hardware.motors.motion_start.reset()
     yield
-    hardware.motion_start.reset()
+    hardware.motors.motion_start.reset()
 
 
 @pytest.fixture
