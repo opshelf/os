@@ -3,8 +3,9 @@ that identify them."""
 
 from dataclasses import dataclass
 from enum import IntEnum, StrEnum
+from typing import Self
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from openshelf_os.config.motor_models import Motor as MotorConfig
 
@@ -109,6 +110,58 @@ class RevoluteConfig(BaseModel):
 
     motor_id: int = 5
     speed_rpm: float = Field(100.0, gt=0)
+
+
+# ─────────────────────────────────────────────────────────────────────────────────────────────
+
+
+# ── Cherry picker ────────────────────────────────────────────────────────────────────────────
+# The whole cherry picker as it appears in config.json (robot.cherry_picker).
+
+
+class CherryPickerConfig(BaseModel):
+    """robot.cherry_picker in config.json: whether the cherry picker is fitted, and every one of
+    its motors. Off by default, so a config without the section loads as before."""
+
+    enabled: bool = False
+    # The gantry axes (cp_x, cp_y, cp_z); required once enabled.
+    motors: list[CherryPickerMotorConfig] = Field(default_factory=list)
+    tube_gripper: TubeGripperConfig = Field(default_factory=TubeGripperConfig)
+    revolute: RevoluteConfig = Field(default_factory=RevoluteConfig)
+
+    @model_validator(mode="after")
+    def _validate_motors(self) -> Self:
+        """Refuse a config the cherry picker cannot start with: a motor in `motors` that is not
+        a gantry axis, an axis listed twice, two motors sharing a bus id, or (when enabled) a
+        gantry axis missing or disabled."""
+        axes = (CherryPickerMotorName.X, CherryPickerMotorName.Y, CherryPickerMotorName.Z)
+        names = [motor.motor_name for motor in self.motors]
+        strays = sorted({name.value for name in names if name not in axes})
+        if strays:
+            raise ValueError(
+                f"cherry picker motors holds gantry axes only, not: {', '.join(strays)}"
+            )
+        repeated = sorted({name.value for name in names if names.count(name) > 1})
+        if repeated:
+            raise ValueError(f"cherry picker motors listed more than once: {', '.join(repeated)}")
+
+        ids = [int(motor.motor_id) for motor in self.motors]
+        ids += [self.tube_gripper.motor_id, self.revolute.motor_id]
+        shared = sorted({unit for unit in ids if ids.count(unit) > 1})
+        if shared:
+            raise ValueError(
+                f"cherry picker motors share bus ids: {', '.join(map(str, shared))}"
+            )
+
+        if self.enabled:
+            enabled = {motor.motor_name for motor in self.motors if motor.enabled}
+            missing = [name.value for name in axes if name not in enabled]
+            if missing:
+                raise ValueError(
+                    "an enabled cherry picker needs these gantry motors enabled: "
+                    + ", ".join(missing)
+                )
+        return self
 
 
 # ─────────────────────────────────────────────────────────────────────────────────────────────

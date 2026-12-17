@@ -15,6 +15,7 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 from openshelf_os.config.types import TwoInt
 from openshelf_os.config.laser_scan import LaserScanConfig
 from openshelf_os.config.motor_models import MotorId, MotorName, Motors
+from openshelf_os.cherry_picker.models import CherryPickerConfig
 
 
 def _pair_len2(
@@ -715,3 +716,4 @@ class Robot(BaseModel):
     gpio: Optional[GpioConfig] = None
     emergency_stop: EmergencyStopConfig = Field(default_factory=EmergencyStopConfig)
     telemetry: TelemetryConfig = Field(default_factory=TelemetryConfig)
+    cherry_picker: CherryPickerConfig = Field(default_factory=CherryPickerConfig)
