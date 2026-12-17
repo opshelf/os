@@ -1487,6 +1487,18 @@ class RobotWorker:
                 exc=bridge_error,
             )
 
+    def is_busy(self) -> bool:
+        """Whether a command runs or waits, so the tool may be in the IO box or about to be."""
+        return self._current_command is not None or len(self._queued_commands) > 0
+
+    def is_io_door_open(self) -> bool | None:
+        """True open, False closed, None never read."""
+        return self._robot.get_door_state()
+
+    def is_light_curtain_blocked(self) -> bool | None:
+        """True blocked, False clear, None never read (or no curtain)."""
+        return self._robot.get_curtain_state()
+
     def _start_scale_zero_on_scan(self) -> None:
         """Zero the scale in the background after a scan, if the IO box reads empty.
 
@@ -1497,7 +1509,7 @@ class RobotWorker:
         """
         if self._scale_zero_on_scan_task is not None and self._scale_zero_on_scan_task.done() is False:
             return
-        if self._current_command is not None or len(self._queued_commands) > 0:
+        if self.is_busy() is True:
             logger.info("Scale zero on scan skipped: the robot is busy")
             return
         self._scale_zero_on_scan_task = self._track_background_task(

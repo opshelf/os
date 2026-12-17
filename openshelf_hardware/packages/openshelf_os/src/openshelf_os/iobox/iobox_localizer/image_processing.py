@@ -102,7 +102,7 @@ def draw_baseplate(image: np.ndarray, config: UvcCamConfig) -> np.ndarray:
     Raises ``ValueError`` when the config has no calibration measurements.
     """
     measured = config.calibration_config.measured
-    if config.calibration_config.is_calibrated is False or measured is None:
+    if config.calibration_config.calibrated is False or measured is None:
         raise ValueError("the camera is not calibrated")
     left = round(measured.base_origin_px.x)
     bottom = round(measured.base_origin_px.y)
@@ -180,7 +180,7 @@ def main() -> int:
         print(f"error: could not read {source}", file=sys.stderr)
         return 1
 
-    if config.calibration_config.is_calibrated and args.recalibrate is False:
+    if config.calibration_config.calibrated and args.recalibrate is False:
         mm_per_px = config.calibration_config.mm_per_px
         print(
             f"{args.config} is already calibrated ({mm_per_px.x:.3f} x {mm_per_px.y:.3f} mm/px); "

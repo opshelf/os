@@ -32,12 +32,8 @@ class IOBoxSizerService:
         self.camera = camera
         self.tof_bus = tof_bus
 
-    def start(self) -> None:
-        self.camera.start()
-        self.tof_bus.connect()
-
     def close(self) -> None:
-        self.camera.stop()
+        """Close the distance sensors. The camera is shared, so whoever opened it closes it."""
         self.tof_bus.close()
 
     def capture_frame(self):

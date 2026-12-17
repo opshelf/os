@@ -71,6 +71,10 @@ from openshelf_os_server.core.robot_events import (
     process_robot_event,
 )
 from openshelf_os_server.core.init_progress import get_init_tracker
+from openshelf_os_server.core.io_camera.io_camera_store import (
+    capture_store_item,
+    needs_calibration_before_store,
+)
 from openshelf_os_server.core.iobox_sizer import capture_store_observer_measurement
 from openshelf_os_server.core.logging_config import correlation_id_var
 from openshelf_os_server.core.laser_auto_calibration import is_laser_auto_calibration_running
@@ -969,6 +973,8 @@ async def _prepare_store_command(
     db: AsyncSession,
 ) -> tuple[StoreItemCommand, Item | None]:
     """Resolve a store against inventory: the command to run and any item to enroll."""
+    if needs_calibration_before_store() is True:
+        raise api_error(status.HTTP_409_CONFLICT, "io_camera_not_calibrated")
     logger.info("Processing StoreItemCommand: item=%s", command.item)
     item_data = deepcopy(command.item or {})
     barcode = item_data.get("barcode")
@@ -996,18 +1002,24 @@ async def _prepare_store_command(
     logger.info("Final StoreItemCommand: item=%s", command.item)
     final_item_data = command.item or {}
     _validate_requested_store_location(final_item_data, worker)
+    measurement_context: dict[str, Any] = {
+        "barcode": final_item_data.get("barcode"),
+        "item_name": final_item_data.get("name"),
+        "user_id": current_user.id,
+        "request_correlation_id": correlation_id_var.get(),
+        "human_dimensions": deepcopy(final_item_data.get("dimensions")),
+        "human_dimensions_source": human_dimensions_source,
+    }
     try:
-        await capture_store_observer_measurement(
-            barcode=final_item_data.get("barcode"),
-            item_name=final_item_data.get("name"),
-            user_id=current_user.id,
-            request_correlation_id=correlation_id_var.get(),
-            command_payload=command.model_dump(mode="json"),
-            human_dimensions=deepcopy(final_item_data.get("dimensions")),
-            human_dimensions_source=human_dimensions_source,
+        # Together, so the second picture does not make the store wait longer.
+        await asyncio.gather(
+            capture_store_observer_measurement(
+                command_payload=command.model_dump(mode="json"), **measurement_context
+            ),
+            capture_store_item(worker=worker, **measurement_context),
         )
     except Exception as exc:
-        logger.warning("IO box sizer observer capture failed: %s", exc, exc_info=exc)
+        logger.warning("IO box measurement on store failed: %s", exc, exc_info=exc)
     return command, enrollment_item
 
 
@@ -1192,7 +1204,9 @@ async def robot_commands(
     before retrieving. An item already in a cell returns `409` `item_already_stored`; an item
     held in a bin returns `409` `reserved_tray_item`; a store or retrieval whose barcode or
     cell is already targeted by a queued or running command returns `409`
-    `target_in_flight`; a full queue returns `429` with `Retry-After`.
+    `target_in_flight`; a full queue returns `429` with `Retry-After`. While IO box
+    localization is enabled but its camera is not calibrated, a store returns `409`
+    `io_camera_not_calibrated`.
 
     While the robot needs a reset, only `home`, `recover`, `initialize` and `stop` are
     admitted. Other commands return `409` `home_required` (with `needs_home_axes` and

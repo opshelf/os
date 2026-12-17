@@ -88,11 +88,6 @@ class CalibrationConfig(BaseModel):
             raise ValueError("calibrated is true but measured is empty")
         return self
 
-    @property
-    def is_calibrated(self) -> bool:
-        """Return True if the camera has been calibrated, False otherwise."""
-        return self.calibrated
-
     def set_calibrated(self) -> None:
         """Mark the calibration complete. Requires the measured values to be set."""
         if self.measured is None:
@@ -102,7 +97,7 @@ class CalibrationConfig(BaseModel):
     @property
     def mm_per_px(self) -> Coordinate:
         """Return the millimeters per pixel in the x and y directions."""
-        if self.is_calibrated is False or self.measured is None:
+        if self.calibrated is False or self.measured is None:
             raise ValueError("the camera is not calibrated")
         return Coordinate(
             x=self.constants.screw_pitch_mm.x / self.measured.screw_pitch_px.x,
@@ -115,6 +110,8 @@ class CameraParams(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
+    width: int = Field(default=1280, gt=0, description="Frame width in pixels. Recalibrate after a change.")
+    height: int = Field(default=720, gt=0, description="Frame height in pixels. Recalibrate after a change.")
     fps: int = Field(default=100, gt=0, description="Requested capture frame rate.")
     flip_horizontal: bool = Field(default=True, description="Mirror each frame horizontally.")
     buffer_size: int = Field(
@@ -125,8 +122,7 @@ class CameraParams(BaseModel):
         ge=1,
         le=5000,
         description=(
-            "Fixed exposure time in units of 0.1 ms, with the camera's automatic adjustments off. "
-            "None leaves the camera on its own (automatic) settings."
+            "Fixed exposure time in units of 0.1 ms, with the camera's automatic adjustments off."
         ),
     )
 
@@ -134,14 +130,19 @@ class CameraParams(BaseModel):
 class UvcCamConfig(BaseModel):
     """Settings and calibration of the IO box camera.
 
-    The IO box sizer opens the camera with ``device`` and ``camera_params`` from
-    here, and takes only the frame size from ``robot.io.sizer.camera``. Changes
-    apply when the camera is next opened.
+    Changes to ``enabled``, ``device`` and ``camera_params`` need an API restart.
 
     Unknown keys are ignored at this level only, so a config that still has the
-    old ``usb_index``, ``usb_fourcc`` and ``usb_exposure`` keys keeps loading.
+    old ``usb_index``, ``usb_fourcc``, ``usb_exposure`` or ``enable_calibration`` keys keeps loading.
     """
 
+    enabled: bool = Field(
+        default=False,
+        description=(
+            "Turn on the localization pipeline: open the camera at startup, take pictures on every scan "
+            "and store, and log the item found. Stores are refused until the camera is calibrated."
+        ),
+    )
     device: str | int = Field(
         default="/dev/video0", description="Camera device path or index to open."
     )
@@ -152,8 +153,4 @@ class UvcCamConfig(BaseModel):
     calibration_config: CalibrationConfig = Field(
         default_factory=CalibrationConfig,
         description="Calibration parameters for the camera and baseplate.",
-    )
-    enable_calibration: bool = Field(
-        default=True,
-        description="Whether to run the calibration process on startup if the camera is not calibrated.",
     )

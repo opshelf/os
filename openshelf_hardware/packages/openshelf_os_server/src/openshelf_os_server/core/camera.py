@@ -1341,9 +1341,10 @@ tool_camera_manager: Optional[ToolCameraStreamManager] = None
 overhead_camera_manager: Optional[ToolCameraStreamManager] = None
 
 
-async def init_sizer_camera_manager(camera: RawCamera) -> None:
-	camera_registry["iobox_sizer"] = CameraStreamManager(camera=camera, camera_type="IOBoxSizerCamera")
-	logger.info("iobox_sizer_camera_registered")
+def register_camera(camera_id: str, camera: RawCamera, camera_type: str) -> None:
+	"""List an open camera and serve its live feed as ``camera_id``."""
+	camera_registry[camera_id] = CameraStreamManager(camera=camera, camera_type=camera_type)
+	logger.info("camera_registered", camera_id=camera_id)
 
 
 async def unregister_camera_manager(camera_id: str) -> None:

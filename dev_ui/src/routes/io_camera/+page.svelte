@@ -15,8 +15,7 @@
 	import { errorText, t } from '$lib/i18n.svelte';
 	import { createToastSource, postToast } from '$lib/toasts';
 
-	// The sizer owns the IO box camera, so its stream is the IO camera feed.
-	const STREAM_PATH = '/camera/iobox_sizer';
+	const STREAM_PATH = '/camera/io_box';
 	const STREAM_RETRY_MS = 5000;
 	const STREAM_FAULT = 'Unable to display the camera stream. Verify the camera is running.';
 

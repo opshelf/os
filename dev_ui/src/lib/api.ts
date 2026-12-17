@@ -1182,6 +1182,15 @@ export interface IOCameraCapture {
 	error_code: string | null;
 }
 
+export interface IOCameraStatus {
+	enabled: boolean;
+	available: boolean;
+}
+
+export async function getIOCameraStatus(): Promise<IOCameraStatus> {
+	return apiFetch<IOCameraStatus>('/io_camera/status');
+}
+
 export async function captureIOCameraCalibration(): Promise<IOCameraCapture> {
 	return apiFetch<IOCameraCapture>('/io_camera/calibration/capture', { method: 'POST' });
 }

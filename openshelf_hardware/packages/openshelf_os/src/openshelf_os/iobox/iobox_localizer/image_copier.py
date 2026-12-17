@@ -5,14 +5,14 @@ repo's ``./remote`` helper (relay ssh), so no ssh details are needed here.
 
 Two ways to grab the frame:
 
-* ``api`` (default): ask the running API for a sizer frame
-  (``GET /api/iobox/sizer/frame.jpg``). The API's sizer holds ``/dev/video0``
-  open while it runs, so this is the only way to read the camera without
-  stopping it. Needs the sizer enabled on the device. Development-mode devices
+* ``api`` (default): ask the running API for a frame
+  (``GET /api/io_camera/frame.jpg``). The API holds ``/dev/video0`` open while
+  it runs, so this is the only way to read the camera without stopping it.
+  Needs the IO camera enabled on the device. Development-mode devices
   need no login; elsewhere pass a user access token with ``--token`` or
   ``OPSHELF_API_TOKEN``.
 * ``direct``: open the video device inside the API container with OpenCV.
-  Only works when nothing else holds the camera (sizer disabled).
+  Only works when nothing else holds the camera (IO camera disabled).
 
 Usage::
 
@@ -38,7 +38,7 @@ DEFAULT_OUT_DIR = Path(__file__).with_name("test_images")
 # This file sits at <repos>/os/openshelf_hardware/packages/openshelf_os/src/openshelf_os/iobox/iobox_localizer/.
 DEFAULT_PROVISIONING_DIR = Path(__file__).resolve().parents[8] / "provisioning"
 OS_REPO_ON_DEVICE = "/opt/opshelf/repos/openshelf_os"
-API_FRAME_URL = "http://127.0.0.1:8000/api/iobox/sizer/frame.jpg"
+API_FRAME_URL = "http://127.0.0.1:8000/api/io_camera/frame.jpg"
 
 BEGIN = "===IMAGE_BEGIN==="
 END = "===IMAGE_END==="
@@ -48,7 +48,7 @@ DIRECT_CAPTURE_SCRIPT = f"""
 import base64, sys, cv2
 cap = cv2.VideoCapture(sys.argv[1])
 if not cap.isOpened():
-    sys.exit("could not open " + sys.argv[1] + " (is the API's sizer holding it?)")
+    sys.exit("could not open " + sys.argv[1] + " (is the API holding it?)")
 for _ in range(5):
     cap.read()  # let exposure settle
 ok, frame = cap.read()
@@ -134,7 +134,7 @@ def copy_image(
     if filename is not None:
         name = filename if Path(filename).suffix else f"{filename}.jpg"
     else:
-        source = Path(video_device).name if direct else "sizer"
+        source = Path(video_device).name if direct else "io_camera"
         name = f"{device}_{source}_{datetime.now():%Y%m%d_%H%M%S}.jpg"
     path = out_dir / name
     path.write_bytes(image)
@@ -148,7 +148,7 @@ def main() -> int:
     parser.add_argument(
         "--direct",
         action="store_true",
-        help="open the video device directly instead of asking the API (sizer must be off)",
+        help="open the video device directly instead of asking the API (its IO camera must be off)",
     )
     parser.add_argument("--video-device", default=DEFAULT_VIDEO_DEVICE)
     parser.add_argument(

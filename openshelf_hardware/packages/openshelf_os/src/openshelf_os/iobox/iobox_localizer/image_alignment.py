@@ -239,7 +239,7 @@ def match_exposure(calibration: np.ndarray, image: np.ndarray, config: UvcCamCon
 def _baseplate_bounds(config: UvcCamConfig) -> tuple[int, int, int, int]:
     """Return the calibrated baseplate rectangle as (left, top, right, bottom) pixels."""
     measured = config.calibration_config.measured
-    if config.calibration_config.is_calibrated is False or measured is None:
+    if config.calibration_config.calibrated is False or measured is None:
         raise ValueError("the vision config is not calibrated; run image_processing.py first")
     return (
         round(measured.base_origin_px.x),
@@ -768,7 +768,7 @@ def main() -> int:
     try:
         config = load_camera_config(args.config)
         calibration_image = _read(TEST_IMAGES_DIR / args.calibration_image)
-        if config.calibration_config.is_calibrated is False:
+        if config.calibration_config.calibrated is False:
             failure = calibrate(calibration_image, config, ksize=args.ksize).failure
             if failure is not None:
                 raise ValueError(f"calibration failed: {failure}")

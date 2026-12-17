@@ -75,11 +75,10 @@ from openshelf_os_server.core.cycle_test import (
     restore_inventory as restore_cycle_test_inventory,
 )
 from openshelf_os_server.core.init_progress import get_init_tracker
-from openshelf_os_server.core.iobox_sizer import (
-    get_iobox_sizer_status,
-    init_iobox_sizer,
-    stop_iobox_sizer,
-)
+from openshelf_os_server.core.io_camera.io_camera import CAMERA_ID as IO_CAMERA_ID
+from openshelf_os_server.core.io_camera.io_camera import io_box_camera
+from openshelf_os_server.core.io_camera.io_camera_store import stop_store_detection
+from openshelf_os_server.core.iobox_sizer import init_iobox_sizer, stop_iobox_sizer
 from openshelf_os_server.core.logging_config import (
     configure_logging,
     get_correlation_id,
@@ -1403,9 +1402,17 @@ async def _start_peripheral_hardware(settings: Settings, is_mock: bool) -> list[
             )
 
     try:
+        await io_box_camera.start_if_enabled()
+    except Exception as e:
+        logger.warning(
+            "io_camera_startup_failed",
+            error=str(e),
+            error_type=type(e).__name__,
+            exc_info=True,
+        )
+
+    try:
         await init_iobox_sizer()
-        if get_iobox_sizer_status()["enabled"] is True:
-            camera_ids.append("iobox_sizer")
     except Exception as e:
         logger.warning(
             "iobox_sizer_startup_failed",
@@ -1413,6 +1420,9 @@ async def _start_peripheral_hardware(settings: Settings, is_mock: bool) -> list[
             error_type=type(e).__name__,
             exc_info=True,
         )
+
+    if io_box_camera.is_requested is True:
+        camera_ids.append(IO_CAMERA_ID)
 
     await start_crash_video_recorder()
     return camera_ids
@@ -1496,7 +1506,9 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         else:
             await stop_robot_worker()
             logger.info("robot_worker_stopped")
+            await stop_store_detection()
             await stop_iobox_sizer()
+            await io_box_camera.stop()
         if storage_override_set is True:
             app.dependency_overrides.pop(StorageService, None)
 

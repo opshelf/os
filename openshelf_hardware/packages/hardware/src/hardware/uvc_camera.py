@@ -113,6 +113,11 @@ class UvcCamera:
 
         # Manual mode first: the exposure time is inactive while auto-exposure is on.
         apply("auto_exposure", cv2.CAP_PROP_AUTO_EXPOSURE, V4L2_MANUAL_EXPOSURE)
+        # Auto-exposure can leave gain on the sensor while the camera still reports 0, and it
+        # ignores a write of the value it reports. So write another one first, and let a frame
+        # pass with it, so going back to 0 is a real change.
+        apply("gain", cv2.CAP_PROP_GAIN, TEMPORARY_GAIN)
+        capture.read()
         apply("gain", cv2.CAP_PROP_GAIN, 0)
         apply("auto_white_balance", cv2.CAP_PROP_AUTO_WB, 0)
         apply("backlight_compensation", cv2.CAP_PROP_BACKLIGHT, 0)

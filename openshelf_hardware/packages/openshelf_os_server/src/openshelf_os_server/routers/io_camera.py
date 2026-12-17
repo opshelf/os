@@ -3,16 +3,13 @@ from __future__ import annotations
 import asyncio
 import base64
 import logging
-import os
-import time
 from dataclasses import dataclass
-from pathlib import Path
 from typing import Literal
 from uuid import uuid4
 
 import cv2
 import numpy as np
-from fastapi import APIRouter, Depends, status
+from fastapi import APIRouter, Depends, Response, status
 from openshelf_os.config.root import RootConfig
 from openshelf_os.iobox.iobox_localizer.geometry import Coordinate, DetectedShape
 from openshelf_os.iobox.iobox_localizer.image_alignment import (
@@ -24,11 +21,18 @@ from openshelf_os.iobox.iobox_localizer.image_alignment import (
 )
 from openshelf_os.iobox.iobox_localizer.io_cam_calibration import calibrate_frames
 from openshelf_os.iobox.iobox_localizer.models import CalibrationConfig, UvcCamConfig
-from openshelf_os.runtime_state import RuntimeStatePaths
+from openshelf_os.iobox.iobox_localizer.store_detection import average_frames
 from pydantic import BaseModel, Field
 
-from openshelf_os_server.core.iobox_sizer import get_iobox_sizer_or_error
-from openshelf_os_server.documentation import response_docs
+from openshelf_os_server.core.io_camera.io_camera import (
+    DEV_UI_FOLDER,
+    capture_frames,
+    empty_box_path,
+    io_box_camera,
+    save_captured_images,
+    write_png,
+)
+from openshelf_os_server.documentation import response_docs, stream_docs
 from openshelf_os_server.errors import CODE_MESSAGES, api_error
 from openshelf_os_server.settings import get_root_config, update_root_config
 
@@ -42,10 +46,6 @@ CALIBRATION_UNSTABLE_CODE = "io_camera_calibration_unstable"
 
 ITEM_NOT_FOUND_CODE = "io_camera_item_not_found"
 
-CAPTURE_FRAMES = 5
-# Spreads the frames over half a second, so a change in lighting or exposure shows up.
-CAPTURE_INTERVAL_S = 0.1
-
 
 @dataclass(frozen=True)
 class PendingCalibration:
@@ -58,6 +58,11 @@ class PendingCalibration:
 
 
 _pending: PendingCalibration | None = None
+
+
+class StatusResponse(BaseModel):
+    enabled: bool = Field(description="Whether this machine is set to use the IO box camera.")
+    available: bool = Field(description="Whether the camera is open.")
 
 
 class CaptureResponse(BaseModel):
@@ -102,61 +107,52 @@ class DetectionResponse(BaseModel):
     error_code: str | None = None
 
 
-def _data_dir() -> Path:
-    return RuntimeStatePaths.current().calibration_dir / "io_camera"
-
-
-def _empty_box_path() -> Path:
-    return _data_dir() / "empty_box.png"
-
-
-def _capture_frames() -> list[np.ndarray]:
-    service = get_iobox_sizer_or_error()
-    # With no stream running, the first read can be a frame buffered a while ago.
-    service.capture_frame()
-    frames: list[np.ndarray] = []
-    for _ in range(CAPTURE_FRAMES):
-        time.sleep(CAPTURE_INTERVAL_S)
-        frames.append(service.capture_frame())
-    return frames
-
-
-def _average(frames: list[np.ndarray]) -> np.ndarray:
-    """Return the mean of ``frames``: the same picture with less camera noise."""
-    return np.mean(frames, axis=0).round().astype(np.uint8)
-
-
-def _write_png(path: Path, image: np.ndarray) -> None:
-    """Write ``image`` in one step, so a failed write leaves the file that was there. Raises ``OSError``."""
-    success, buffer = cv2.imencode(".png", image)
-    if success is False:
-        raise OSError(f"could not encode {path}")
-    path.parent.mkdir(parents=True, exist_ok=True)
-    partial = path.with_suffix(".partial")
-    partial.write_bytes(buffer.tobytes())
-    os.replace(partial, path)
-
-
-def _save_raw_frames(frames: dict[str, np.ndarray]) -> None:
-    """Keep the last capture's frames, as the camera gave them, for looking into a bad result.
-
-    Each capture overwrites the one before. A failed write only loses the copies.
-    """
-    directory = _data_dir()
-    try:
-        for name, frame in frames.items():
-            _write_png(directory / f"{name}.png", frame)
-    except (OSError, cv2.error) as exc:
-        logger.warning("IO camera raw frames were not saved", exc_info=exc)
-    else:
-        logger.info("IO camera raw frames saved to %s", directory)
-
-
-def _encode_jpeg(image: np.ndarray) -> str:
+def _jpeg_bytes(image: np.ndarray) -> bytes:
     success, buffer = cv2.imencode(".jpg", image, [cv2.IMWRITE_JPEG_QUALITY, 90])
     if success is False:
         raise api_error(status.HTTP_500_INTERNAL_SERVER_ERROR, "frame_encode_failed")
-    return base64.b64encode(buffer.tobytes()).decode("ascii")
+    return buffer.tobytes()
+
+
+def _encode_jpeg(image: np.ndarray) -> str:
+    return base64.b64encode(_jpeg_bytes(image)).decode("ascii")
+
+
+@router.get(
+    "/status",
+    dependencies=[Depends(get_current_user)],
+    summary="Read IO camera status",
+    responses=response_docs(model=StatusResponse, errors=(401,)),
+)
+async def status_endpoint() -> StatusResponse:
+    """Read IO camera status.
+
+    Reports whether the IO box camera is used on this machine and whether it is open.
+    Requires authentication.
+    """
+    return StatusResponse(enabled=io_box_camera.is_requested, available=io_box_camera.is_open)
+
+
+@router.get(
+    "/frame.jpg",
+    dependencies=[Depends(get_current_user)],
+    summary="Read an IO camera JPEG frame",
+    responses=response_docs(
+        errors=(401, 500, 503), existing=stream_docs("image/jpeg", "JPEG camera frame bytes.", None)
+    ),
+    response_class=Response,
+)
+async def frame_endpoint() -> Response:
+    """Read an IO camera JPEG frame.
+
+    Captures one frame and returns JPEG bytes. An unavailable camera returns `503`;
+    encoding failure returns `500`.
+    """
+    try:
+        frame = await asyncio.to_thread(io_box_camera.device.capture_raw)
+    except Exception as exc:
+        raise api_error(status.HTTP_503_SERVICE_UNAVAILABLE, "camera_unavailable") from exc
+    return Response(content=_jpeg_bytes(frame), media_type="image/jpeg")
 
 
 @router.post(
@@ -180,13 +176,13 @@ async def capture_endpoint() -> CaptureResponse:
     # calibrate_frames() writes into the config it is given; only confirming may change the real one.
     config = get_root_config().robot.io.usb_camera.model_copy(deep=True)
     try:
-        frames = await asyncio.to_thread(_capture_frames)
+        frames = await asyncio.to_thread(capture_frames)
     except Exception as exc:
         logger.warning("IO camera calibration capture failed", exc_info=exc)
         raise api_error(status.HTTP_503_SERVICE_UNAVAILABLE, "camera_unavailable") from exc
 
     await asyncio.to_thread(
-        _save_raw_frames, {f"raw_frame_{index}": frame for index, frame in enumerate(frames, start=1)}
+        save_captured_images, DEV_UI_FOLDER, {f"raw_frame_{index}": frame for index, frame in enumerate(frames, start=1)}
     )
     result = await asyncio.to_thread(calibrate_frames, frames, config)
     image = _encode_jpeg(result.annotated)
@@ -201,7 +197,7 @@ async def capture_endpoint() -> CaptureResponse:
             error_code=code,
         )
 
-    _pending = PendingCalibration(capture_id=uuid4().hex, measured=result.measured, empty_box=_average(frames))
+    _pending = PendingCalibration(capture_id=uuid4().hex, measured=result.measured, empty_box=average_frames(frames))
     return CaptureResponse(capture_id=_pending.capture_id, image_base64=image, measured=result.measured)
 
 
@@ -226,7 +222,7 @@ async def confirm_endpoint(request: ConfirmRequest) -> ConfirmResponse:
 
     # First, so a calibration is never saved without the image detection needs.
     try:
-        await asyncio.to_thread(_write_png, _empty_box_path(), pending.empty_box)
+        await asyncio.to_thread(write_png, empty_box_path(), pending.empty_box)
     except OSError as exc:
         raise api_error(status.HTTP_500_INTERNAL_SERVER_ERROR, "io_camera_reference_save_failed") from exc
 
@@ -263,20 +259,20 @@ async def detect_endpoint() -> DetectionResponse:
     two images cannot be compared. An unavailable camera returns `503`.
     """
     config = get_root_config().robot.io.usb_camera
-    if config.calibration_config.is_calibrated is False:
+    if config.calibration_config.calibrated is False:
         raise api_error(status.HTTP_409_CONFLICT, "io_camera_not_calibrated")
 
-    empty_box = await asyncio.to_thread(cv2.imread, str(_empty_box_path()), cv2.IMREAD_COLOR)
+    empty_box = await asyncio.to_thread(cv2.imread, str(empty_box_path()), cv2.IMREAD_COLOR)
     if empty_box is None:
         raise api_error(status.HTTP_409_CONFLICT, "io_camera_reference_missing")
 
     try:
-        frame = _average(await asyncio.to_thread(_capture_frames))
+        frame = average_frames(await asyncio.to_thread(capture_frames))
     except Exception as exc:
         logger.warning("IO camera detection capture failed", exc_info=exc)
         raise api_error(status.HTTP_503_SERVICE_UNAVAILABLE, "camera_unavailable") from exc
 
-    await asyncio.to_thread(_save_raw_frames, {"raw_detection_frame": frame})
+    await asyncio.to_thread(save_captured_images, DEV_UI_FOLDER, {"raw_detection_frame": frame})
     try:
         images, shape = await asyncio.to_thread(_detect, frame, empty_box, config)
     except ValueError as exc:
