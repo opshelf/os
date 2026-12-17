@@ -8,7 +8,10 @@ from hardware.exceptions import ModbusError, MotorError
 from hardware.motors.motor import MotorStatus
 from openshelf_os.cherry_picker.cherry_picker import CherryPicker
 from openshelf_os.cherry_picker.gantry import CherryPickerGantry
-from openshelf_os.cherry_picker.models import CherryPickerMotorConfig
+from openshelf_os.cherry_picker.models import (
+    CherryPickerConfig,
+    CherryPickerMotorConfig,
+)
 from openshelf_os.exceptions import MovementError
 
 X, Y, Z = 1, 3, 4
@@ -242,7 +245,10 @@ async def test_the_tube_gripper_stays_still_when_the_gantry_fails_to_home(bus):
     # The jaws crash open and closed while homing; with Z still down in a rack they would hit
     # the neighbouring tubes.
     bus.faulted.add(Z)
-    picker = CherryPicker(bus, axes())
+    config = CherryPickerConfig(
+        enabled=True, bus={"port": "/dev/ttyUSB0", "baudrate": 115200}, motors=axes()
+    )
+    picker = CherryPicker(bus, config)
 
     with pytest.raises(MotorError):
         await picker.home()

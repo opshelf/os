@@ -15,6 +15,7 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 from openshelf_os.config.types import TwoInt
 from openshelf_os.config.laser_scan import LaserScanConfig
 from openshelf_os.config.motor_models import MotorId, MotorName, Motors
+from openshelf_os.config.bus_models import ModbusBusConfig
 from openshelf_os.cherry_picker.models import CherryPickerConfig
 
 
@@ -436,14 +437,6 @@ class LaserConfig(BaseModel):
             )
 
         return self
-
-
-class ModbusBusConfig(BaseModel):
-    port: str = Field(..., min_length=1)
-    baudrate: int = Field(..., gt=0)
-    parity: Literal["N", "E", "O"] = "N"
-    timeout: float = Field(2.0, gt=0)
-    retry_delay_s: float = Field(0.1, ge=0)
 
 
 class RobotBus(BaseModel):

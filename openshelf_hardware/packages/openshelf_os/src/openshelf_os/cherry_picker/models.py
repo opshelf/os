@@ -7,6 +7,7 @@ from typing import Self
 
 from pydantic import BaseModel, Field, model_validator
 
+from openshelf_os.config.bus_models import ModbusBusConfig
 from openshelf_os.config.motor_models import Motor as MotorConfig
 
 # ── All motors ───────────────────────────────────────────────────────────────────────────────
@@ -124,6 +125,10 @@ class CherryPickerConfig(BaseModel):
     its motors. Off by default, so a config without the section loads as before."""
 
     enabled: bool = False
+    # The RS-485 bus every cherry picker motor is on (the script ran it at 115200 baud, 8N1);
+    # required once enabled. Not the LB4A's motor bus: Y (3) and Z (4) share its stage and
+    # rotate ids.
+    bus: ModbusBusConfig | None = None
     # The gantry axes (cp_x, cp_y, cp_z); required once enabled.
     motors: list[CherryPickerMotorConfig] = Field(default_factory=list)
     tube_gripper: TubeGripperConfig = Field(default_factory=TubeGripperConfig)
@@ -132,8 +137,8 @@ class CherryPickerConfig(BaseModel):
     @model_validator(mode="after")
     def _validate_motors(self) -> Self:
         """Refuse a config the cherry picker cannot start with: a motor in `motors` that is not
-        a gantry axis, an axis listed twice, two motors sharing a bus id, or (when enabled) a
-        gantry axis missing or disabled."""
+        a gantry axis, an axis listed twice, two motors sharing a bus id, or (when enabled) no
+        bus or a gantry axis missing or disabled."""
         axes = (CherryPickerMotorName.X, CherryPickerMotorName.Y, CherryPickerMotorName.Z)
         names = [motor.motor_name for motor in self.motors]
         strays = sorted({name.value for name in names if name not in axes})
@@ -154,6 +159,8 @@ class CherryPickerConfig(BaseModel):
             )
 
         if self.enabled:
+            if self.bus is None:
+                raise ValueError("an enabled cherry picker needs its bus configured")
             enabled = {motor.motor_name for motor in self.motors if motor.enabled}
             missing = [name.value for name in axes if name not in enabled]
             if missing:

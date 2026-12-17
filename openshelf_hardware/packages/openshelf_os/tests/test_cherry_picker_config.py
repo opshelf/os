@@ -22,6 +22,7 @@ def axis(name: str, unit: int, enabled: bool = True) -> dict:
 
 
 GANTRY = [axis("cp_x", 1), axis("cp_y", 3), axis("cp_z", 4)]
+BUS = {"port": "/dev/ttyUSB0", "baudrate": 115200}
 
 
 @pytest.mark.parametrize(
@@ -30,7 +31,12 @@ GANTRY = [axis("cp_x", 1), axis("cp_y", 3), axis("cp_z", 4)]
         # Two drives answering one id: a command meant for one moves the other.
         ({"motors": GANTRY, "revolute": {"motor_id": 4}}, "share bus ids"),
         # Enabled without Z: the gantry cannot keep the gripper out of the racks.
-        ({"enabled": True, "motors": GANTRY[:2] + [axis("cp_z", 4, enabled=False)]}, "cp_z"),
+        (
+            {"enabled": True, "bus": BUS, "motors": GANTRY[:2] + [axis("cp_z", 4, enabled=False)]},
+            "cp_z",
+        ),
+        # Enabled without a bus: nothing to reach the drives on.
+        ({"enabled": True, "motors": GANTRY}, "needs its bus"),
     ],
 )
 def test_a_cherry_picker_config_it_cannot_run_on_is_refused(config, reason):
@@ -40,4 +46,4 @@ def test_a_cherry_picker_config_it_cannot_run_on_is_refused(config, reason):
 
 def test_a_complete_gantry_is_accepted():
     # Refusing it would leave a cherry picker robot unable to boot.
-    assert CherryPickerConfig.model_validate({"enabled": True, "motors": GANTRY}).enabled
+    assert CherryPickerConfig.model_validate({"enabled": True, "bus": BUS, "motors": GANTRY}).enabled
