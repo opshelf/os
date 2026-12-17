@@ -182,7 +182,7 @@ class IOBox:
 
     def mark_door_ready(self) -> None:
         if self._door.motor is not None and self._status is not IOBoxStatus.ERROR:
-            self._emit_init("door", "ready")
+            self._emit_init(MotorName.DOOR, "ready")
 
     async def stop(self) -> None:
         errors = []

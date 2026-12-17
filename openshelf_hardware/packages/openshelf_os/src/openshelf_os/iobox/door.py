@@ -10,11 +10,11 @@ from hardware.exceptions import MotorError as HardwareMotorError
 from hardware.motor import Motor
 
 import openshelf_os.common as c
+from openshelf_os.config.motor_models import MotorName
 from openshelf_os.exceptions import IOBoxError, IODoorClearanceError, MotorError
 
 LOG = logging.getLogger(__name__)
 
-DOOR_MOTOR_NAME = "door"
 DOOR_HOME_LIMIT_PIN = "io_lim_min"
 DOOR_LIMIT_ALARM_CODE = 32
 DOOR_HOME_VERIFY_TOLERANCE_MM = 1.0
@@ -30,20 +30,20 @@ def create_door_motor(
 ) -> Motor | None:
     """The door motor, or None when config leaves it out or disables it."""
     try:
-        cfg = motors.by_name(DOOR_MOTOR_NAME)
+        cfg = motors.by_name(MotorName.DOOR)
     except KeyError:
-        LOG.info("Motor '%s' not found in config; skipping", DOOR_MOTOR_NAME)
+        LOG.info("Motor '%s' not found in config; skipping", MotorName.DOOR)
         return None
 
     if cfg.enabled is False:
-        LOG.info("Motor '%s' disabled via config; skipping", DOOR_MOTOR_NAME)
+        LOG.info("Motor '%s' disabled via config; skipping", MotorName.DOOR)
         return None
 
     home_limit_input = None
     if cfg.limit_switches_enabled is False:
         LOG.info(
             "Motor '%s' limit switches disabled via config; skipping home limit switch '%s'",
-            DOOR_MOTOR_NAME,
+            MotorName.DOOR,
             DOOR_HOME_LIMIT_PIN,
         )
     elif gpio is not None and gpio.has_pin(DOOR_HOME_LIMIT_PIN):
@@ -167,7 +167,7 @@ class IODoor:
         self._params = params
         if self.motor is not None:
             try:
-                self.motor._params = params.motors.by_name(DOOR_MOTOR_NAME)
+                self.motor._params = params.motors.by_name(MotorName.DOOR)
             except KeyError:
                 LOG.warning("Door motor missing while reloading IO parameters")
 
@@ -247,7 +247,7 @@ class IODoor:
             self._motion_lock.release()
 
     def open_target_mm(self) -> float:
-        return float(self._params.motors.by_name(DOOR_MOTOR_NAME).lim)
+        return float(self._params.motors.by_name(MotorName.DOOR).lim)
 
     def _is_motion_safety_explicitly_clear(self) -> bool:
         if self._curtain_blocked() is not False or self.motor is None:
@@ -369,7 +369,7 @@ class IODoor:
 
                 await self._home_if_unhomed()
                 await self._move_with_retry(
-                    self._params.motors.by_name(DOOR_MOTOR_NAME).lim,
+                    self._params.motors.by_name(MotorName.DOOR).lim,
                     operation="open",
                 )
                 await self.refresh_state(force=True)
@@ -399,7 +399,7 @@ class IODoor:
 
         try:
             async with self._motion_lock:
-                door_cfg = self._params.motors.by_name(DOOR_MOTOR_NAME)
+                door_cfg = self._params.motors.by_name(MotorName.DOOR)
                 await self._home_if_unhomed()
                 await self._move_with_retry(
                     door_cfg.lower_lim,
@@ -462,7 +462,7 @@ class IODoor:
                 # An unhomed drive counts from wherever power-up found the door, so a
                 # positional close could drive it into the open end stop instead.
                 if not self._curtain_blocked() and self.motor.is_homed() is True:
-                    door_cfg = self._params.motors.by_name(DOOR_MOTOR_NAME)
+                    door_cfg = self._params.motors.by_name(MotorName.DOOR)
                     await self._move_with_retry(
                         door_cfg.lower_lim,
                         operation="pre_home_close",
@@ -531,7 +531,7 @@ class IODoor:
         """
         home_tolerance_mm = 0.0
         try:
-            door_cfg = self._params.motors.by_name(DOOR_MOTOR_NAME)
+            door_cfg = self._params.motors.by_name(MotorName.DOOR)
             home_tolerance_mm = float(
                 getattr(door_cfg, "home_zero_tolerance_mm", 0.0) or 0.0
             )
@@ -688,7 +688,7 @@ class IODoor:
 
             return self._reading.open
 
-        door_limit = self._params.motors.by_name(DOOR_MOTOR_NAME).lim
+        door_limit = self._params.motors.by_name(MotorName.DOOR).lim
         position_mm = self._normalize_position(position_mm)
 
         if self._is_position_out_of_range(position_mm, door_limit) is not False:
