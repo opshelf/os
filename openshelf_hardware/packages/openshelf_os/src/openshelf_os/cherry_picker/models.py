@@ -1,12 +1,19 @@
-"""Config models for the cherry picker's motors, and the names and ids that identify them."""
+"""Config models, enums and dataclasses for the cherry picker's motors, and the names and ids
+that identify them."""
 
+from dataclasses import dataclass
 from enum import IntEnum, StrEnum
+
+from pydantic import BaseModel, Field
 
 from openshelf_os.config.motor_models import Motor as MotorConfig
 
+# ── All motors ───────────────────────────────────────────────────────────────────────────────
+# Names shared by every cherry picker motor.
+
 
 class CherryPickerMotorName(StrEnum):
-    """The motor_name of each cherry picker axis.
+    """The name of each cherry picker motor: in config, logs and the motion start slot.
 
     Kept apart from MotorName: Motor gives "y_axis" the LB4A lift's 6 A current, brake and
     parking, and this Y is a horizontal gantry axis.
@@ -15,6 +22,14 @@ class CherryPickerMotorName(StrEnum):
     X = "cp_x"
     Y = "cp_y"
     Z = "cp_z"
+    TUBE_GRIPPER = "cp_tube_gripper"
+    REVOLUTE = "cp_revolute"
+
+
+# ─────────────────────────────────────────────────────────────────────────────────────────────
+
+# ── Gantry (X, Y, Z) ─────────────────────────────────────────────────────────────────────────
+# Ids and config for the gantry axes (gantry.py).
 
 
 class CherryPickerMotorId(IntEnum):
@@ -30,3 +45,70 @@ class CherryPickerMotorConfig(MotorConfig):
 
     motor_name: CherryPickerMotorName  # type: ignore[assignment]
     motor_id: CherryPickerMotorId  # type: ignore[assignment]
+
+
+# ─────────────────────────────────────────────────────────────────────────────────────────────
+
+# ── Tube gripper ─────────────────────────────────────────────────────────────────────────────
+# Config, enums and dataclasses for the tube gripper (tube_gripper.py).
+
+
+class TubeGripperConfig(BaseModel):
+    """The tube gripper's drive (an IC42 integrated stepper) and its grip settings."""
+
+    motor_id: int = 6
+    open_offset_pulses: int = Field(500, ge=0, le=0x3FFF)  # backed off the open stop
+    close_offset_pulses: int = Field(0, ge=0, le=0x3FFF)  # backed off the stall; 0: closed is 0
+    grip_force_pct: int = Field(100, ge=0, le=100)
+    jog_rpm: float = Field(100.0, gt=0)
+
+
+class ZeroRef(StrEnum):
+    """What the tube gripper's position 0 means: set by the last collision-home crash."""
+
+    OPEN = "open"
+    CLOSED = "closed"
+
+
+class JawDirection(IntEnum):
+    """Collision-home direction bit that drives the jaws open or closed (confirmed on this
+    unit)."""
+
+    OPEN = 0
+    CLOSE = 1
+
+
+@dataclass(frozen=True)
+class GripperPulses:
+    """Pulse thresholds the tube gripper judges its moves by."""
+
+    min_stroke: int = 200  # a crash that moves less than this did not move the jaws
+    short_open: int = 200  # an open ending further than this from its target pushes on a stop
+    stuck_move: int = 50  # a move of more than this that went no further than this is stuck
+
+
+@dataclass(frozen=True)
+class PercentMove:
+    """The result of a tube gripper percent move, in encoder pulses."""
+
+    start: int
+    target: int
+    final: int | None  # last position read; None if no read succeeded
+    settled: bool  # False if it never settled and torque was cut
+
+
+# ─────────────────────────────────────────────────────────────────────────────────────────────
+
+
+# ── Revolute joint ───────────────────────────────────────────────────────────────────────────
+# Config for the revolute joint that turns the tube gripper (revolute.py).
+
+
+class RevoluteConfig(BaseModel):
+    """The revolute's drive (an IC42 integrated stepper), which turns the tube gripper."""
+
+    motor_id: int = 5
+    speed_rpm: float = Field(100.0, gt=0)
+
+
+# ─────────────────────────────────────────────────────────────────────────────────────────────
