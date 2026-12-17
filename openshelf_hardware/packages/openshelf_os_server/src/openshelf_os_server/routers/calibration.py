@@ -38,13 +38,14 @@ from openshelf_os.exceptions import (
 	GripVerificationError,
 	IOBoxError,
 	IODoorClearanceError,
+	MotorBusLostError,
 	MotorError,
 	MovementError,
 	RotationClearanceError,
 	ToolError,
 	YAxisClearanceError,
 )
-from hardware.exceptions import MotorError as HardwareMotorError
+from hardware.exceptions import LaserNotFoundError, LaserNotRecognizedError, MotorError as HardwareMotorError
 
 from openshelf_os_server.core.robot import get_robot_worker
 from openshelf_os_server.core.logging_config import correlation_id_var
@@ -55,7 +56,7 @@ from openshelf_os_server.core.laser_auto_calibration import (
 	get_laser_auto_calibration_manager,
 )
 from openshelf_os_server.core.laser_auto_calibration.gripper_runner import calibrate_gripper_open_position, gripper_probe_cell
-from openshelf_os_server.core.manual_motion import manual_motion_guard
+from openshelf_os_server.core.manual_motion import manual_motion_guard, robot_command_enqueue_guard
 from openshelf_os_server.core import tray_clear as tray_clear_check
 from openshelf_os_server.core.bin_storage import is_reserved_bin_location, reserved_bin_locations
 from openshelf_os_server.database.session import AsyncSessionLocal
@@ -340,6 +341,14 @@ class CalibrationStatusResponse(BaseModel):
 
 class LaserReadingResponse(BaseModel):
 	distance_mm: float
+
+
+class LaserRepairResponse(BaseModel):
+	needs_power_cycle: bool = Field(
+		description="The setting is saved but the laser uses it only after the robot is powered off and on"
+	)
+	found_baudrate: int = Field(description="Baud rate the laser was found at")
+	target_baudrate: int = Field(description="Baud rate of the laser bus, now saved in the laser")
 
 
 _current_position: Optional[PositionResponse] = None
@@ -972,6 +981,53 @@ async def read_laser() -> LaserReadingResponse:
 	return LaserReadingResponse(distance_mm=float(distance_mm))
 
 
+@router.post(
+    "/laser/repair",
+    dependencies=[ROBOT_CONTROL],
+    response_model=LaserRepairResponse,
+    summary="Repair the laser connection",
+    responses=response_docs(errors=(401, 403, 409, 503)),
+)
+async def repair_laser() -> LaserRepairResponse:
+	"""Repair the laser connection.
+
+	Finds a laser that talks at the wrong baud rate and saves the laser bus's configured rate
+	to it. When `needs_power_cycle` is true, power the robot off and on to finish. Does not
+	move the robot, but the motors can be out of reach for a few seconds, so a moving,
+	stopped or tray-holding robot returns `409`. A laser that answers at no supported rate
+	returns `503`.
+	"""
+	worker = await get_robot_worker_or_503()
+
+	async with manual_motion_guard("laser_repair", worker=worker):
+		# Checked under the guard, which a calibration start also takes: neither can begin
+		# between the other's check and its first move.
+		await ensure_laser_auto_calibration_not_running()
+		try:
+			result = await worker._robot.repair_laser_baudrate()
+		except ConfigError as exc:
+			raise api_error(status.HTTP_409_CONFLICT, "laser_not_enabled", "") from exc
+		except LaserNotFoundError as exc:
+			raise api_error(status.HTTP_503_SERVICE_UNAVAILABLE, "laser_not_found", "") from exc
+		except LaserNotRecognizedError as exc:
+			raise api_error(status.HTTP_409_CONFLICT, "laser_not_recognized", "") from exc
+		except MotorBusLostError as exc:
+			# Nothing can stop a drive that does not answer, so nothing may start one either.
+			worker.set_crash_state(str(exc), code="motor_bus_disconnected")
+			await worker.get_status_snapshot(force_refresh=True)
+			raise api_error(status.HTTP_503_SERVICE_UNAVAILABLE, "motor_bus_disconnected", "") from exc
+		except Exception as exc:
+			raise hardware_api_error(
+				exc, status.HTTP_503_SERVICE_UNAVAILABLE, "laser_repair_failed", ""
+			) from exc
+
+	return LaserRepairResponse(
+		needs_power_cycle=result.needs_power_cycle,
+		found_baudrate=result.found_baudrate,
+		target_baudrate=result.target_baudrate,
+	)
+
+
 @router.get(
     "/laser/status",
     response_model=LaserAutoCalibrationSnapshot,
@@ -1136,7 +1192,8 @@ async def stream_laser_auto_calibration(
 		try:
 			# Reserve laser motion under the same gate as bin workflow creation.
 			# The manager records its task synchronously before this gate is released.
-			await manager.ensure_session_started(worker, requested_scope)
+			async with robot_command_enqueue_guard():
+				await manager.ensure_session_started(worker, requested_scope)
 		except RuntimeError as exc:
 			raise api_error(status.HTTP_409_CONFLICT, "laser_calibration_scope_conflict") from exc
 		except ValueError as exc:

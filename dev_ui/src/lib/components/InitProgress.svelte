@@ -97,6 +97,9 @@
 							{#if state === 'failed' && component.reason}
 								<span class="step-reason">{errorText(component.code ?? undefined, component.reason, component.params ?? undefined)}</span>
 							{/if}
+							{#if state === 'failed' && component.component === 'laser'}
+								<a class="step-reason" href="/motors#laser">{t('repair the laser connection')}</a>
+							{/if}
 						</td>
 					</tr>
 				{/each}

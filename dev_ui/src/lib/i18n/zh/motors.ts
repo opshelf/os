@@ -100,4 +100,12 @@ export const zhMotors: Record<string, string> = {
 	'move anyway': '仍然移动',
 	'Cancelled. The motor did not move.': '已取消，电机未移动。',
 	'TEST ALL stopped because the {motor} test failed.': '{motor}测试失败，全部测试已停止。',
+
+	// laser connection repair
+	'If the laser did not start, repair its connection. The robot does not move.': '如果激光未启动，请修复其连接。机器人不会移动。',
+	'REPAIR LASER CONNECTION': '修复激光连接',
+	'The laser connection is working.': '激光连接正常。',
+	'The laser repair failed.': '激光修复失败。',
+	'Laser setting saved. Turn the robot off for 10 seconds, then back on to finish.': '激光设置已保存。关闭机器人电源 10 秒，然后重新打开以完成。',
+	'repair the laser connection': '修复激光连接',
 };

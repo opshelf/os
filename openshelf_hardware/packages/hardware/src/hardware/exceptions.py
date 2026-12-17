@@ -18,6 +18,14 @@ class ModbusConnectionError(ModbusError):
     """Failed to establish Modbus connection."""
     pass
 
+class LaserNotFoundError(CommunicationError):
+    """The laser answered at none of the baud rates it supports."""
+    pass
+
+class LaserNotRecognizedError(CommunicationError):
+    """The device at the laser's unit id does not look like the laser, so nothing was written."""
+    pass
+
 class CameraError(HardwareError):
     """Base class for camera-related errors."""
     pass

@@ -19,6 +19,9 @@ class MotorError(OpenshelfError):
     """Exception raised for motor-related errors."""
     pass
 
+class MotorBusLostError(OpenshelfError):
+    """No drive answers on the motor bus after it was used at another baud rate."""
+
 class ConfigError(OpenshelfError):
     """Exception raised for configuration-related errors."""
     pass

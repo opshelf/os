@@ -18,11 +18,14 @@ from typing import (
     List,
     TYPE_CHECKING,
     Union,
+    cast,
 )
 
 from hardware import motion_log
-from hardware.controller import SharedModbusController as Controller
+from hardware.controller import SharedModbusController as Controller, bounded_transactions
 from hardware.curtain import MotionSafetyInterlock
+from hardware.exceptions import HardwareError, ModbusConnectionError
+from hardware.laser import LaserBaudRepair
 from hardware.motor import MotorStatus
 from hardware.scale.scale_configs import (
     ScaleCalibrationParams,
@@ -70,6 +73,7 @@ from openshelf_os.exceptions import (
     IOBoxNotClearError,
     IOBoxUnreadableError,
     MotionInvariantError,
+    MotorBusLostError,
     MotorError,
     MovementError,
     ToolError,
@@ -212,6 +216,11 @@ STARTUP_HOME_SKIPPED_TRAY_ON_TOOL = (
 )
 # Tail of the refusal for a barcode missing from the demo cell map; callers match on it, so edit it here only.
 DEMO_MAP_MISSING_SUFFIX = " is not in the demo cell map."
+
+
+# Any drive answers this status read; whether it succeeds is all the laser repair asks.
+DRIVE_STATUS_REGISTER = 0x1003
+DRIVE_ANSWER_TIMEOUT_S = 0.3
 
 
 class Robot:
@@ -2714,6 +2723,39 @@ class Robot:
 
     async def get_laser_distance(self) -> float:
         return await self._require_laser().read_distance_mm()
+
+    async def repair_laser_baudrate(self) -> LaserBaudRepair:
+        """Save the laser bus's baud rate to a laser that talks at another one.
+
+        The laser can share the motor bus, which is deaf to the drives meanwhile: the caller keeps
+        the robot still. Raises MotorBusLostError when no drive answers afterwards.
+        """
+        laser = self._require_laser()
+        shares_motor_bus = self._laserbus is self._motorbus
+        if shares_motor_bus is True and await self._does_a_drive_answer() is False:
+            raise ModbusConnectionError("No drive answers on the motor bus; the laser was not touched")
+        try:
+            result = await laser.repair_baudrate()
+        except Exception as exc:
+            if shares_motor_bus is True and await self._does_a_drive_answer() is False:
+                raise MotorBusLostError("No drive answers after the laser repair") from exc
+            raise
+        if shares_motor_bus is True and await self._does_a_drive_answer() is False:
+            raise MotorBusLostError("No drive answers after the laser repair")
+        if result.needs_power_cycle is False:
+            await self._tool.restart_laser()
+        return result
+
+    async def _does_a_drive_answer(self) -> bool:
+        info = self.get_motor_info()
+        for motor in [*info["tool"], *info["io"]]:
+            try:
+                with bounded_transactions(DRIVE_ANSWER_TIMEOUT_S):
+                    await self._motorbus.read_holding_registers(int(cast(int, motor["motor_id"])), DRIVE_STATUS_REGISTER)
+            except HardwareError:
+                continue
+            return True
+        return False
 
     # ------------------------------------------------------------------ #
     #  Motor diagnostics

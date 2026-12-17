@@ -859,6 +859,10 @@ class Tool:
             and self._gs.activation_deferred is True
         )
 
+    async def restart_laser(self) -> None:
+        """Start a laser that failed at startup and answers now."""
+        await self._configure_laser_isolated(True)
+
     async def _configure_laser_isolated(self, isolate: bool) -> None:
         if self._laser is None:
             self._logger.info("Laser disabled via config")

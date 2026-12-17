@@ -930,6 +930,17 @@ export async function saveLaserZStallEnabled(enabled: boolean): Promise<boolean>
 	return response.enabled;
 }
 
+export interface LaserRepairResult {
+	/** Saved, but the laser uses it only after the robot is powered off and on. */
+	needs_power_cycle: boolean;
+	found_baudrate: number;
+	target_baudrate: number;
+}
+
+export async function repairLaser(): Promise<LaserRepairResult> {
+	return apiFetch<LaserRepairResult>('/calibration/laser/repair', { method: 'POST' });
+}
+
 export async function abortLaserAutoCalibration(): Promise<LaserAutoCalibrationSnapshot> {
 	return normalizeLaserAutoCalibrationSnapshot(
 		await apiFetch<Record<string, unknown>>('/calibration/laser/abort', { method: 'POST' })

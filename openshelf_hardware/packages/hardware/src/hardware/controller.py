@@ -38,6 +38,10 @@ transaction_bound_s: contextvars.ContextVar[Optional[float]] = contextvars.Conte
 )
 
 
+# Quiet time before the port's own baud rate returns: longer than a laser reply at 2400 baud.
+BAUD_SETTLE_S = 0.05
+
+
 @contextlib.contextmanager
 def bounded_transactions(timeout_s: float):
     token = transaction_bound_s.set(timeout_s)
@@ -84,6 +88,51 @@ class _PortLock:
                     waiter.set_result(None)
                     return
         self._locked = False
+
+
+class BaudSession:
+    """Single, unretried transactions with one unit while the caller holds the port.
+
+    Only `SharedModbusController.baud_session` builds one: it owns the port lock and puts the
+    port's own baud rate back when the session ends.
+    """
+
+    def __init__(self, client: AsyncModbusSerialClient, unit_id: int) -> None:
+        self._client = client
+        self._unit_id = unit_id
+
+    def set_baudrate(self, baudrate: int) -> None:
+        # Retuned in place, not reopened: callers check `connected` before they queue for the
+        # port, so closing it would fail a motor stop instead of making it wait its turn.
+        self._client.ctx.transport.sync_serial.baudrate = baudrate
+
+    async def _transact(self, request: Awaitable[Any]) -> Any:
+        # pymodbus closes the port after a run of unanswered requests, and a search is one.
+        self._client.ctx.count_until_disconnect = self._client.ctx.max_until_disconnect
+        try:
+            return await request
+        except ModbusException as exc:
+            if isinstance(exc.__cause__, asyncio.CancelledError):
+                raise exc.__cause__
+            raise ModbusError(f"No answer from unit {self._unit_id}: {exc}") from exc
+
+    async def read_registers(self, address: int, count: int) -> Optional[tuple[int, ...]]:
+        """The registers, or None when the unit answered with anything else. Raises ModbusError
+        when it did not answer."""
+        result = await self._transact(
+            self._client.read_holding_registers(address=address, count=count, device_id=self._unit_id)
+        )
+        registers = getattr(result, "registers", None)
+        if result.isError() or registers is None or len(registers) != count:
+            return None
+        return tuple(int(value) for value in registers)
+
+    async def write_registers(self, address: int, values: Sequence[int]) -> None:
+        result = await self._transact(
+            self._client.write_registers(address=address, values=list(values), device_id=self._unit_id)
+        )
+        if result.isError():
+            raise ModbusError(f"Write error to unit {self._unit_id}, register {address}: {result}")
 
 
 class SharedModbusController:
@@ -158,6 +207,42 @@ class SharedModbusController:
             yield
         finally:
             self.lock.release()
+
+    @contextlib.asynccontextmanager
+    async def baud_session(self, unit_id: int, *, timeout_s: float):
+        """Hold the port and talk to `unit_id` at baud rates other than the port's own.
+
+        Every other unit is unreachable until it ends, a motor stop included, so the caller makes
+        sure nothing is moving. The port's own baud rate is back before the lock is released,
+        whatever ended the session.
+        """
+        self._require_connected()
+        async with self._port_for_unit(unit_id):
+            client = self._require_connected()
+            previous_retries = client.ctx.retries
+            previous_timeout = client.ctx.comm_params.timeout_connect
+            client.ctx.retries = 0
+            client.ctx.comm_params.timeout_connect = timeout_s
+            session = BaudSession(client, int(unit_id))
+            try:
+                yield session
+            finally:
+                client.ctx.retries = previous_retries
+                client.ctx.comm_params.timeout_connect = previous_timeout
+                client.ctx.count_until_disconnect = client.ctx.max_until_disconnect
+                try:
+                    # A cancelled request may still be answered; let that pass at the old rate.
+                    await asyncio.sleep(BAUD_SETTLE_S)
+                finally:
+                    await self._restore_baudrate(session)
+
+    async def _restore_baudrate(self, session: BaudSession) -> None:
+        try:
+            session.set_baudrate(self.baudrate)
+        except Exception as exc:
+            logger.warning("Baud rate restore failed, reopening the port", extra={"port": self.port}, exc_info=exc)
+            if await self._reconnect() is False:
+                raise ModbusConnectionError(f"Port {self.port} did not return to {self.baudrate} baud") from exc
 
     def _require_connected(self) -> AsyncModbusSerialClient:
         if self.client is None or self.client.connected is not True:

@@ -23,6 +23,7 @@
 		type DoorAction
 	} from '$lib/api';
 	import ErrorMessage from '$lib/components/ErrorMessage.svelte';
+	import LaserRepair from '$lib/components/LaserRepair.svelte';
 	import StatusMessage from '$lib/components/StatusMessage.svelte';
 	import { t } from '$lib/i18n.svelte';
 	import {
@@ -1522,6 +1523,16 @@
 			</table>
 		</div>
 	{/if}
+
+	<LaserRepair
+		disabled={activeMotor !== null ||
+			movingMotor !== null ||
+			gripperAction !== null ||
+			doorAction !== null ||
+			isTesting === true ||
+			isHomingAll === true ||
+			sectionAction !== null}
+	/>
 
 	{#if message !== ''}
 		<StatusMessage {message} />
