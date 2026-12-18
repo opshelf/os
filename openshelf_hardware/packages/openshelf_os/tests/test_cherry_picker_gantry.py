@@ -250,9 +250,7 @@ async def test_the_tube_gripper_stays_still_when_the_gantry_fails_to_home(bus):
     # The jaws crash open and closed while homing; with Z still down in a rack they would hit
     # the neighbouring tubes.
     bus.faulted.add(Z)
-    config = CherryPickerConfig(
-        enabled=True, bus={"port": "/dev/ttyUSB0", "baudrate": 115200}, motors=axes()
-    )
+    config = CherryPickerConfig(enabled=True, motors=axes())
     picker = CherryPicker(bus, config)
 
     with pytest.raises(MotorError):
@@ -261,9 +259,7 @@ async def test_the_tube_gripper_stays_still_when_the_gantry_fails_to_home(bus):
 
 
 def cherry_picker(bus: Bus) -> CherryPicker:
-    config = CherryPickerConfig(
-        enabled=True, bus={"port": "/dev/ttyUSB0", "baudrate": 115200}, motors=axes()
-    )
+    config = CherryPickerConfig(enabled=True, motors=axes())
     return CherryPicker(bus, config)
 
 

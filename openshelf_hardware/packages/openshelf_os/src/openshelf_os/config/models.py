@@ -448,6 +448,10 @@ class RobotBus(BaseModel):
     motor: ModbusBusConfig
     scale: ModbusBusConfig
     laser: Optional[ModbusBusConfig] = None
+    # Every cherry picker motor (the script ran it at 115200 baud, 8N1); required once
+    # robot.cherry_picker is enabled. Never a port of the buses above: the cherry picker's Y (3)
+    # and Z (4) share the stage and rotate ids.
+    cherry_picker: Optional[ModbusBusConfig] = None
 
 
 class Parameters(BaseModel):
@@ -718,8 +722,14 @@ class Robot(BaseModel):
 
     @model_validator(mode="after")
     def _validate_cherry_picker_bus(self) -> Robot:
-        """Have the cherry picker config check its bus against the ports this robot opens for
-        its motor, scale and laser buses (see CherryPickerConfig.require_bus_apart_from)."""
+        """Refuse an enabled cherry picker without robot.bus.cherry_picker, or with it on a port
+        this robot may open for its motor, scale or laser bus: the ids clash with the LB4A's,
+        so on a shared bus one command would reach two drives."""
+        if not self.cherry_picker.enabled:
+            return self
+        cherry_picker_bus = self.bus.cherry_picker if self.bus is not None else None
+        if cherry_picker_bus is None:
+            raise ValueError("an enabled cherry picker needs robot.bus.cherry_picker configured")
         opened = {
             "motor": (True, MOTOR_PORT_CANDIDATES),
             "scale": (self.io.scale.enabled, SCALE_PORT_CANDIDATES),
@@ -737,5 +747,9 @@ class Robot(BaseModel):
                 ports[name] = [bus.port, *defaults]
             else:
                 ports[name] = [bus.port]
-        self.cherry_picker.require_bus_apart_from(ports)
+        for name, candidates in ports.items():
+            if cherry_picker_bus.port in candidates:
+                raise ValueError(
+                    f"the cherry picker bus cannot use the {name} bus port {cherry_picker_bus.port}"
+                )
         return self

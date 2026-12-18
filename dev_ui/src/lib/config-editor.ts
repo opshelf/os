@@ -166,6 +166,50 @@ function childEntries(
 	return out;
 }
 
+/** A list field's schema default (a copy), or undefined when it has none. */
+function listDefault(schema: Schema): JsonValue[] | undefined {
+	return Array.isArray(schema.default) ? (structuredClone(schema.default) as JsonValue[]) : undefined;
+}
+
+/** Returns `data` with every unset list on the way to `path` filled with its schema default,
+ *  so an edit inside a list shown from its default (see buildRows) keeps the other items and
+ *  writes an array, not an object keyed by index. */
+export function fillListDefaults(data: JsonValue, path: PathKey[], rows: Row[]): JsonValue {
+	const byId = new Map(rows.map((row) => [row.id, row]));
+	let next = data;
+	for (let depth = 1; depth < path.length; depth += 1) {
+		const prefix = path.slice(0, depth);
+		if (getAt(next, prefix) !== undefined) {
+			continue;
+		}
+		const row = byId.get(pathId(prefix));
+		const fallback = row === undefined ? undefined : listDefault(row.schema);
+		if (fallback !== undefined) {
+			next = setAt(next, prefix, fallback);
+		}
+	}
+	return next;
+}
+
+/** For a path inside a list that `original` does not have, the list's path, its schema
+ *  default and the default's value at `path`: what reverting that path puts back. */
+export function listDefaultAt(
+	original: JsonValue | undefined,
+	path: PathKey[],
+	rows: Row[]
+): { listPath: PathKey[]; list: JsonValue[]; value: JsonValue | undefined } | undefined {
+	const byId = new Map(rows.map((row) => [row.id, row]));
+	for (let depth = 1; depth < path.length; depth += 1) {
+		const listPath = path.slice(0, depth);
+		const row = byId.get(pathId(listPath));
+		const list = row === undefined ? undefined : listDefault(row.schema);
+		if (list !== undefined && getAt(original, listPath) === undefined) {
+			return { listPath, list, value: getAt(list, path.slice(depth)) };
+		}
+	}
+	return undefined;
+}
+
 export function buildRows(data: JsonValue | undefined, rootSchema: Schema, defs: Record<string, Schema>): Row[] {
 	const rows: Row[] = [];
 
@@ -182,7 +226,9 @@ export function buildRows(data: JsonValue | undefined, rootSchema: Schema, defs:
 		const schema = described.schema;
 		const key = path.length === 0 ? '' : String(path[path.length - 1]);
 		const name = itemName(value);
-		const children = field.kind === 'group' ? childEntries(schema, value) : [];
+		// An unset list shows its default items (still not present), so they can be seen and edited.
+		const walked = value === undefined ? listDefault(schema) ?? value : value;
+		const children = field.kind === 'group' ? childEntries(schema, walked) : [];
 		if (path.length > 0) {
 			rows.push({
 				path,
@@ -200,9 +246,9 @@ export function buildRows(data: JsonValue | undefined, rootSchema: Schema, defs:
 			});
 		}
 		for (const child of children) {
-			const container = value !== null && typeof value === 'object' ? (value as Record<string, JsonValue>) : undefined;
+			const container = walked !== null && typeof walked === 'object' ? (walked as Record<string, JsonValue>) : undefined;
 			const childValue = container === undefined ? undefined : (container as Record<string, JsonValue>)[child.key as string];
-			const childPresent = present && container !== undefined && child.key in container;
+			const childPresent = present && value !== undefined && container !== undefined && child.key in container;
 			const childName = typeof child.key === 'number' ? itemName(childValue) : null;
 			walk(
 				[...path, child.key],

@@ -7,6 +7,8 @@
 		UNSET,
 		boundsHint,
 		buildRows,
+		fillListDefaults,
+		listDefaultAt,
 		changedLeaves,
 		filterRows,
 		formatValue,
@@ -15,6 +17,7 @@
 		localIssue,
 		pathId,
 		pruneAbsent,
+		sameValue,
 		setAt,
 		type JsonValue,
 		type PathKey,
@@ -214,13 +217,25 @@
 
 	function setValue(path: PathKey[], value: JsonValue | typeof UNSET): void {
 		setBadInput(pathId(path), false);
-		const next = setAt(clone(draft), path, value);
+		const next = setAt(fillListDefaults(clone(draft), path, rows), path, value);
 		draft = value === UNSET ? pruneAbsent(next, original, path) : next;
 	}
 
 	function revert(row: Row): void {
 		const before = getAt(original, row.path);
-		setValue(row.path, before === undefined ? UNSET : clone(before));
+		const fromList = before === undefined ? listDefaultAt(original, row.path, rows) : undefined;
+		if (fromList === undefined) {
+			setValue(row.path, before === undefined ? UNSET : clone(before));
+			return;
+		}
+		// Inside a list filled from its default: put the default back, and unset the list again
+		// once nothing in it differs from the default.
+		setBadInput(pathId(row.path), false);
+		let next = setAt(clone(draft), row.path, fromList.value === undefined ? UNSET : clone(fromList.value));
+		if (sameValue(getAt(next, fromList.listPath), fromList.list)) {
+			next = pruneAbsent(setAt(next, fromList.listPath, UNSET), original, fromList.listPath);
+		}
+		draft = next;
 	}
 
 	function parseNumber(text: string, row: Row): JsonValue {
@@ -289,7 +304,8 @@
 	}
 
 	function shownValue(row: Row): JsonValue | undefined {
-		return row.present ? row.value : row.field.defaultValue;
+		// An unset field inside a list shown from its default carries that item's value.
+		return row.present ? row.value : (row.value ?? row.field.defaultValue);
 	}
 
 	function hex(value: JsonValue | undefined): string {

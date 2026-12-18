@@ -1,14 +1,12 @@
 """Config models, enums and dataclasses for the cherry picker's motors, and the names and ids
 that identify them."""
 
-from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from enum import IntEnum, StrEnum
 from typing import Self
 
 from pydantic import BaseModel, Field, model_validator
 
-from openshelf_os.config.bus_models import ModbusBusConfig
 from openshelf_os.config.motor_models import Motor as MotorConfig
 
 # ── All motors ───────────────────────────────────────────────────────────────────────────────
@@ -159,13 +157,10 @@ class RevoluteConfig(BaseModel):
 
 class CherryPickerConfig(BaseModel):
     """robot.cherry_picker in config.json: whether the cherry picker is fitted, and every one of
-    its motors. Off by default, so a config without the section loads as before."""
+    its motors. Off by default, so a config without the section loads as before. Its bus is
+    robot.bus.cherry_picker, with the robot's other buses."""
 
     enabled: bool = False
-    # The RS-485 bus every cherry picker motor is on (the script ran it at 115200 baud, 8N1);
-    # required once enabled. Not the LB4A's motor bus: Y (3) and Z (4) share its stage and
-    # rotate ids.
-    bus: ModbusBusConfig | None = None
     # The gantry axes (cp_x, cp_y, cp_z); required once enabled.
     motors: list[CherryPickerMotorConfig] = Field(default_factory=list)
     tube_gripper: TubeGripperConfig = Field(default_factory=TubeGripperConfig)
@@ -174,8 +169,8 @@ class CherryPickerConfig(BaseModel):
     @model_validator(mode="after")
     def _validate_motors(self) -> Self:
         """Refuse a config the cherry picker cannot start with: a motor in `motors` that is not
-        a gantry axis, an axis listed twice, two motors sharing a bus id, or (when enabled) no
-        bus or a gantry axis missing or disabled."""
+        a gantry axis, an axis listed twice, two motors sharing a bus id, or (when enabled) a
+        gantry axis missing or disabled. Robot checks the bus (robot.bus.cherry_picker)."""
         axes = (CherryPickerMotorName.X, CherryPickerMotorName.Y, CherryPickerMotorName.Z)
         names = [motor.motor_name for motor in self.motors]
         strays = sorted({name.value for name in names if name not in axes})
@@ -196,8 +191,6 @@ class CherryPickerConfig(BaseModel):
             )
 
         if self.enabled:
-            if self.bus is None:
-                raise ValueError("an enabled cherry picker needs its bus configured")
             enabled = {motor.motor_name for motor in self.motors if motor.enabled}
             missing = [name.value for name in axes if name not in enabled]
             if missing:
@@ -206,20 +199,6 @@ class CherryPickerConfig(BaseModel):
                     + ", ".join(missing)
                 )
         return self
-
-    def require_bus_apart_from(self, ports: Mapping[str, Sequence[str]]) -> None:
-        """Raise ValueError if the bus is on a port another bus uses. `ports` maps each other
-        bus's name to every port it may open (the robot config supplies the LB4A's motor,
-        scale and laser buses). The ids clash with the LB4A's (Y and Z with the stage and
-        rotate), so on a shared bus one command would reach two drives. Nothing to check while
-        disabled."""
-        if not self.enabled or self.bus is None:
-            return
-        for name, candidates in ports.items():
-            if self.bus.port in candidates:
-                raise ValueError(
-                    f"the cherry picker bus cannot use the {name} bus port {self.bus.port}"
-                )
 
 
 # ─────────────────────────────────────────────────────────────────────────────────────────────

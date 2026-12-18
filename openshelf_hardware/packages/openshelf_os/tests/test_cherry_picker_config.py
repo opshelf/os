@@ -30,7 +30,6 @@ def axis(name: str, unit: int, enabled: bool = True) -> dict:
 
 
 GANTRY = [axis("cp_x", 1), axis("cp_y", 3), axis("cp_z", 4)]
-BUS = {"port": "/dev/ttyUSB0", "baudrate": 115200}
 
 
 @pytest.mark.parametrize(
@@ -40,11 +39,9 @@ BUS = {"port": "/dev/ttyUSB0", "baudrate": 115200}
         ({"motors": GANTRY, "revolute": {"motor_id": 4}}, "share bus ids"),
         # Enabled without Z: the gantry cannot keep the gripper out of the racks.
         (
-            {"enabled": True, "bus": BUS, "motors": GANTRY[:2] + [axis("cp_z", 4, enabled=False)]},
+            {"enabled": True, "motors": GANTRY[:2] + [axis("cp_z", 4, enabled=False)]},
             "cp_z",
         ),
-        # Enabled without a bus: nothing to reach the drives on.
-        ({"enabled": True, "motors": GANTRY}, "needs its bus"),
     ],
 )
 def test_a_cherry_picker_config_it_cannot_run_on_is_refused(config, reason):
@@ -54,29 +51,31 @@ def test_a_cherry_picker_config_it_cannot_run_on_is_refused(config, reason):
 
 def test_a_complete_gantry_is_accepted():
     # Refusing it would leave a cherry picker robot unable to boot.
-    assert CherryPickerConfig.model_validate({"enabled": True, "bus": BUS, "motors": GANTRY}).enabled
+    assert CherryPickerConfig.model_validate({"enabled": True, "motors": GANTRY}).enabled
+
+
+def robot_with_cherry_picker_bus(cherry_picker_bus: dict | None) -> dict:
+    bus = dict(LB4A_ROBOT["bus"])
+    if cherry_picker_bus is not None:
+        bus["cherry_picker"] = cherry_picker_bus
+    return dict(LB4A_ROBOT, bus=bus, cherry_picker={"enabled": True, "motors": GANTRY})
 
 
 @pytest.mark.parametrize(
-    "port, accepted",
+    "cherry_picker_bus, refusal",
     [
         # The fixture's motor bus: X (1) answers alone, but Y (3) and Z (4) share the stage's and
         # rotate's ids, so one command would move two drives.
-        ("/dev/ttyACM0", False),
-        ("/dev/ttyACM7", True),
+        ({"port": "/dev/ttyACM0", "baudrate": 115200}, "motor bus port"),
+        # Enabled without a bus: nothing to reach the drives on.
+        (None, "needs robot.bus.cherry_picker"),
+        ({"port": "/dev/ttyACM7", "baudrate": 115200}, None),
     ],
 )
-def test_a_cherry_picker_bus_on_the_lb4a_motor_bus_port_is_refused(port, accepted):
-    robot = dict(
-        LB4A_ROBOT,
-        cherry_picker={
-            "enabled": True,
-            "bus": {"port": port, "baudrate": 115200},
-            "motors": GANTRY,
-        },
-    )
-    if accepted:
+def test_an_enabled_cherry_picker_needs_its_own_bus(cherry_picker_bus, refusal):
+    robot = robot_with_cherry_picker_bus(cherry_picker_bus)
+    if refusal is None:
         Robot.model_validate(robot)
     else:
-        with pytest.raises(ValidationError, match="motor bus port"):
+        with pytest.raises(ValidationError, match=refusal):
             Robot.model_validate(robot)

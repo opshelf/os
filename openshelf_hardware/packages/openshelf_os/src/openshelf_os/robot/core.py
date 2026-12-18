@@ -46,6 +46,7 @@ from openshelf_os.common import (
     resolve_grid_path,
 )
 from openshelf_os.demo_side_rename import migrate_demo_side_rename
+from openshelf_os.config.bus_models import ModbusBusConfig
 from openshelf_os.config.models import compare_gpio_pins_to_defaults
 from openshelf_os.config.motor_models import MotorName, RotatePosition
 from openshelf_os.serial_ports import (
@@ -282,8 +283,8 @@ class Robot:
 
         # On its own bus: the config refuses one that shares a port with the buses above.
         cherry_picker_config = self._config.robot.cherry_picker
-        if cherry_picker_config.enabled is True and cherry_picker_config.bus is not None:
-            bus = cherry_picker_config.bus
+        bus = self._cherry_picker_bus_config()
+        if cherry_picker_config.enabled is True and bus is not None:
             self._cherry_picker_bus = Controller(
                 port=bus.port, baudrate=bus.baudrate, parity=bus.parity, timeout=bus.timeout
             )
@@ -575,13 +576,18 @@ class Robot:
                 raise
             self._logger.warning("Cabinet configure failed", exc_info=exc)
 
+    def _cherry_picker_bus_config(self) -> ModbusBusConfig | None:
+        """The cherry picker's bus settings (robot.bus.cherry_picker), or None when unset."""
+        robot_bus = self._config.robot.bus
+        return robot_bus.cherry_picker if robot_bus is not None else None
+
     async def _connect_cherry_picker_bus(self, isolate: bool) -> bool:
         """Connect the cherry picker's bus, if it has one. Returns whether it is usable: True
         when there is no cherry picker. A failure raises unless `isolate`."""
         bus = self._cherry_picker_bus
         if self._cherry_picker is None or bus is None:
             return True
-        config = self._cherry_picker.config.bus
+        config = self._cherry_picker_bus_config()
         if config is None:
             raise ConfigError("The cherry picker has no bus configured")
         settings = {
