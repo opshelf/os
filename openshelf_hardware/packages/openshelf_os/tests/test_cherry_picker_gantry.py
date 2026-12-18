@@ -7,10 +7,13 @@ import pytest
 from hardware.exceptions import ModbusError, MotorError
 from hardware.motors.motor import MotorStatus
 from openshelf_os.cherry_picker.cherry_picker import CherryPicker
+from openshelf_os.cherry_picker.exceptions import CherryPickerRefusal
 from openshelf_os.cherry_picker.gantry import CherryPickerGantry
 from openshelf_os.cherry_picker.models import (
     CherryPickerConfig,
     CherryPickerMotorConfig,
+    CherryPickerMotorName,
+    RefusalCode,
 )
 from openshelf_os.exceptions import MovementError
 
@@ -61,6 +64,8 @@ class Bus:
             self.position[unit] = 0
 
     async def read_holding_register_block(self, unit, address, count=1, **_kwargs):
+        if unit in self.silent:
+            raise ModbusError(f"No response from unit {unit}")
         if address == ENCODER_HIGH:
             if self.path[unit] and unit not in self.faulted:
                 self.position[unit] = self.path[unit].pop(0)
@@ -253,3 +258,49 @@ async def test_the_tube_gripper_stays_still_when_the_gantry_fails_to_home(bus):
     with pytest.raises(MotorError):
         await picker.home()
     assert bus.registers[TUBE_GRIPPER] == {}
+
+
+def cherry_picker(bus: Bus) -> CherryPicker:
+    config = CherryPickerConfig(
+        enabled=True, bus={"port": "/dev/ttyUSB0", "baudrate": 115200}, motors=axes()
+    )
+    return CherryPicker(bus, config)
+
+
+async def test_a_jog_past_travel_is_refused_not_shortened(bus):
+    picker = cherry_picker(bus)
+    await picker.gantry.home()
+    await picker.move_motor(CherryPickerMotorName.X, 220)
+    bus.triggers.clear()
+
+    with pytest.raises(CherryPickerRefusal) as refusal:
+        await picker.jog_motor(CherryPickerMotorName.X, 10)
+    assert refusal.value.code is RefusalCode.OUT_OF_RANGE
+    assert bus.started() == []
+
+
+async def test_a_second_motor_is_refused_while_one_moves(bus):
+    picker = cherry_picker(bus)
+    await picker.gantry.home()
+    move = asyncio.create_task(picker.move_motor(CherryPickerMotorName.X, 100))
+    await asyncio.sleep(0)
+
+    # the revolute is outside the gantry's own lock, so only the cherry picker's refuses it
+    with pytest.raises(CherryPickerRefusal) as refusal:
+        await picker.jog_motor(CherryPickerMotorName.REVOLUTE, 5)
+    assert refusal.value.code is RefusalCode.BUSY
+    await move
+    assert bus.registers[REVOLUTE] == {}
+
+
+async def test_a_drive_that_does_not_answer_reads_as_not_connected(bus):
+    picker = cherry_picker(bus)
+    bus.client = type("Client", (), {"connected": True})()
+    bus.silent.add(X)
+
+    readings = {reading.name: reading for reading in await picker.read_motors()}
+
+    assert readings[CherryPickerMotorName.X].connected is False
+    assert readings[CherryPickerMotorName.X].position is None
+    assert readings[CherryPickerMotorName.Y].connected is True
+    assert readings[CherryPickerMotorName.Y].homed is False

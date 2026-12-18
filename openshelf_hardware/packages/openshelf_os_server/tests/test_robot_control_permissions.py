@@ -37,6 +37,8 @@ ROBOT_CONTROL_ROUTES: list[tuple[str, str, Any]] = [
     ("POST", "/api/robot/debug/motors/x_axis/crash", None),
     ("POST", "/api/robot/debug/motors/x_axis/clear", None),
     ("POST", "/api/robot/debug/motors/probe", None),
+    ("POST", "/api/cherry-picker/motors/cp_x/move", {"position": 0}),
+    ("POST", "/api/cherry-picker/motors/cp_x/jog", {"delta": 1}),
     ("POST", "/api/robot/debug/power/motor/cycle", None),
     ("POST", "/api/robot/debug/door", {}),
     ("POST", "/api/robot/debug/scale/calibration/params", {}),

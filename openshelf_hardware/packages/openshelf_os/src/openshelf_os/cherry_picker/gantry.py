@@ -8,11 +8,13 @@ from hardware.controller import SharedModbusController
 from hardware.curtain import MotionSafetyInterlock
 from hardware.motors.motor import Motor, MotorStatus
 
+from openshelf_os.cherry_picker.exceptions import CherryPickerRefusal
 from openshelf_os.cherry_picker.models import (
     CherryPickerMotorConfig,
     CherryPickerMotorName,
+    RefusalCode,
 )
-from openshelf_os.exceptions import ConfigError, MovementError
+from openshelf_os.exceptions import ConfigError
 
 # How far from its home position Z may read and still count as up.
 Z_UP_TOLERANCE_MM = 1.0
@@ -135,6 +137,27 @@ class CherryPickerGantry:
                 # Callers handle motor errors, not exception groups.
                 raise group.exceptions[0] from group
 
+    async def move_axis(self, name: CherryPickerMotorName, target_mm: float) -> None:
+        """Move one axis to `target_mm`, with the same refusals as move_xy() for X and Y and
+        move_z() for Z. The other axes stay where they are."""
+        if name is CherryPickerMotorName.Z:
+            await self.move_z(target_mm)
+            return
+        motor, config = self.axis(name)
+        with self._exclusive_motion():
+            self._require_homed_and_in_range(motor, config, target_mm)
+            await self._require_z_up()
+            await motor.move_to_position(target_mm)
+
+    def axis(self, name: CherryPickerMotorName) -> tuple[Motor, CherryPickerMotorConfig]:
+        """The motor and config of gantry axis `name`. Raises KeyError for any other motor."""
+        axes = {
+            CherryPickerMotorName.X: (self.x, self._x_config),
+            CherryPickerMotorName.Y: (self.y, self._y_config),
+            CherryPickerMotorName.Z: (self.z, self._z_config),
+        }
+        return axes[name]
+
     async def move_z(self, z_mm: float) -> None:
         """Move the gripper to `z_mm` below its home position; 0 raises it fully.
 
@@ -149,7 +172,7 @@ class CherryPickerGantry:
         """Refuse a motion while another runs. Queueing it instead would let a Z move that was
         waiting on a failed X/Y move lower the gripper in the wrong place."""
         if self._is_in_motion:
-            raise MovementError("The cherry picker gantry is already moving")
+            raise CherryPickerRefusal(RefusalCode.BUSY, "The cherry picker gantry is already moving")
         self._is_in_motion = True
         try:
             yield
@@ -160,11 +183,12 @@ class CherryPickerGantry:
         self, motor: Motor, config: CherryPickerMotorConfig, target_mm: float
     ) -> None:
         """Refuse a move of `motor` unless it is homed and `target_mm` is within its configured
-        travel (a NaN target is refused too). Raises MovementError."""
+        travel (a NaN target is refused too). Raises CherryPickerRefusal."""
         if not motor.is_homed():
-            raise MovementError(f"{config.motor_name} is not homed")
+            raise CherryPickerRefusal(RefusalCode.NOT_HOMED, f"{config.motor_name} is not homed")
         if not config.lower_lim <= target_mm <= config.lim:
-            raise MovementError(
+            raise CherryPickerRefusal(
+                RefusalCode.OUT_OF_RANGE,
                 f"{config.motor_name} target {target_mm} mm is outside "
                 f"{config.lower_lim}-{config.lim} mm"
             )
@@ -172,18 +196,27 @@ class CherryPickerGantry:
     async def _require_z_up(self, _target_mm: float | None = None) -> None:
         """X/Y motion guard: the gripper hangs into the racks unless Z is homed and up."""
         if not self.z.is_homed():
-            raise MovementError("Z is not homed; home it before moving X or Y")
+            raise CherryPickerRefusal(
+                RefusalCode.NOT_HOMED, "Z is not homed; home it before moving X or Y"
+            )
         if self.z._status is MotorStatus.MOVING:
-            raise MovementError("Z is moving; wait for it before moving X or Y")
+            raise CherryPickerRefusal(
+                RefusalCode.AXIS_MOVING, "Z is moving; wait for it before moving X or Y"
+            )
         z_mm = await self.z.get_position(strict=True)
         if abs(z_mm) > Z_UP_TOLERANCE_MM:
-            raise MovementError(
-                f"Z is at {z_mm:.2f} mm, not up; raise it before moving X or Y"
+            raise CherryPickerRefusal(
+                RefusalCode.Z_NOT_UP,
+                f"Z is at {z_mm:.2f} mm, not up; raise it before moving X or Y",
             )
 
     async def _require_z_may_move(self, target_mm: float | None) -> None:
         """Z motion guard: X and Y stand still, and a move to a position needs Z homed."""
         if MotorStatus.MOVING in (self.x._status, self.y._status):
-            raise MovementError("X or Y is moving; wait for it before moving Z")
+            raise CherryPickerRefusal(
+                RefusalCode.AXIS_MOVING, "X or Y is moving; wait for it before moving Z"
+            )
         if target_mm is not None and not self.z.is_homed():
-            raise MovementError("Z is not homed; home it before moving it")
+            raise CherryPickerRefusal(
+                RefusalCode.NOT_HOMED, "Z is not homed; home it before moving it"
+            )

@@ -5,6 +5,7 @@ export const zhNav: Record<string, string> = {
 	storage: '存储',
 	cameras: '摄像头',
 	motors: '电机',
+	'cherry picker': '挑管机',
 	scale: '电子秤',
 	sizer: '尺寸测量',
 	scanner: '扫码',

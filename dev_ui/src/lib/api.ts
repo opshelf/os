@@ -1332,6 +1332,55 @@ export async function moveMotor(
 	});
 }
 
+export type CherryPickerMotorName = 'cp_x' | 'cp_y' | 'cp_z' | 'cp_tube_gripper' | 'cp_revolute';
+
+export type CherryPickerMotorUnit = 'mm' | 'percent' | 'degrees';
+
+export interface CherryPickerMotor {
+	name: CherryPickerMotorName;
+	unit: CherryPickerMotorUnit;
+	connected: boolean;
+	// null when the drive did not answer or the gripper is not homed
+	position: number | null;
+	// null for the revolute, which has no home
+	homed: boolean | null;
+	minimum: number;
+	maximum: number;
+}
+
+export interface CherryPickerMotors {
+	enabled: boolean;
+	// a cherry picker motion is running, so the motors were not read
+	busy: boolean;
+	motors: CherryPickerMotor[];
+}
+
+export async function getCherryPickerMotors(): Promise<CherryPickerMotors> {
+	return apiFetch<CherryPickerMotors>('/cherry-picker/motors');
+}
+
+export async function moveCherryPickerMotor(
+	motorName: CherryPickerMotorName,
+	position: number
+): Promise<{ success: boolean }> {
+	return apiFetch<{ success: boolean }>(`/cherry-picker/motors/${motorName}/move`, {
+		method: 'POST',
+		headers: { 'Content-Type': 'application/json' },
+		body: JSON.stringify({ position })
+	});
+}
+
+export async function jogCherryPickerMotor(
+	motorName: CherryPickerMotorName,
+	delta: number
+): Promise<{ success: boolean }> {
+	return apiFetch<{ success: boolean }>(`/cherry-picker/motors/${motorName}/jog`, {
+		method: 'POST',
+		headers: { 'Content-Type': 'application/json' },
+		body: JSON.stringify({ delta })
+	});
+}
+
 export interface WifiNetwork {
 	ssid: string;
 	signal: number;

@@ -130,6 +130,7 @@ from openshelf_os_server.routers import (
     calibration,
     camera,
     chemicals,
+    cherry_picker,
     cycle_test,
     demo,
     import_jobs,
@@ -214,6 +215,7 @@ ROBOT_UNAVAILABLE_REQUEST_PATH_PREFIXES = (
     "/api/calibration",
     "/api/demo",
     "/api/cabinet",
+    "/api/cherry-picker",
 )
 
 
@@ -1675,6 +1677,7 @@ app.include_router(audit.router)
 app.include_router(camera.router, prefix="/api/camera")
 app.include_router(iobox_sizer.router, prefix="/api/iobox/sizer")
 app.include_router(cabinet.router, prefix="/api/cabinet")
+app.include_router(cherry_picker.router, prefix="/api/cherry-picker")
 app.include_router(robot.router, prefix="/api/robot")
 app.include_router(storage.router, prefix="/api/storage")
 app.include_router(import_jobs.router, prefix="/api/import-jobs")

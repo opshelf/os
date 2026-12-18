@@ -2858,6 +2858,11 @@ class Robot:
             ],
         }
 
+    @property
+    def cherry_picker(self) -> CherryPicker | None:
+        """The cherry picker, or None when the config leaves it disabled."""
+        return self._cherry_picker
+
     def _get_motor_by_name(self, name: str) -> Optional["Motor"]:
         tool_motors = {
             MotorName.X_AXIS: self._tool._mx,

@@ -12,7 +12,7 @@ from openshelf_os.config.bus_models import ModbusBusConfig
 from openshelf_os.config.motor_models import Motor as MotorConfig
 
 # ── All motors ───────────────────────────────────────────────────────────────────────────────
-# Names shared by every cherry picker motor.
+# Names, units, refusal codes and readings shared by every cherry picker motor.
 
 
 class CherryPickerMotorName(StrEnum):
@@ -27,6 +27,38 @@ class CherryPickerMotorName(StrEnum):
     Z = "cp_z"
     TUBE_GRIPPER = "cp_tube_gripper"
     REVOLUTE = "cp_revolute"
+
+
+class MotorUnit(StrEnum):
+    """The unit a motor's position is set and read in."""
+
+    MM = "mm"  # gantry axes: distance from home
+    PERCENT = "percent"  # tube gripper: share of the measured stroke, 0 open, 100 closed
+    DEGREES = "degrees"  # revolute: angle from where its drive powered up
+
+
+class RefusalCode(StrEnum):
+    """Why the cherry picker refused a motion before anything moved. Each is also an API error
+    code with its own operator sentence."""
+
+    BUSY = "cherry_picker_busy"  # another cherry picker motion is running
+    NOT_HOMED = "cherry_picker_not_homed"
+    OUT_OF_RANGE = "cherry_picker_out_of_range"
+    Z_NOT_UP = "cherry_picker_z_not_up"  # X or Y asked to move with the gripper lowered
+    AXIS_MOVING = "cherry_picker_axis_moving"  # Z asked to move while X or Y travel, or back
+
+
+@dataclass(frozen=True)
+class MotorReading:
+    """One motor's state for display: whether its drive answered and where it is."""
+
+    name: CherryPickerMotorName
+    unit: MotorUnit
+    connected: bool  # the drive answered a position read
+    position: float | None  # in `unit`; None when unread or not yet meaningful (unhomed gripper)
+    homed: bool | None  # None for the revolute, which has no home
+    minimum: float  # travel a move may target, in `unit`
+    maximum: float
 
 
 # ─────────────────────────────────────────────────────────────────────────────────────────────
@@ -112,6 +144,10 @@ class RevoluteConfig(BaseModel):
 
     motor_id: int = 5
     speed_rpm: float = Field(100.0, gt=0)
+    # Angles a move may target, from the power-up position. The script's positions spanned one
+    # turn (0 and 12000 counts); widen only once the gripper's cabling is known to allow it.
+    min_degrees: float = 0.0
+    max_degrees: float = 360.0
 
 
 # ─────────────────────────────────────────────────────────────────────────────────────────────

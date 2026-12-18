@@ -52,6 +52,14 @@ class TubeGripper:
         """Whether home() has measured the stroke and open direction since the last restart."""
         return self.open_range is not None and self.open_sign is not None
 
+    def percent_closed(self, position: int) -> float | None:
+        """`position` (encoder pulses) as a share of the measured stroke, 0 open and 100 closed:
+        the inverse of move_to_percent()'s target. None unless homed with position 0 meaning
+        closed, since only then does a position say how far the jaws are open."""
+        if self.open_range is None or self.open_sign is None or self.zero_ref != ZeroRef.CLOSED:
+            return None
+        return 100.0 * (1.0 - position / (self.open_sign * self.open_range))
+
     def invalidate(self) -> None:
         """Forget the measured stroke, so move_to_percent waits for a new home()."""
         self.open_range = self.close_range = self.open_sign = None

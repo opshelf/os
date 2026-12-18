@@ -83,6 +83,7 @@ class Revolute:
         """move_to in degrees from the power-up position; returns the arrived angle."""
         return counts_to_degrees(await self.move_to(degrees_to_counts(degrees)))
 
-    async def read_degrees(self) -> float:
-        """Current angle in degrees from the power-up position."""
-        return counts_to_degrees(await self.drive.read_position())
+    async def read_degrees(self, *, bounded: bool = False) -> float:
+        """Current angle in degrees from the power-up position. `bounded` makes the read one
+        short try (see IC42Drive.read_position)."""
+        return counts_to_degrees(await self.drive.read_position(bounded=bounded))
