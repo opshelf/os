@@ -8,6 +8,7 @@ import traceback
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager, contextmanager
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
@@ -108,8 +109,10 @@ def log_io_box_guard(
     """Log one IO-box occupancy guard decision, so a retrieval into a full box can be traced.
 
     `check` is admission, dequeue or bin. `outcome` is allowed, blocked, skipped (safety
-    bypass) or read_failed; the bin check, whose callers need the box both empty and full,
-    logs occupied or empty. `cached` marks a reading from the scale poll, `scale_age_s` its age.
+    bypass) or read_failed. An admission behind other commands logs deferred; a queued retrieve
+    holding for the box to empty logs waiting once, then superseded or wait_expired if it is
+    refused. The bin check, whose callers need the box both empty and full, logs occupied or
+    empty. `cached` marks a reading from the scale poll, `scale_age_s` its age.
     """
     # Logging must never change the guard's decision, so tolerate odd values instead of raising.
     if isinstance(weight_grams, (int, float)) is False:
@@ -146,8 +149,25 @@ def log_io_box_guard(
 CRASH_INCIDENT_ERROR_TYPES = frozenset({"HardwareFault", "GripVerification"})
 
 SCALE_PRE_RETRIEVE_READ_TIMEOUT_SECONDS = 2.0
+IO_BOX_OCCUPIED_CODE = "io_box_occupied"
 IO_BOX_OCCUPIED_ERROR = "The IO box is not empty. Take the item off the scale and wait for it to read empty."
 SCALE_UNREADABLE_ERROR = "Could not read the scale. Check its cable."
+
+
+@dataclass(frozen=True)
+class QueuedRetrieveIoBoxWait:
+    """How a queued retrieve waits for the IO box to empty before it is refused as occupied.
+
+    An integration queues the next retrieve while the current one delivers; the operator then
+    takes each item out as it arrives. Without the wait the next retrieve would be refused the
+    moment it reached the head of the queue, before anyone could empty the box.
+    """
+
+    timeout_s: float = 120.0
+    poll_s: float = 0.5
+
+
+QUEUED_RETRIEVE_IO_BOX_WAIT = QueuedRetrieveIoBoxWait()
 ESTOP_POLL_INTERVAL_SECONDS = 0.05
 ESTOP_UNAVAILABLE_REASON = "The emergency stop could not be read. Check the robot before continuing."
 PHYSICAL_ESTOP_REASON = "The emergency stop was pressed. Release it, then reset the robot."
@@ -525,8 +545,16 @@ class RobotWorker:
         self._cycles_since_home = 0
         self._idle_since = time.monotonic()
         self._scheduled_home: Optional[QueuedOperation] = None
-        # A cycle dequeued while a home was due; it stays in _queued_commands so discards still fail it.
+        # A cycle dequeued while a home was due, or a retrieve waiting for the IO box to empty; it
+        # stays in _queued_commands so discards still fail it.
         self._held_operation: Optional[QueuedOperation] = None
+        self._io_box_wait = QUEUED_RETRIEVE_IO_BOX_WAIT
+        # The retrieve the IO-box wait is timing, when that wait ends, and when to re-read.
+        self._io_box_wait_operation: Optional[QueuedOperation] = None
+        self._io_box_wait_deadline = 0.0
+        self._io_box_wait_next_read = 0.0
+        # Set by the admission that holds the retrieve, so admission knows not to end the wait.
+        self._io_box_wait_holding = False
         self._scheduled_home_failed = False
         self._worker_task: Optional[asyncio.Task] = None
         self._estop_monitor_task: Optional[asyncio.Task] = None
@@ -670,7 +698,9 @@ class RobotWorker:
         that refuses it, or None. An unread box is refused as scale_unreadable, not as occupied.
 
         Admission only saw the box at submit time; an earlier queued retrieval may have
-        filled it since. The cached poll can predate that delivery, so read directly.
+        filled it since. The cached poll can predate that delivery, so read directly. While the
+        retrieve already waits for the box to empty, only a stable empty reading releases it (an
+        unread or unsettled box keeps it waiting), and repeated occupied readings are not logged.
         """
         command = operation.command
         if isinstance(command, RetrieveItemCommand) is False or isinstance(command, DeliverTrayCommand) is True:
@@ -688,6 +718,12 @@ class RobotWorker:
                 data = await asyncio.wait_for(self.get_scale_data(), SCALE_PRE_RETRIEVE_READ_TIMEOUT_SECONDS)
                 weight = data.absolute_weight
             except Exception as err:
+                if self._io_box_wait_operation is operation:
+                    # The box last read occupied: an unread one keeps the retrieve waiting, and the
+                    # wait's deadline still refuses it as occupied.
+                    logger.warning("Scale read failed while a retrieve waits for the IO box: %s", err, exc_info=err)
+                    log_io_box_guard(logger, "dequeue", "read_failed", **ids)
+                    return (IO_BOX_OCCUPIED_CODE, IO_BOX_OCCUPIED_ERROR)
                 # Where the pre-extend check enforces, an unread box would be refused there anyway,
                 # after a full pick and travel; refuse it here instead.
                 fail_closed = self._invariant_mode("io_box_clear_before_extend") == "enforce"
@@ -697,8 +733,63 @@ class RobotWorker:
                 log_io_box_guard(logger, "dequeue", "read_failed_refused" if fail_closed else "read_failed", **ids)
                 return ("scale_unreadable", SCALE_UNREADABLE_ERROR) if fail_closed else None
             occupied = weight > SCALE_OCCUPIED_THRESHOLD_GRAMS
-            log_io_box_guard(logger, "dequeue", "blocked" if occupied else "allowed", weight_grams=weight, **ids)
-            return ("io_box_occupied", IO_BOX_OCCUPIED_ERROR) if occupied else None
+            if self._io_box_wait_operation is operation and data.status.stable is False:
+                # A pan still moving under a hand lifting the item out does not release the wait.
+                occupied = True
+            if occupied is False or self._io_box_wait_operation is not operation:
+                log_io_box_guard(logger, "dequeue", "blocked" if occupied else "allowed", weight_grams=weight, **ids)
+            return (IO_BOX_OCCUPIED_CODE, IO_BOX_OCCUPIED_ERROR) if occupied else None
+
+    def has_pending_retrieve(self) -> bool:
+        """Whether a retrieve runs or waits in the queue: one queued behind it may find the box full
+        only because that retrieve filled it, and waits for the operator to empty it."""
+        if isinstance(self._current_command, RetrieveItemCommand):
+            return True
+        return any(isinstance(queued.command, RetrieveItemCommand) for queued in self._queued_commands)
+
+    def _end_io_box_wait(self) -> None:
+        """Forget the retrieve the IO-box wait was timing."""
+        self._io_box_wait_operation = None
+        self._io_box_wait_deadline = 0.0
+        self._io_box_wait_next_read = 0.0
+
+    def _io_box_wait_continues(self, operation: QueuedOperation) -> bool:
+        """Whether a retrieve refused only because the IO box is occupied waits for it to empty.
+
+        Admission calls this with every other check passed, so a retrieve refused for another
+        reason is refused at once. The wait ends, and the retrieve is refused as occupied as
+        before, when it times out, or when a command that is not a store or retrieve is queued
+        behind it: a home or stop never waits on an operator. While it holds, the dispatch loop
+        keeps the retrieve and runs admission again every `poll_s`.
+        """
+        now = time.monotonic()
+        ids = {"command_id": operation.command_id, "request_id": getattr(operation.command, "request_id", None)}
+        if self._io_box_wait_operation is not operation:
+            self._io_box_wait_operation = operation
+            self._io_box_wait_deadline = now + self._io_box_wait.timeout_s
+            with _operation_log_context(operation):
+                log_io_box_guard(logger, "dequeue", "waiting", **ids)
+
+        queued_behind = [
+            queued
+            for queued in self._queued_commands
+            if queued is not operation and queued is not self._current_operation
+        ]
+        if any(isinstance(queued.command, CYCLE_COMMANDS) is False for queued in queued_behind):
+            reason = "superseded"
+        elif now >= self._io_box_wait_deadline:
+            reason = "wait_expired"
+        else:
+            self._io_box_wait_next_read = now + self._io_box_wait.poll_s
+            self._io_box_wait_holding = True
+            return True
+        with _operation_log_context(operation):
+            log_io_box_guard(logger, "dequeue", reason, **ids)
+        return False
+
+    def _io_box_wait_due(self, operation: QueuedOperation) -> bool:
+        """Whether a retrieve waiting for the IO box is due its next admission read."""
+        return self._io_box_wait_operation is not operation or time.monotonic() >= self._io_box_wait_next_read
 
     def _invariant_mode(self, name: str) -> str:
         invariants = getattr(getattr(self._robot, "_tool", None), "motion_invariants", None)
@@ -2021,6 +2112,20 @@ class RobotWorker:
         ]
 
     async def _admit_queued_operation(self, command: RobotCommands, queued_operation: QueuedOperation) -> bool:
+        """Run the pre-start checks on a dequeued command; True when it may start.
+
+        False refuses it (its failure is published), or, for a retrieve refused only because the
+        IO box is occupied, holds it while `_io_box_wait_continues` lets it wait: the dispatch
+        loop then keeps it and asks again. Any other outcome ends that wait.
+        """
+        self._io_box_wait_holding = False
+        admitted = await self._run_admission_checks(command, queued_operation)
+        if self._io_box_wait_holding is False and self._io_box_wait_operation is queued_operation:
+            self._end_io_box_wait()
+        return admitted
+
+    async def _run_admission_checks(self, command: RobotCommands, queued_operation: QueuedOperation) -> bool:
+        """The pre-start checks behind `_admit_queued_operation`, under the terminalization lock."""
         async with self._terminalization_lock:
             if queued_operation.admission_generation != self._interruption_generation:
                 if any(operation is queued_operation for operation in self._queued_commands):
@@ -2064,6 +2169,9 @@ class RobotWorker:
                 self._drop_queued_operation(queued_operation)
                 is_rejected_before_start = True
             elif (io_box_refusal := await self._io_box_refusal_before_retrieve(queued_operation)) is not None:
+                if io_box_refusal[0] == IO_BOX_OCCUPIED_CODE and self._io_box_wait_continues(queued_operation):
+                    # Held, not refused: the dispatch loop keeps it and asks again.
+                    return False
                 await self._publish_command_failure(
                     command,
                     io_box_refusal[1],
@@ -2198,10 +2306,20 @@ class RobotWorker:
                 if safety_changed is True:
                     await self._publish_status()
                 return True
+            if self._io_box_wait_due(self._held_operation) is False:
+                # A retrieve waiting for the IO box to empty: re-read only every poll_s.
+                safety_changed = await self._evaluate_safety_guard()
+                if safety_changed is True:
+                    await self._publish_status()
+                return True
             queued_operation, self._held_operation = self._held_operation, None
 
         command = queued_operation.command
         if await self._admit_queued_operation(command, queued_operation) is False:
+            if self._io_box_wait_operation is queued_operation:
+                # Held for the IO box, not refused: keep it at the head of the queue.
+                self._held_operation = queued_operation
+                return True
             return False
         await self._notify_command_lifecycle("running", queued_operation, None)
         await self._publish_status()

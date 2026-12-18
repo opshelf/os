@@ -1036,12 +1036,16 @@ async def _ensure_io_box_clear(worker: RobotWorker, request_id: str | None) -> N
                 weight_grams=weight,
                 request_id=request_id,
             )
-        if occupied:
+        if occupied and worker.has_pending_retrieve() is False:
             raise api_error(
                 409,
                 "io_box_occupied",
                 "",
             )
+        if occupied:
+            # Queued behind a retrieve that fills the box: the worker holds it until the box is
+            # emptied, and still refuses it if the box stays full, so an integration can queue ahead.
+            log_io_box_guard(logger, "admission", "deferred", request_id=request_id)
     except HTTPException:
         raise
     except Exception as exc:
