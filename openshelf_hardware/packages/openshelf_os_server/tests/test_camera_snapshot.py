@@ -89,6 +89,18 @@ async def test_priming_never_replaces_a_frame_the_mjpeg_worker_delivered(ring_ca
 
 
 @pytest.mark.asyncio
+async def test_a_viewer_right_after_another_never_gets_the_previous_viewers_frame(ring_camera):
+    # The previous viewer's last frame is one second old, well inside stale_frame_timeout.
+    ring_camera.latest_frame = b"previous viewer frame"
+    ring_camera.last_frame_at = time.monotonic() - 1.0
+
+    await ring_camera._release_mjpeg_worker()
+
+    assert ring_camera.latest_frame is None
+    assert ring_camera.mjpeg_path_stale() is True
+
+
+@pytest.mark.asyncio
 async def test_a_new_stream_viewer_gets_a_ring_picture_taken_after_it_asked(ring_camera):
     units = encoded_ramp(frames=20, gop=10)
     now = time.monotonic()

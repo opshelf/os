@@ -1147,6 +1147,18 @@ class ToolCameraStreamManager:
 			logger.warning("nalu_decode_incomplete", codec=codec_name, access_units=len(units))
 		return jpeg
 
+	async def _release_mjpeg_worker(self) -> None:
+		"""Stop the MJPEG decode worker once its last viewer leaves, and forget its last frame.
+
+		The manager keeps running for the NALU ring, so without the reset a viewer arriving within
+		`stale_frame_timeout` would find the MJPEG path "fresh", skip priming, and be served the
+		frame the previous viewer saw, from before its own request.
+		"""
+		self._stop_worker()
+		async with self.frame_lock:
+			self.latest_frame = None
+			self.last_frame_at = None
+
 	async def prime_mjpeg_frame(self, timeout: float) -> bool:
 		"""Seed the MJPEG path with a fresh picture from the NALU ring while its worker starts.
 
@@ -1354,7 +1366,7 @@ class ToolCameraStreamManager:
 			if want_mjpeg is True and self.process is None:
 				self._start_worker()
 			elif want_mjpeg is False and self.process is not None:
-				self._stop_worker()
+				await self._release_mjpeg_worker()
 
 			# NALU worker liveness, with escalating restart backoff. A failed
 			# spawn must never end the capture loop.
