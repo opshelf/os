@@ -166,9 +166,11 @@ function childEntries(
 	return out;
 }
 
-/** A list field's schema default (a copy), or undefined when it has none. */
+/** A list field's schema default (a copy), or undefined when it has none. A JSON round trip,
+ *  not structuredClone: the page keeps the schema in $state, and structuredClone throws on its
+ *  proxies. */
 function listDefault(schema: Schema): JsonValue[] | undefined {
-	return Array.isArray(schema.default) ? (structuredClone(schema.default) as JsonValue[]) : undefined;
+	return Array.isArray(schema.default) ? (JSON.parse(JSON.stringify(schema.default)) as JsonValue[]) : undefined;
 }
 
 /** Returns `data` with every unset list on the way to `path` filled with its schema default,
