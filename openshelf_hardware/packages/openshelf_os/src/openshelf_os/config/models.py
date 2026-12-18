@@ -450,8 +450,11 @@ class RobotBus(BaseModel):
     laser: Optional[ModbusBusConfig] = None
     # Every cherry picker motor (the script ran it at 115200 baud, 8N1); required once
     # robot.cherry_picker is enabled. Never a port of the buses above: the cherry picker's Y (3)
-    # and Z (4) share the stage and rotate ids.
-    cherry_picker: Optional[ModbusBusConfig] = None
+    # and Z (4) share the stage and rotate ids. The default port is also the LB4A motor bus
+    # default, so a robot keeping its motor bus there must move one before enabling.
+    cherry_picker: Optional[ModbusBusConfig] = ModbusBusConfig(
+        port="/dev/ttyACM0", baudrate=115200, parity="N", timeout=2.0, retry_delay_s=0.25
+    )
 
 
 class Parameters(BaseModel):

@@ -155,14 +155,34 @@ class RevoluteConfig(BaseModel):
 # The whole cherry picker as it appears in config.json (robot.cherry_picker).
 
 
+# dr, mpr, rpm, home_rpm, accel and lim are cherrypicker_app.py's; Ip and ret_rpm (which the
+# script never set) are the LB4A's x_axis values for X and Y and its Z_axis values for Z. The
+# script marks Z's mechanics as unconfirmed, lim especially.
+DEFAULT_GANTRY_MOTORS = [
+    CherryPickerMotorConfig(
+        motor_name=CherryPickerMotorName.X, motor_id=CherryPickerMotorId.X, Ip=36, dr=1,
+        mpr=40.0, rpm=400, ret_rpm=64, home_rpm=100, accel=1000, lim=225.0,
+    ),
+    CherryPickerMotorConfig(
+        motor_name=CherryPickerMotorName.Y, motor_id=CherryPickerMotorId.Y, Ip=36, dr=1,
+        mpr=80.0, rpm=100, ret_rpm=64, home_rpm=50, accel=2000, lim=170.0,
+    ),
+    CherryPickerMotorConfig(
+        motor_name=CherryPickerMotorName.Z, motor_id=CherryPickerMotorId.Z, Ip=16, dr=0,
+        mpr=4.0, rpm=1400, ret_rpm=500, home_rpm=400, accel=500, lim=120.0,
+    ),
+]
+
+
 class CherryPickerConfig(BaseModel):
     """robot.cherry_picker in config.json: whether the cherry picker is fitted, and every one of
     its motors. Off by default, so a config without the section loads as before. Its bus is
     robot.bus.cherry_picker, with the robot's other buses."""
 
     enabled: bool = False
-    # The gantry axes (cp_x, cp_y, cp_z); required once enabled.
-    motors: list[CherryPickerMotorConfig] = Field(default_factory=list)
+    # The gantry axes (cp_x, cp_y, cp_z); required once enabled. A plain default (pydantic copies
+    # it per instance) so the JSON schema carries it and the dev UI config page lists the axes.
+    motors: list[CherryPickerMotorConfig] = Field(default=DEFAULT_GANTRY_MOTORS)
     tube_gripper: TubeGripperConfig = Field(default_factory=TubeGripperConfig)
     revolute: RevoluteConfig = Field(default_factory=RevoluteConfig)
 

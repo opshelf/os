@@ -55,9 +55,7 @@ def test_a_complete_gantry_is_accepted():
 
 
 def robot_with_cherry_picker_bus(cherry_picker_bus: dict | None) -> dict:
-    bus = dict(LB4A_ROBOT["bus"])
-    if cherry_picker_bus is not None:
-        bus["cherry_picker"] = cherry_picker_bus
+    bus = dict(LB4A_ROBOT["bus"], cherry_picker=cherry_picker_bus)
     return dict(LB4A_ROBOT, bus=bus, cherry_picker={"enabled": True, "motors": GANTRY})
 
 
