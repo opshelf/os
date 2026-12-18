@@ -17,6 +17,11 @@ from openshelf_os.config.laser_scan import LaserScanConfig
 from openshelf_os.config.motor_models import MotorId, MotorName, Motors
 from openshelf_os.config.bus_models import ModbusBusConfig
 from openshelf_os.cherry_picker.models import CherryPickerConfig
+from openshelf_os.serial_ports import (
+    LASER_PORT_CANDIDATES,
+    MOTOR_PORT_CANDIDATES,
+    SCALE_PORT_CANDIDATES,
+)
 
 
 def _pair_len2(
@@ -710,3 +715,27 @@ class Robot(BaseModel):
     emergency_stop: EmergencyStopConfig = Field(default_factory=EmergencyStopConfig)
     telemetry: TelemetryConfig = Field(default_factory=TelemetryConfig)
     cherry_picker: CherryPickerConfig = Field(default_factory=CherryPickerConfig)
+
+    @model_validator(mode="after")
+    def _validate_cherry_picker_bus(self) -> Robot:
+        """Have the cherry picker config check its bus against the ports this robot opens for
+        its motor, scale and laser buses (see CherryPickerConfig.require_bus_apart_from)."""
+        opened = {
+            "motor": (True, MOTOR_PORT_CANDIDATES),
+            "scale": (self.io.scale.enabled, SCALE_PORT_CANDIDATES),
+            "laser": (self.tool.laser.enabled, LASER_PORT_CANDIDATES),
+        }
+        ports: dict[str, list[str]] = {}
+        for name, (in_use, defaults) in opened.items():
+            if not in_use:
+                continue
+            bus = getattr(self.bus, name, None) if self.bus is not None else None
+            # As Robot._prepare_bus_settings resolves them: a default port keeps its fallbacks.
+            if bus is None:
+                ports[name] = list(defaults)
+            elif bus.port in defaults:
+                ports[name] = [bus.port, *defaults]
+            else:
+                ports[name] = [bus.port]
+        self.cherry_picker.require_bus_apart_from(ports)
+        return self

@@ -129,6 +129,34 @@ async def test_estop_pressed_during_startup_home_stops_the_drives_and_abandons_i
 
 
 @pytest.mark.asyncio
+async def test_estop_pressed_while_the_cherry_picker_homes_at_startup_stops_it() -> None:
+    # The cherry picker homes last in the startup home; outside the watched sequence an e-stop
+    # pressed meanwhile would leave its gantry running.
+    robot = make_robot()
+    homing = asyncio.Event()
+
+    async def long_home() -> None:
+        homing.set()
+        await asyncio.sleep(30)
+
+    robot._connect_cherry_picker_bus = AsyncMock(return_value=True)
+    robot._cherry_picker = SimpleNamespace(
+        configure=AsyncMock(), home=AsyncMock(side_effect=long_home), stop=AsyncMock()
+    )
+    configure = asyncio.create_task(robot.configure(isolate=True, home_on_init=True))
+    await asyncio.wait_for(homing.wait(), timeout=1)
+    robot._tool.startup_home.assert_awaited_once()
+
+    press_estop(robot)
+    reason = await asyncio.wait_for(configure, timeout=1)
+
+    assert reason == "Startup homing stopped because the emergency stop was pressed"
+    robot._cherry_picker.configure.assert_awaited_once()
+    robot._cherry_picker.stop.assert_awaited_once()
+    await robot._cabinet.stop()
+
+
+@pytest.mark.asyncio
 async def test_startup_home_runs_and_leaves_motion_released_when_inputs_are_clear() -> None:
     robot = make_robot()
 

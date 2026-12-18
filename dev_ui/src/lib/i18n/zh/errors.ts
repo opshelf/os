@@ -260,6 +260,7 @@ export const ZH_ERRORS: Record<string, string> = {
 	'both_sides_selection_invalid': '双侧模式不能限定到某一侧、货架或仓位。',
 	'bus_connect_failed': '{name} 总线未连接。检查线缆和电源。',
 	'cabinet_start_failed': '柜体未启动。检查其连接。',
+	'cherry_picker_start_failed': '挑管机未启动。检查其电源和线缆。',
 	'calibration_abort_failed': '无法中止校准。',
 	'calibration_cell_unavailable': '该仓位已停用或维护中，不能用于校准测试。',
 	'camera_frame_timeout': '摄像头在 {seconds} 秒内未传回画面。',

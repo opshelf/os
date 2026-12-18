@@ -1,6 +1,7 @@
 """Config models, enums and dataclasses for the cherry picker's motors, and the names and ids
 that identify them."""
 
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from enum import IntEnum, StrEnum
 from typing import Self
@@ -169,6 +170,20 @@ class CherryPickerConfig(BaseModel):
                     + ", ".join(missing)
                 )
         return self
+
+    def require_bus_apart_from(self, ports: Mapping[str, Sequence[str]]) -> None:
+        """Raise ValueError if the bus is on a port another bus uses. `ports` maps each other
+        bus's name to every port it may open (the robot config supplies the LB4A's motor,
+        scale and laser buses). The ids clash with the LB4A's (Y and Z with the stage and
+        rotate), so on a shared bus one command would reach two drives. Nothing to check while
+        disabled."""
+        if not self.enabled or self.bus is None:
+            return
+        for name, candidates in ports.items():
+            if self.bus.port in candidates:
+                raise ValueError(
+                    f"the cherry picker bus cannot use the {name} bus port {self.bus.port}"
+                )
 
 
 # ─────────────────────────────────────────────────────────────────────────────────────────────

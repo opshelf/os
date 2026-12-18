@@ -113,6 +113,7 @@
 	"chemical_not_found": "That chemical is not in the database.",
 	"chemical_query_too_short": "Enter at least two characters.",
 	"chemical_unavailable": "Chemical lookup is not available right now. Try again in a moment.",
+	"cherry_picker_start_failed": "The cherry picker did not start. Check its power and cables.",
 	"command_invalid_for_robot": "That command is not valid for the robot right now. Check the cell and try again.",
 	"command_not_found": "That robot command does not exist.",
 	"command_worker_start_failed": "The robot command worker did not start.",

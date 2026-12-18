@@ -45,6 +45,24 @@ class CherryPicker:
             await self.gantry.initialize()
             await self.tube_gripper.home()
 
+    async def configure(self) -> None:
+        """Write the gantry drives' settings without moving anything. The tube gripper and
+        revolute have nothing to configure; home() must follow before any move."""
+        with self._exclusive_motion():
+            await self.gantry.configure()
+
+    async def stop(self) -> None:
+        """Stop the gantry. Not refused while moving: it is how a motion is cut short.
+
+        The tube gripper and revolute are not sent a stop: on the tube gripper one was seen to
+        leave the drive stuck "running", and stopping either is unverified on hardware.
+        """
+        await self.gantry.stop()
+
+    def cleanup(self) -> None:
+        """Release the gantry motors' background tasks, at shutdown."""
+        self.gantry.cleanup()
+
     async def home(self) -> None:
         """Home the gantry, then the tube gripper.
 

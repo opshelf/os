@@ -398,6 +398,7 @@ CODE_MESSAGES: dict[str, str] = {
     "cell_item_occupied": "That cell already holds another item.",
     "cell_occupied_choose_another": "That cell is occupied. Choose another one.",
     "cell_status_choice_invalid": "Choose a cell status: available, occupied, maintenance or disabled.",
+    "cherry_picker_start_failed": "The cherry picker did not start. Check its power and cables.",
     "command_invalid_for_robot": "That command is not valid for the robot right now. Check the cell and try again.",
     "command_worker_start_failed": "The robot command worker did not start.",
     "container_weight_required": "Enter the container weight together with the net weight.",

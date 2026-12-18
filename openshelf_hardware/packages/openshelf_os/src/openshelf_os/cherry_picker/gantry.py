@@ -68,9 +68,38 @@ class CherryPickerGantry:
         leaves the gantry where it stands.
         """
         with self._exclusive_motion():
-            for motor in (self.z, self.y, self.x):
-                await motor.configure()
+            await self._configure()
             await self._home()
+
+    async def configure(self) -> None:
+        """Write every drive's settings without moving anything. Run after connecting; home()
+        must follow before any move."""
+        with self._exclusive_motion():
+            await self._configure()
+
+    async def _configure(self) -> None:
+        """Configure Z, Y, X in turn, stopping at the first failure. The caller holds
+        _exclusive_motion."""
+        for motor in (self.z, self.y, self.x):
+            await motor.configure()
+
+    async def stop(self) -> None:
+        """Stop all three axes, whatever is running. Not refused while moving: it is how a
+        motion is cut short. Every axis gets the stop even if one fails; the first failure is
+        raised afterwards."""
+        failures: list[Exception] = []
+        for motor in (self.z, self.y, self.x):
+            try:
+                await motor.stop()
+            except Exception as exc:  # noqa: BLE001 - the other axes must still be stopped
+                failures.append(exc)
+        if failures:
+            raise failures[0]
+
+    def cleanup(self) -> None:
+        """Release the motors' background tasks, at shutdown."""
+        for motor in (self.z, self.y, self.x):
+            motor.cleanup()
 
     async def home(self) -> None:
         """Home Z first so the gripper is clear of the racks, then Y and X.

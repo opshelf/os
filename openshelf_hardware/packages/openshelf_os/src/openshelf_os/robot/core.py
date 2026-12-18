@@ -32,6 +32,7 @@ from hardware.scale.scale_configs import (
     ScaleReading,
 )
 from openshelf_os.cabinet import Cabinet
+from openshelf_os.cherry_picker.cherry_picker import CherryPicker
 from openshelf_os.scale_manager import (
     SCALE_OCCUPIED_THRESHOLD_GRAMS,
     DisabledScaleManager,
@@ -215,6 +216,10 @@ DEMO_MAP_MISSING_SUFFIX = " is not in the demo cell map."
 
 
 class Robot:
+    # None unless robot.cherry_picker is enabled; set in __init__.
+    _cherry_picker: CherryPicker | None = None
+    _cherry_picker_bus: Controller | None = None
+
     # ------------------------------------------------------------------ #
     #  Lifecycle
     # ------------------------------------------------------------------ #
@@ -273,6 +278,17 @@ class Robot:
                 retract_tool=self._tool.retract_empty,
                 x_axis_middle_mm=self._tool.x_axis_travel_middle_mm,
                 gpio=self._gpio,
+            )
+
+        # On its own bus: the config refuses one that shares a port with the buses above.
+        cherry_picker_config = self._config.robot.cherry_picker
+        if cherry_picker_config.enabled is True and cherry_picker_config.bus is not None:
+            bus = cherry_picker_config.bus
+            self._cherry_picker_bus = Controller(
+                port=bus.port, baudrate=bus.baudrate, parity=bus.parity, timeout=bus.timeout
+            )
+            self._cherry_picker = CherryPicker(
+                self._cherry_picker_bus, cherry_picker_config, safety=self._motion_safety
             )
 
         self._grid_path = resolve_grid_path(self._config, CONFIG_PATH)
@@ -424,6 +440,8 @@ class Robot:
             names.append("light_curtain")
         if getattr(self, "_cabinet", None) is not None:
             names.append("cabinet")
+        if self._cherry_picker is not None:
+            names += ["cherry_picker_bus", "cherry_picker"]
 
         return names
 
@@ -483,6 +501,8 @@ class Robot:
         else:
             self._logger.info("laser_bus_skipped: laser is disabled in config")
 
+        cherry_picker_bus_ready = await self._connect_cherry_picker_bus(isolate)
+
         gpio = getattr(self, "_gpio", None)
         if gpio is not None:
             gpio.apply_initial_outputs()
@@ -506,6 +526,10 @@ class Robot:
         if fridge is not None:
             configure_tasks.append(
                 fridge.configure(isolate=isolate, home_on_init=False)
+            )
+        if self._cherry_picker is not None:
+            configure_tasks.append(
+                self._configure_cherry_picker(isolate, bus_ready=cherry_picker_bus_ready)
             )
         await gather_settled(*configure_tasks)
 
@@ -551,6 +575,76 @@ class Robot:
                 raise
             self._logger.warning("Cabinet configure failed", exc_info=exc)
 
+    async def _connect_cherry_picker_bus(self, isolate: bool) -> bool:
+        """Connect the cherry picker's bus, if it has one. Returns whether it is usable: True
+        when there is no cherry picker. A failure raises unless `isolate`."""
+        bus = self._cherry_picker_bus
+        if self._cherry_picker is None or bus is None:
+            return True
+        config = self._cherry_picker.config.bus
+        if config is None:
+            raise ConfigError("The cherry picker has no bus configured")
+        settings = {
+            "port": config.port,
+            "baudrate": config.baudrate,
+            "parity": config.parity,
+            "timeout": config.timeout,
+            "retry_delay_s": config.retry_delay_s,
+        }
+        self._emit_init("cherry_picker_bus", "connecting")
+        try:
+            await self._connect_controller("cherry picker", bus, settings)
+        except Exception as exc:
+            self._emit_init(
+                "cherry_picker_bus",
+                "failed",
+                code="bus_connect_failed",
+                params={"name": "cherry picker"},
+            )
+            if isolate is False:
+                raise
+            self._logger.warning("cherry picker bus connect failed", exc_info=exc)
+            return False
+        self._emit_init("cherry_picker_bus", "ready")
+        return True
+
+    async def _configure_cherry_picker(self, isolate: bool, *, bus_ready: bool) -> None:
+        """Write the cherry picker's drive settings; it is homed later, with the rest of the
+        startup home. A failure raises unless `isolate`."""
+        cherry_picker = self._cherry_picker
+        if cherry_picker is None:
+            return
+        if bus_ready is False:
+            self._emit_init("cherry_picker", "failed", code="cherry_picker_start_failed")
+            return
+        self._emit_init("cherry_picker", "configuring")
+        try:
+            await cherry_picker.configure()
+        except Exception as exc:
+            self._emit_init("cherry_picker", "failed", code="cherry_picker_start_failed")
+            if isolate is False:
+                raise
+            self._logger.warning("Cherry picker configure failed", exc_info=exc)
+            return
+        self._emit_init("cherry_picker", "ready")
+
+    async def _home_cherry_picker_at_startup(self, isolate: bool) -> None:
+        """Home the cherry picker, unless it failed to start. A failure raises unless
+        `isolate`."""
+        cherry_picker = self._cherry_picker
+        if cherry_picker is None:
+            return
+        if "cherry_picker" in self._failed_init_components:
+            self._logger.warning("Cherry picker startup home skipped: it did not start")
+            return
+        try:
+            await cherry_picker.home()
+        except Exception as exc:
+            self._emit_init("cherry_picker", "failed", code="cherry_picker_start_failed")
+            if isolate is False:
+                raise
+            self._logger.warning("init cherry picker home failed", exc_info=exc)
+
     async def _run_startup_home(self, isolate: bool) -> Optional[str]:
         """Home every axis unless a safety input is tripped before or during it.
 
@@ -590,6 +684,9 @@ class Robot:
         fridge = getattr(self, "_fridge", None)
         if fridge is not None:
             stops.append(fridge.stop)
+        cherry_picker = self._cherry_picker
+        if cherry_picker is not None:
+            stops.append(cherry_picker.stop)
         for stop in stops:
             try:
                 await stop()
@@ -611,15 +708,17 @@ class Robot:
                 raise
             self._logger.warning("init iobox home_door failed: %s", exc, exc_info=exc)
         fridge = getattr(self, "_fridge", None)
-        if fridge is None:
-            return
-        # Last, as before the guarded startup home: the fridge door needs the tool retracted.
-        try:
-            await fridge.home_door()
-        except Exception as exc:
-            if isolate is False:
-                raise
-            self._logger.warning("init fridge home_door failed", exc_info=exc)
+        if fridge is not None:
+            # After the tool, as before the guarded startup home: the fridge door needs the
+            # tool retracted.
+            try:
+                await fridge.home_door()
+            except Exception as exc:
+                if isolate is False:
+                    raise
+                self._logger.warning("init fridge home_door failed", exc_info=exc)
+        # Inside the watched home, so a safety trip stops it like the rest.
+        await self._home_cherry_picker_at_startup(isolate)
 
     async def _watch_startup_hazards(self) -> str:
         while True:
@@ -713,6 +812,9 @@ class Robot:
         for motor in motors:
             if motor is not None:
                 motor.cleanup()
+        cherry_picker = self._cherry_picker
+        if cherry_picker is not None:
+            cherry_picker.cleanup()
 
         gpio = getattr(self, "_gpio", None)
         if gpio is not None:
@@ -724,6 +826,9 @@ class Robot:
             await self._scalebus.close()
         if self._laserbus:
             await self._laserbus.close()
+        cherry_picker_bus = self._cherry_picker_bus
+        if cherry_picker_bus is not None:
+            await cherry_picker_bus.close()
 
     async def stop(self) -> None:
         await self._tool.stop()
@@ -731,6 +836,9 @@ class Robot:
         fridge = getattr(self, "_fridge", None)
         if fridge is not None:
             await fridge.stop()
+        cherry_picker = self._cherry_picker
+        if cherry_picker is not None:
+            await cherry_picker.stop()
         cabinet = getattr(self, "_cabinet", None)
         if cabinet is not None:
             await cabinet.stop()
@@ -743,9 +851,14 @@ class Robot:
             try:
                 await self._io.stop_door()
             finally:
-                fridge = getattr(self, "_fridge", None)
-                if fridge is not None:
-                    await fridge.stop()
+                try:
+                    fridge = getattr(self, "_fridge", None)
+                    if fridge is not None:
+                        await fridge.stop()
+                finally:
+                    cherry_picker = self._cherry_picker
+                    if cherry_picker is not None:
+                        await cherry_picker.stop()
 
     def get_power_rail_states(self) -> Dict[str, Optional[bool]]:
         """Whether each rail is currently powered. None if the pin is unavailable.

@@ -1,9 +1,17 @@
 """A config.json the cherry picker cannot run on safely is refused when it is loaded or saved,
 not when the robot next boots or moves."""
 
+import json
+from pathlib import Path
+
 import pytest
 from openshelf_os.cherry_picker.models import CherryPickerConfig
+from openshelf_os.config.models import Robot
 from pydantic import ValidationError
+
+LB4A_ROBOT = json.loads((Path(__file__).parent / "fixtures" / "lb4a-4-config.json").read_text())[
+    "robot"
+]
 
 
 def axis(name: str, unit: int, enabled: bool = True) -> dict:
@@ -47,3 +55,28 @@ def test_a_cherry_picker_config_it_cannot_run_on_is_refused(config, reason):
 def test_a_complete_gantry_is_accepted():
     # Refusing it would leave a cherry picker robot unable to boot.
     assert CherryPickerConfig.model_validate({"enabled": True, "bus": BUS, "motors": GANTRY}).enabled
+
+
+@pytest.mark.parametrize(
+    "port, accepted",
+    [
+        # The fixture's motor bus: X (1) answers alone, but Y (3) and Z (4) share the stage's and
+        # rotate's ids, so one command would move two drives.
+        ("/dev/ttyACM0", False),
+        ("/dev/ttyACM7", True),
+    ],
+)
+def test_a_cherry_picker_bus_on_the_lb4a_motor_bus_port_is_refused(port, accepted):
+    robot = dict(
+        LB4A_ROBOT,
+        cherry_picker={
+            "enabled": True,
+            "bus": {"port": port, "baudrate": 115200},
+            "motors": GANTRY,
+        },
+    )
+    if accepted:
+        Robot.model_validate(robot)
+    else:
+        with pytest.raises(ValidationError, match="motor bus port"):
+            Robot.model_validate(robot)
