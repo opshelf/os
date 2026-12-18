@@ -3,6 +3,7 @@
 	import {
 		getCherryPickerMotors,
 		homeCherryPicker,
+		homeCherryPickerMotor,
 		jogCherryPickerMotor,
 		moveCherryPickerMotor,
 		type CherryPickerMotor,
@@ -243,6 +244,7 @@
 					<th>{t('connected')}</th>
 					<th>{t('POSITION')}</th>
 					<th>{t('homed')}</th>
+					<th>{t('home')}</th>
 					<th>{t('range')}</th>
 					<th>{t('move to')}</th>
 					<th>{t('increment')}</th>
@@ -274,6 +276,20 @@
 						</td>
 						<td class="number">{positionLabel(motor)}</td>
 						<td>{homedLabel(motor)}</td>
+						<td>
+							<!-- the revolute has no home; null homed marks it -->
+							{#if motor.homed === null}
+								-
+							{:else}
+								<button
+									type="button"
+									onclick={() => void runMotion(motor.name, () => homeCherryPickerMotor(motor.name))}
+									disabled={isMotorUsable(motor) === false}
+								>
+									{t('home')}
+								</button>
+							{/if}
+						</td>
 						<td class="number">{rangeLabel(motor)}</td>
 						<td>
 							<input

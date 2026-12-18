@@ -1381,6 +1381,10 @@ export async function jogCherryPickerMotor(
 	});
 }
 
+export async function homeCherryPickerMotor(motorName: CherryPickerMotorName): Promise<{ success: boolean }> {
+	return apiFetch<{ success: boolean }>(`/cherry-picker/motors/${motorName}/home`, { method: 'POST' });
+}
+
 export async function homeCherryPicker(): Promise<{ success: boolean }> {
 	return apiFetch<{ success: boolean }>('/cherry-picker/home', { method: 'POST' });
 }

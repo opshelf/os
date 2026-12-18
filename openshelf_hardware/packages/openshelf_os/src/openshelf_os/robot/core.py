@@ -2683,6 +2683,27 @@ class Robot:
             command.axes is None or MotorName.FRIDGE_DOOR in command.axes
         ):
             await fridge.home_door()
+        if command.axes is None:
+            await self._home_cherry_picker_with_robot()
+
+    async def _home_cherry_picker_with_robot(self) -> None:
+        """Home the cherry picker as part of a full robot home: the home an operator runs after
+        a skipped startup home (an open cabinet door, say), which also skipped the cherry picker.
+
+        A failure is logged, not raised: the robot's home succeeded, and a raised failure would
+        set the robot's needs-home reason, which recovery reads LB4A motor ids out of (the
+        cherry picker's 3 and 4 would read as the stage and rotate). The motors table then shows
+        the cherry picker unhomed, and its home button retries."""
+        cherry_picker = self._cherry_picker
+        if cherry_picker is None:
+            return
+        if "cherry_picker" in self._failed_init_components:
+            self._logger.warning("Cherry picker home skipped: it did not start")
+            return
+        try:
+            await cherry_picker.home()
+        except Exception as exc:
+            self._logger.warning("Cherry picker home with the robot home failed", exc_info=exc)
 
     async def handle_command(self, command: RobotCommands) -> RobotResponse:
         command_name = getattr(command, "command", "unknown")

@@ -50,7 +50,9 @@ class CherryPicker:
             raise ConfigError("The cherry picker is disabled in config")
         self.config = config
         self._controller = motorcontroller
-        self.gantry = CherryPickerGantry(motorcontroller, config.motors, safety)
+        self.gantry = CherryPickerGantry(
+            motorcontroller, config.motors, safety, z_guard_enabled=config.z_guard_enabled
+        )
         self.tube_gripper = TubeGripper(motorcontroller, config.tube_gripper)
         self.revolute = Revolute(motorcontroller, config.revolute)
         self._is_in_motion = False
@@ -206,6 +208,20 @@ class CherryPicker:
         with self._exclusive_motion():
             await self.gantry.home()
             await self.tube_gripper.home()
+
+    async def home_motor(self, name: CherryPickerMotorName) -> None:
+        """Home one motor. X or Y is refused unless Z is homed and up, Z unless X and Y stand
+        still (the gantry's rules), and the tube gripper unless Z is homed and up: its jaws
+        crash open and closed, and lowered into a rack they would hit the neighbouring tubes.
+        Homing the gripper drops anything it holds. The revolute has no home and is refused."""
+        with self._exclusive_motion():
+            if name in GANTRY_AXES:
+                await self.gantry.home_axis(name)
+            elif name is CherryPickerMotorName.TUBE_GRIPPER:
+                await self.gantry.require_z_up()
+                await self.tube_gripper.home()
+            else:
+                raise CherryPickerRefusal(RefusalCode.NO_HOME, f"{name} has no home")
 
     @contextlib.contextmanager
     def _exclusive_motion(self) -> Iterator[None]:

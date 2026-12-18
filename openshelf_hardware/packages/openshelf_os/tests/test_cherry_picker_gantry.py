@@ -258,6 +258,19 @@ async def test_the_tube_gripper_stays_still_when_the_gantry_fails_to_home(bus):
     assert bus.registers[TUBE_GRIPPER] == {}
 
 
+async def test_the_tube_gripper_does_not_home_with_z_lowered(bus):
+    # The jaws crash open and closed while homing; lowered into a rack they would hit the
+    # neighbouring tubes.
+    picker = cherry_picker(bus)
+    await picker.gantry.home()
+    await picker.move_motor(CherryPickerMotorName.Z, 50)
+
+    with pytest.raises(CherryPickerRefusal) as refusal:
+        await picker.home_motor(CherryPickerMotorName.TUBE_GRIPPER)
+    assert refusal.value.code is RefusalCode.Z_NOT_UP
+    assert bus.registers[TUBE_GRIPPER] == {}
+
+
 def cherry_picker(bus: Bus) -> CherryPicker:
     config = CherryPickerConfig(enabled=True, motors=axes())
     return CherryPicker(bus, config)

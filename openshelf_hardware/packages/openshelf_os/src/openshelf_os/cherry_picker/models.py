@@ -180,6 +180,10 @@ class CherryPickerConfig(BaseModel):
     robot.bus.cherry_picker, with the robot's other buses."""
 
     enabled: bool = False
+    # The Z-up guard: X and Y move or home, and the tube gripper homes, only while Z is homed and
+    # up, so the gripper is never dragged through the racks. Turn off only for bench work with
+    # nothing under the gripper; Z still refuses to move while X or Y travel.
+    z_guard_enabled: bool = True
     # The gantry axes (cp_x, cp_y, cp_z); required once enabled. A plain default (pydantic copies
     # it per instance) so the JSON schema carries it and the dev UI config page lists the axes.
     motors: list[CherryPickerMotorConfig] = Field(default=DEFAULT_GANTRY_MOTORS)

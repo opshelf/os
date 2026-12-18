@@ -198,6 +198,34 @@ async def _run_move(worker: RobotWorker, motor_name: str, *, position: float | N
     await _run_motion(worker, name, motion, "cherry_picker_move_failed")
 
 
+@router.post(
+    "/motors/{motor_name}/home",
+    dependencies=[Depends(require_permissions("robot:control")), Depends(check_robot_enabled)],
+    summary="Home one cherry picker motor",
+    responses=response_docs(model=CherryPickerMoveResponse, errors=(401, 403, 404, 409, 503)),
+)
+async def home_motor(
+    motor_name: str,
+    worker: RobotWorker = Depends(get_robot_worker_or_error),
+) -> CherryPickerMoveResponse:
+    """Home one cherry picker motor.
+
+    X or Y with Z lowered or unhomed, Z while X or Y move, the tube gripper with Z lowered or
+    unhomed, the revolute (which has no home), another cherry picker motion, or a running robot
+    command returns `409`; an unknown motor or a disabled cherry picker returns `404`; a drive
+    failure returns `503`. Homing the tube gripper drops anything it holds.
+    """
+    _require_cherry_picker(worker)
+    name = _motor_name(motor_name)
+
+    async def motion(cherry_picker: CherryPicker) -> None:
+        """Home the one motor."""
+        await cherry_picker.home_motor(name)
+
+    await _run_motion(worker, f"home:{name}", motion, "cherry_picker_home_failed")
+    return CherryPickerMoveResponse(success=True, motor=name)
+
+
 class CherryPickerHomeResponse(BaseModel):
     """A home that finished."""
 

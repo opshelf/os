@@ -117,6 +117,7 @@
 	"cherry_picker_busy": "The cherry picker is already moving. Wait for it to stop.",
 	"cherry_picker_home_failed": "The cherry picker did not finish homing. Check its power and cables.",
 	"cherry_picker_move_failed": "The cherry picker motor did not move. Check its power and cable.",
+	"cherry_picker_no_home": "The revolute has no home. Move it to a position instead.",
 	"cherry_picker_not_configured": "The cherry picker is not enabled on this robot.",
 	"cherry_picker_not_homed": "Home the cherry picker before moving that motor.",
 	"cherry_picker_out_of_range": "That position is outside the motor's travel.",

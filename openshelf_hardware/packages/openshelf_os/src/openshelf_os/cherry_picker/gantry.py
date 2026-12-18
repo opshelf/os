@@ -2,6 +2,7 @@
 
 import asyncio
 import contextlib
+import logging
 from collections.abc import Iterator, Sequence
 
 from hardware.controller import SharedModbusController
@@ -15,6 +16,8 @@ from openshelf_os.cherry_picker.models import (
     RefusalCode,
 )
 from openshelf_os.exceptions import ConfigError
+
+LOG = logging.getLogger(__name__)
 
 # How far from its home position Z may read and still count as up.
 Z_UP_TOLERANCE_MM = 1.0
@@ -35,13 +38,19 @@ class CherryPickerGantry:
         motorcontroller: SharedModbusController,
         motors: Sequence[CherryPickerMotorConfig],
         safety: MotionSafetyInterlock | None = None,
+        *,
+        z_guard_enabled: bool = True,
     ) -> None:
         """Create the X, Y and Z motors from `motors` and install their motion guards.
 
         Nothing is sent to the drives: call initialize() before the first move. Raises
         ConfigError if any of the three axes is missing from `motors` or disabled. `safety`
-        is passed on to each Motor.
+        is passed on to each Motor. `z_guard_enabled` False drops the Z-up rule (see
+        require_z_up); the other rules stay.
         """
+        self._z_guard_enabled = z_guard_enabled
+        if not z_guard_enabled:
+            LOG.warning("Cherry picker Z guard disabled: X and Y may move with Z lowered")
         configs = {config.motor_name: config for config in motors if config.enabled}
         missing = [name.value for name in AXES if name not in configs]
         if missing:
@@ -58,8 +67,8 @@ class CherryPickerGantry:
         self.z = Motor(motorcontroller, self._z_config, safety)
 
         # On the motors, so moving or homing an axis directly is refused as well.
-        self.x.set_motion_guard(self._require_z_up)
-        self.y.set_motion_guard(self._require_z_up)
+        self.x.set_motion_guard(self.require_z_up)
+        self.y.set_motion_guard(self.require_z_up)
         self.z.set_motion_guard(self._require_z_may_move)
         self._is_in_motion = False
 
@@ -118,6 +127,13 @@ class CherryPickerGantry:
         await self.y.home()
         await self.x.home()
 
+    async def home_axis(self, name: CherryPickerMotorName) -> None:
+        """Home one axis. The motors' own guards keep the order safe: X or Y is refused unless
+        Z is homed and up, and Z (which homes upward) unless X and Y stand still."""
+        motor, _config = self.axis(name)
+        with self._exclusive_motion():
+            await motor.home()
+
     async def move_xy(self, x_mm: float, y_mm: float) -> None:
         """Move X and Y together and wait for both; if one fails, the other is stopped.
 
@@ -127,7 +143,7 @@ class CherryPickerGantry:
         with self._exclusive_motion():
             self._require_homed_and_in_range(self.x, self._x_config, x_mm)
             self._require_homed_and_in_range(self.y, self._y_config, y_mm)
-            await self._require_z_up()
+            await self.require_z_up()
 
             try:
                 async with asyncio.TaskGroup() as moves:
@@ -146,7 +162,7 @@ class CherryPickerGantry:
         motor, config = self.axis(name)
         with self._exclusive_motion():
             self._require_homed_and_in_range(motor, config, target_mm)
-            await self._require_z_up()
+            await self.require_z_up()
             await motor.move_to_position(target_mm)
 
     def axis(self, name: CherryPickerMotorName) -> tuple[Motor, CherryPickerMotorConfig]:
@@ -193,8 +209,13 @@ class CherryPickerGantry:
                 f"{config.lower_lim}-{config.lim} mm"
             )
 
-    async def _require_z_up(self, _target_mm: float | None = None) -> None:
-        """X/Y motion guard: the gripper hangs into the racks unless Z is homed and up."""
+    async def require_z_up(self, _target_mm: float | None = None) -> None:
+        """Raise CherryPickerRefusal unless Z is homed, standing still and up: the gripper hangs
+        into the racks otherwise. X and Y's motion guard (hence the unused target), and the
+        check for any other motor that must not run with the gripper lowered. Passes without
+        checking when the config disables the Z guard."""
+        if not self._z_guard_enabled:
+            return
         if not self.z.is_homed():
             raise CherryPickerRefusal(
                 RefusalCode.NOT_HOMED, "Z is not homed; home it before moving X or Y"

@@ -407,6 +407,7 @@ CODE_MESSAGES: dict[str, str] = {
     "cherry_picker_busy": "The cherry picker is already moving. Wait for it to stop.",
     "cherry_picker_move_failed": "The cherry picker motor did not move. Check its power and cable.",
     "cherry_picker_home_failed": "The cherry picker did not finish homing. Check its power and cables.",
+    "cherry_picker_no_home": "The revolute has no home. Move it to a position instead.",
     "command_invalid_for_robot": "That command is not valid for the robot right now. Check the cell and try again.",
     "command_worker_start_failed": "The robot command worker did not start.",
     "container_weight_required": "Enter the container weight together with the net weight.",

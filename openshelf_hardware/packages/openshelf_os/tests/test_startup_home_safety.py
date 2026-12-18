@@ -6,7 +6,9 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 
 from hardware.curtain import MotionSafetyInterlock
+from hardware.exceptions import ModbusError
 from openshelf_os.cabinet import Cabinet
+from openshelf_os.robot.commands import HomeCommand
 from openshelf_os.robot.core import Robot
 
 
@@ -196,4 +198,22 @@ async def test_cleanup_move_of_an_abandoned_startup_home_does_not_park_or_run_la
 
     assert reason == "Startup homing stopped because the emergency stop was pressed"
     assert cleanup_moves == []
+    await robot._cabinet.stop()
+
+
+@pytest.mark.asyncio
+async def test_a_full_robot_home_homes_the_cherry_picker_and_survives_its_failure() -> None:
+    # The home an operator runs after a skipped startup home is the cherry picker's only automatic
+    # home then. Its failure must not fail the robot's home: the needs-home reason that would set
+    # is read for LB4A motor ids, and the cherry picker's 3 and 4 would read as stage and rotate.
+    robot = make_robot()
+    robot._tool.home = AsyncMock()
+    robot._tool.reteach_gripper_if_owed = AsyncMock()
+    robot._failed_init_components = set()
+    robot._cherry_picker = SimpleNamespace(home=AsyncMock(side_effect=ModbusError("No response from unit 3")))
+
+    await robot._home(HomeCommand())
+
+    robot._cherry_picker.home.assert_awaited_once()
+    robot._io.home_door.assert_awaited_once()
     await robot._cabinet.stop()
