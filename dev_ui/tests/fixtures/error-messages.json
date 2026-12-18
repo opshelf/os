@@ -115,6 +115,7 @@
 	"chemical_unavailable": "Chemical lookup is not available right now. Try again in a moment.",
 	"cherry_picker_axis_moving": "Wait for the cherry picker to stop before moving another axis.",
 	"cherry_picker_busy": "The cherry picker is already moving. Wait for it to stop.",
+	"cherry_picker_home_failed": "The cherry picker did not finish homing. Check its power and cables.",
 	"cherry_picker_move_failed": "The cherry picker motor did not move. Check its power and cable.",
 	"cherry_picker_not_configured": "The cherry picker is not enabled on this robot.",
 	"cherry_picker_not_homed": "Home the cherry picker before moving that motor.",

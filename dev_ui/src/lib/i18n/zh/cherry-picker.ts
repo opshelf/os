@@ -7,6 +7,7 @@ export const zhCherryPicker: Record<string, string> = {
 	'Select a motor, then press A or D to jog it by its increment.': '选择一个电机，然后按 A 或 D 按步长点动。',
 	'Failed to read the cherry picker motors.': '读取挑管机电机失败。',
 	'The cherry picker motor did not move.': '挑管机电机未移动。',
+	'The cherry picker did not finish homing.': '挑管机未完成回零。',
 	'Enter a target position.': '请输入目标位置。',
 	'Enter an increment above zero.': '请输入大于零的步长。',
 

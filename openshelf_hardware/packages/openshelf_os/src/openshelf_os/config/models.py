@@ -453,7 +453,7 @@ class RobotBus(BaseModel):
     # and Z (4) share the stage and rotate ids. The default port is also the LB4A motor bus
     # default, so a robot keeping its motor bus there must move one before enabling.
     cherry_picker: Optional[ModbusBusConfig] = ModbusBusConfig(
-        port="/dev/ttyACM0", baudrate=115200, parity="N", timeout=2.0, retry_delay_s=0.25
+        port="/dev/ttyACM2", baudrate=115200, parity="N", timeout=2.0, retry_delay_s=0.25
     )
 
 

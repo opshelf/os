@@ -9,6 +9,7 @@ does not reach them, so that guard is their only software protection.
 from __future__ import annotations
 
 import logging
+from collections.abc import Awaitable, Callable
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from openshelf_os.cherry_picker.cherry_picker import CherryPicker
@@ -157,28 +158,73 @@ async def read_motors(worker: RobotWorker = Depends(get_robot_worker_or_error)) 
     )
 
 
-async def _run_move(worker: RobotWorker, motor_name: str, *, position: float | None, delta: float | None) -> None:
-    """Move or jog one motor under the manual-motion guard, turning refusals into 409 with
-    their own code and other failures into 503.
+async def _run_motion(
+    worker: RobotWorker,
+    label: str,
+    motion: Callable[[CherryPicker], Awaitable[None]],
+    failure_code: str,
+) -> None:
+    """Run one cherry picker motion under the manual-motion guard, turning refusals into 409
+    with their own code and other failures into 503 `failure_code`.
 
     A failure does not mark the robot as needing a home: recovery reads LB4A motor ids out of
     that reason, and the cherry picker's ids 3 and 4 would read as the stage and rotate."""
     cherry_picker = _require_cherry_picker(worker)
-    name = _motor_name(motor_name)
     try:
-        async with manual_motion_guard(f"{OPERATION_PREFIX}{name}", worker=worker, allow_tray_on_tool=True):
-            if position is not None:
-                await cherry_picker.move_motor(name, position)
-            elif delta is not None:
-                await cherry_picker.jog_motor(name, delta)
+        async with manual_motion_guard(f"{OPERATION_PREFIX}{label}", worker=worker, allow_tray_on_tool=True):
+            await motion(cherry_picker)
     except HTTPException:
         raise
     except CherryPickerRefusal as exc:
-        LOG.info("Cherry picker %s move refused: %s", name, exc)
+        LOG.info("Cherry picker %s refused: %s", label, exc)
         raise api_error(status.HTTP_409_CONFLICT, exc.code, "") from exc
     except Exception as exc:
-        LOG.warning("Cherry picker %s move failed", name, exc_info=exc)
-        raise hardware_api_error(exc, status.HTTP_503_SERVICE_UNAVAILABLE, "cherry_picker_move_failed") from exc
+        LOG.warning("Cherry picker %s failed", label, exc_info=exc)
+        raise hardware_api_error(exc, status.HTTP_503_SERVICE_UNAVAILABLE, failure_code) from exc
+
+
+async def _run_move(worker: RobotWorker, motor_name: str, *, position: float | None, delta: float | None) -> None:
+    """Move one motor to `position`, or jog it by `delta` (see _run_motion)."""
+    _require_cherry_picker(worker)
+    name = _motor_name(motor_name)
+
+    async def motion(cherry_picker: CherryPicker) -> None:
+        """Send the move or the jog."""
+        if position is not None:
+            await cherry_picker.move_motor(name, position)
+        elif delta is not None:
+            await cherry_picker.jog_motor(name, delta)
+
+    await _run_motion(worker, name, motion, "cherry_picker_move_failed")
+
+
+class CherryPickerHomeResponse(BaseModel):
+    """A home that finished."""
+
+    success: bool
+
+
+@router.post(
+    "/home",
+    dependencies=[Depends(require_permissions("robot:control")), Depends(check_robot_enabled)],
+    summary="Home the cherry picker",
+    responses=response_docs(model=CherryPickerHomeResponse, errors=(401, 403, 404, 409, 503)),
+)
+async def home(worker: RobotWorker = Depends(get_robot_worker_or_error)) -> CherryPickerHomeResponse:
+    """Home the cherry picker: Z up first, then Y and X, then the tube gripper.
+
+    The startup home does this too, but is skipped when the LB4A's startup home is (an open
+    cabinet door, a tray on the tool). Homing the tube gripper drops anything it holds; the
+    revolute has no home. Another cherry picker motion or a running robot command returns
+    `409`; a disabled cherry picker returns `404`; a drive failure returns `503`.
+    """
+
+    async def motion(cherry_picker: CherryPicker) -> None:
+        """Home every cherry picker motor that has a home."""
+        await cherry_picker.home()
+
+    await _run_motion(worker, "home", motion, "cherry_picker_home_failed")
+    return CherryPickerHomeResponse(success=True)
 
 
 @router.post(

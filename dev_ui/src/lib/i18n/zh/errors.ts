@@ -268,6 +268,7 @@ export const ZH_ERRORS: Record<string, string> = {
 	'cherry_picker_axis_moving': '请等待挑管机停止后再移动其他轴。',
 	'cherry_picker_busy': '挑管机正在移动。请等待其停止。',
 	'cherry_picker_move_failed': '挑管机电机未移动。检查其电源和线缆。',
+	'cherry_picker_home_failed': '挑管机未完成回零。检查其电源和线缆。',
 	'calibration_abort_failed': '无法中止校准。',
 	'calibration_cell_unavailable': '该仓位已停用或维护中，不能用于校准测试。',
 	'camera_frame_timeout': '摄像头在 {seconds} 秒内未传回画面。',

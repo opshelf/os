@@ -1381,6 +1381,10 @@ export async function jogCherryPickerMotor(
 	});
 }
 
+export async function homeCherryPicker(): Promise<{ success: boolean }> {
+	return apiFetch<{ success: boolean }>('/cherry-picker/home', { method: 'POST' });
+}
+
 export interface WifiNetwork {
 	ssid: string;
 	signal: number;

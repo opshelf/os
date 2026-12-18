@@ -2,6 +2,7 @@
 	import { onMount } from 'svelte';
 	import {
 		getCherryPickerMotors,
+		homeCherryPicker,
 		jogCherryPickerMotor,
 		moveCherryPickerMotor,
 		type CherryPickerMotor,
@@ -32,6 +33,7 @@
 	let isLoading = $state(true);
 	let selectedMotor: CherryPickerMotorName | null = $state(null);
 	let movingMotor: CherryPickerMotorName | null = $state(null);
+	let isHoming = $state(false);
 	// number inputs bind a number, or null while the field is empty
 	let targets: Record<string, number | null> = $state({});
 	let increments: Record<string, number | null> = $state({});
@@ -100,7 +102,7 @@
 	}
 
 	async function runMotion(name: CherryPickerMotorName, motion: () => Promise<unknown>): Promise<void> {
-		if (movingMotor !== null) {
+		if (movingMotor !== null || isHoming === true) {
 			return;
 		}
 		movingMotor = name;
@@ -132,8 +134,28 @@
 		void runMotion(name, () => jogCherryPickerMotor(name, direction * increment));
 	}
 
+	// Z up, then Y and X, then the tube gripper: one sequence, so no motor homes on its own
+	async function didClickHome(): Promise<void> {
+		if (movingMotor !== null || isHoming === true) {
+			return;
+		}
+		isHoming = true;
+		try {
+			await homeCherryPicker();
+		} catch (err) {
+			postToast('error', err instanceof Error ? err.message : t('The cherry picker did not finish homing.'));
+		} finally {
+			isHoming = false;
+			await refresh();
+		}
+	}
+
+	function isMotionIdle(): boolean {
+		return movingMotor === null && isHoming === false && isBusy === false;
+	}
+
 	function isMotorUsable(motor: CherryPickerMotor): boolean {
-		return motor.connected === true && movingMotor === null && isBusy === false;
+		return motor.connected === true && isMotionIdle();
 	}
 
 	// typing text must not jog; a number field takes no letters, so A and D jog from it
@@ -171,8 +193,8 @@
 		let timer: ReturnType<typeof setTimeout> | null = null;
 
 		async function poll(): Promise<void> {
-			// a move refreshes when it ends, and reads during it would only answer busy
-			if (movingMotor === null) {
+			// a move or home refreshes when it ends, and reads during it would only answer busy
+			if (movingMotor === null && isHoming === false) {
 				await refresh();
 			}
 			if (isActive === true) {
@@ -205,6 +227,12 @@
 			{t('Select a motor, then press A or D to jog it by its increment.')}
 		{/if}
 	</p>
+
+	<div class="actions">
+		<button type="button" onclick={() => void didClickHome()} disabled={isMotionIdle() === false}>
+			{t('home all')}
+		</button>
+	</div>
 
 	<div class="scroll-x">
 		<table>
@@ -320,6 +348,10 @@
 
 	.hint {
 		margin-top: 0;
+	}
+
+	.actions {
+		margin-bottom: 8px;
 	}
 
 	button {
