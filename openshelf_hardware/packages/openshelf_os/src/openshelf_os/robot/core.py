@@ -56,8 +56,10 @@ from openshelf_os.serial_ports import (
     SCALE_PORT_CANDIDATES,
 )
 from openshelf_os.faults import (
+    CELL_NEEDS_RECALIBRATION_CODE,
     EXECUTION_ERROR_CODE,
     RETRIEVE_FAILED_CODE,
+    FAULT_MESSAGES,
     STORE_FAILED_CODE,
     fault_failure,
 )
@@ -284,6 +286,7 @@ class Robot:
             )
             for entry in self._config.storage.bins
         }
+        self._stale_cell_locations: set[tuple[str, int, int]] = set()
 
         try:
             self._grid = StorageGrid.load_from_file(self._grid_path)
@@ -1444,6 +1447,25 @@ class Robot:
         """
         self._reserved_cell_locations = set(locations)
 
+    def set_stale_cell_locations(
+        self, locations: Iterable[tuple[str, int, int]]
+    ) -> None:
+        """Replace the cells whose taught position no longer matches the trays."""
+        self._stale_cell_locations = set(locations)
+
+    def _stale_cell_error(
+        self, command_name: str, location: StorageModuleCellLocation
+    ) -> RobotCommandError | None:
+        """Refuse a cell whose position is stale: the tool would miss the tray's hole."""
+        key = (location.side.value, location.shelf_idx, location.cell_idx)
+        if key not in getattr(self, "_stale_cell_locations", set()):
+            return None
+        return RobotCommandError(
+            command=command_name,
+            error=FAULT_MESSAGES[CELL_NEEDS_RECALIBRATION_CODE],
+            fault_code=CELL_NEEDS_RECALIBRATION_CODE,
+        )
+
     # ------------------------------------------------------------------ #
     #  Status
     # ------------------------------------------------------------------ #
@@ -2203,6 +2225,9 @@ class Robot:
         if isinstance(location, RobotCommandError):
             return location
 
+        if (stale := self._stale_cell_error(command_name, location)) is not None:
+            return stale
+
         if (
             tray is False
             and (blocked := self._blocked_fridge_cell_error(command_name, location))
@@ -2486,6 +2511,9 @@ class Robot:
         # in-memory item misses location edits made through the API, and reporting it
         # instead would remove the wrong item's location.
         retrieved_barcode = self._retrieved_barcode(cached_item, barcode_hint)
+
+        if (stale := self._stale_cell_error(command_name, location)) is not None:
+            return stale
 
         if (
             tray is False

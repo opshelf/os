@@ -97,6 +97,7 @@ from openshelf_os_server.core.robot import (
     stop_robot_worker,
 )
 from openshelf_os_server.core.storage import StorageService
+from openshelf_os_server.core.storage_layout import recover_storage_layout
 from openshelf_os_server.database.base import Base, engine, get_database_url
 from openshelf_os_server.database.models import AccessLevel, Role, User
 from openshelf_os_server.database.session import AsyncSessionLocal, get_db
@@ -140,6 +141,7 @@ from openshelf_os_server.routers import (
     robot,
     roles,
     storage,
+    storage_layout,
     system,
     telemetry,
     users,
@@ -1310,6 +1312,7 @@ async def _prepare_persistent_state(settings: Settings) -> None:
     # serve requests. Interrupted motion is recovered here as well, before any
     # runtime mode can serve requests or initialize hardware.
     async with AsyncSessionLocal() as session:
+        await recover_storage_layout(session)
         bin_storage = BinStorageService(session)
         await bin_storage.sync_config()
         await bin_storage.recover_interrupted_workflows()
@@ -1677,6 +1680,7 @@ app.include_router(iobox_sizer.router, prefix="/api/iobox/sizer")
 app.include_router(cabinet.router, prefix="/api/cabinet")
 app.include_router(robot.router, prefix="/api/robot")
 app.include_router(storage.router, prefix="/api/storage")
+app.include_router(storage_layout.router, prefix="/api/storage-layout")
 app.include_router(import_jobs.router, prefix="/api/import-jobs")
 app.include_router(chemicals.router, prefix="/api/chemicals")
 app.include_router(printer.router, prefix="/api/print")

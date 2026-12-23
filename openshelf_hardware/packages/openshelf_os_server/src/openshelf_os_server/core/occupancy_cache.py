@@ -28,6 +28,7 @@ from typing import Optional, Set, Tuple
 from sqlalchemy import event
 from sqlalchemy.orm import Session
 
+from openshelf_os_server.core.cell_states import blocked_cell_locations
 from openshelf_os_server.core.storage import StorageService
 from openshelf_os_server.database.session import AsyncSessionLocal
 
@@ -78,7 +79,10 @@ async def get_occupied_cells() -> OccupiedCells:
 
     async with AsyncSessionLocal() as session:
         rows = await StorageService(session).get_all_occupied_cells()
+        blocked = await blocked_cell_locations(session)
 
-    cells: OccupiedCells = {(row[0], row[1], row[2]) for row in rows}
+    # No item goes into a blocked cell, so clients see it as occupied; the robot's own grid
+    # keeps the real status.
+    cells: OccupiedCells = {(row[0], row[1], row[2]) for row in rows} | blocked
     _snapshot = (generation, cells)
     return set(cells)

@@ -1,5 +1,5 @@
 from typing import List, Dict, Any, Optional
-from sqlalchemy import Integer, String, Boolean, DateTime, Text, JSON, ForeignKey, func, Index, Float, UniqueConstraint, TypeDecorator
+from sqlalchemy import Integer, String, Boolean, DateTime, Text, JSON, ForeignKey, func, Index, Float, UniqueConstraint, TypeDecorator, text
 from sqlalchemy.orm import relationship, Mapped, mapped_column
 from datetime import datetime, timezone
 from .base import Base
@@ -251,15 +251,21 @@ class ItemLocation(Base):
 
 
 class StorageBin(Base):
-	"""A configured multi-item bin with a fixed home cell."""
+	"""A configured multi-item bin with a fixed home cell.
+
+	A removed bin keeps its row, inactive, for the workflows that name it, so a barcode and a
+	home cell are unique only among active bins.
+	"""
 	__tablename__ = "storage_bins"
 	__table_args__ = (
-		UniqueConstraint("side", "shelf_idx", "cell_idx", name="uq_storage_bins_home_cell"),
 		Index("ix_storage_bins_status", "status"),
+		Index("ix_storage_bins_barcode", "barcode"),
+		Index("uq_storage_bins_active_barcode", "barcode", unique=True, sqlite_where=text("active = 1"), postgresql_where=text("active")),
+		Index("uq_storage_bins_active_home", "side", "shelf_idx", "cell_idx", unique=True, sqlite_where=text("active = 1"), postgresql_where=text("active")),
 	)
 
 	id: Mapped[int] = mapped_column(Integer, primary_key=True)
-	barcode: Mapped[str] = mapped_column(String(BARCODE_MAX_LENGTH), unique=True, nullable=False, index=True)
+	barcode: Mapped[str] = mapped_column(String(BARCODE_MAX_LENGTH), nullable=False)
 	side: Mapped[str] = mapped_column(String(20), nullable=False)
 	shelf_idx: Mapped[int] = mapped_column(Integer, nullable=False)
 	cell_idx: Mapped[int] = mapped_column(Integer, nullable=False)
@@ -311,6 +317,45 @@ class StorageBinWorkflow(Base):
 	created_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=lambda: datetime.now(timezone.utc))
 	updated_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
 	completed_at: Mapped[Optional[datetime]] = mapped_column(UTCDateTime(), nullable=True)
+
+
+class StorageCellState(Base):
+	"""What is known about a grid cell beyond its geometry; the grid file stays unchanged by it."""
+	__tablename__ = "storage_cell_states"
+	__table_args__ = (
+		UniqueConstraint("side", "shelf_idx", "cell_idx", name="uq_storage_cell_states_cell"),
+	)
+
+	id: Mapped[int] = mapped_column(Integer, primary_key=True)
+	side: Mapped[str] = mapped_column(String(20), nullable=False)
+	shelf_idx: Mapped[int] = mapped_column(Integer, nullable=False)
+	cell_idx: Mapped[int] = mapped_column(Integer, nullable=False)
+	note: Mapped[Optional[str]] = mapped_column(String(200), nullable=True)
+	# Why no item may be stored here: "manual" (an operator marked it occupied) or "tray_out".
+	block: Mapped[Optional[str]] = mapped_column(String(16), nullable=True)
+	# The taught position no longer matches the trays, so the robot must not move to the cell.
+	position_stale: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="0")
+	# How far the declared size changes may have moved this cell's tray since it was last taught.
+	expected_shift_mm: Mapped[float] = mapped_column(Float, nullable=False, default=0.0, server_default="0")
+	# The tray move under way for this cell.
+	pending_request_id: Mapped[Optional[str]] = mapped_column(String(36), nullable=True)
+	updated_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
+
+
+class StorageCellConversion(Base):
+	"""A cell change that spans the grid file, the config and the database; startup finishes it."""
+	__tablename__ = "storage_cell_conversions"
+	__table_args__ = (
+		UniqueConstraint("side", "shelf_idx", "cell_idx", name="uq_storage_cell_conversions_cell"),
+	)
+
+	id: Mapped[str] = mapped_column(String(36), primary_key=True)
+	side: Mapped[str] = mapped_column(String(20), nullable=False)
+	shelf_idx: Mapped[int] = mapped_column(Integer, nullable=False)
+	cell_idx: Mapped[int] = mapped_column(Integer, nullable=False)
+	plan: Mapped[Dict[str, Any]] = mapped_column(JSON, nullable=False)
+	created_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=lambda: datetime.now(timezone.utc))
+
 
 class ImportJob(Base):
 	"""A relay-created inventory import that the kiosk walks through unit by unit."""

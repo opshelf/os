@@ -673,7 +673,9 @@ class RobotWorker:
         filled it since. The cached poll can predate that delivery, so read directly.
         """
         command = operation.command
-        if isinstance(command, RetrieveItemCommand) is False or isinstance(command, DeliverTrayCommand) is True:
+        if isinstance(command, RetrieveItemCommand) is False:
+            return None
+        if isinstance(command, DeliverTrayCommand) and command.requires_empty_io_box is not True:
             return None
         ids = {"command_id": operation.command_id, "request_id": getattr(command, "request_id", None)}
         with _operation_log_context(operation):

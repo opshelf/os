@@ -38,7 +38,7 @@ from openshelf_os_server.core.laser_auto_calibration.models import (
     _CompletedSideResult,
 )
 from openshelf_os_server.core.storage import StorageService
-from openshelf_os_server.database.models import Item, ItemLocation
+from openshelf_os_server.database.models import Item, ItemLocation, StorageCellState
 from openshelf_os_server.database.session import AsyncSessionLocal
 from sqlalchemy import delete, select
 
@@ -430,6 +430,111 @@ async def test_a_shelf_rescan_stores_z_past_reach_at_the_limit_and_keeps_sizes(
     } == sizes_before
 
 
+@pytest.fixture
+async def stale_shelf(seeded_db):
+    """Front shelf 0 after a tray 60mm wider went in at cell 1."""
+    async with AsyncSessionLocal() as session:
+        await session.execute(delete(StorageCellState))
+        session.add_all(
+            StorageCellState(
+                side="front_module",
+                shelf_idx=0,
+                cell_idx=cell_idx,
+                position_stale=True,
+                expected_shift_mm=60.0,
+            )
+            for cell_idx in range(12)
+        )
+        await session.commit()
+    yield
+    async with AsyncSessionLocal() as session:
+        await session.execute(delete(StorageCellState))
+        await session.commit()
+
+
+async def _stale_count() -> int:
+    async with AsyncSessionLocal() as session:
+        return len(
+            (
+                await session.scalars(
+                    select(StorageCellState).where(StorageCellState.position_stale)
+                )
+            ).all()
+        )
+
+
+async def _rescan_front_shelf(machine: _Machine, change) -> None:
+    """An all-or-nothing run over the recorded shelf 0, its detected cells changed first."""
+    analysis = laser_replay.build_analysis(MACHINE, "front_dec10", machine.tmp_path)
+    lowest = min(
+        (shelf for shelf in analysis.shelves if shelf.cells),
+        key=lambda shelf: shelf.center_y_mm,
+    ).model_copy(deep=True)
+    lowest.cells = change(sorted(lowest.cells, key=lambda cell: cell.tool_x_mm))
+    _sync_patch_targets()
+    await machine.manager._persist_single_shelf_result(
+        machine.worker,
+        laser_replay.SIDES["front"],
+        analysis.model_copy(update={"shelves": [lowest]}),
+        0,
+        expect_all=True,
+    )
+
+
+async def test_a_shelf_with_a_wider_tray_keeps_every_size_and_is_usable_again(
+    machine: _Machine, stale_shelf
+) -> None:
+    await _taught(machine)
+    before = machine.grid().get_side(laser_replay.SIDES["front"])[0].cells
+
+    def widen(cells):
+        return cells[:1] + [
+            cell.model_copy(update={"tool_x_mm": cell.tool_x_mm + 60.0})
+            for cell in cells[1:]
+        ]
+
+    await _rescan_front_shelf(machine, widen)
+
+    after = machine.grid().get_side(laser_replay.SIDES["front"])[0].cells
+    assert [cell.dimensions for cell in after] == [cell.dimensions for cell in before]
+    assert after[-1].calibration_point.x - before[-1].calibration_point.x > 50
+    rescan = machine.manager._snapshot.rescan
+    assert rescan.accepted and rescan.found == rescan.expected == len(before)
+    # Only the cells this shelf has were taught again.
+    assert await _stale_count() == 12 - len(before)
+
+
+@pytest.mark.parametrize(
+    ("change", "reason"),
+    [
+        (lambda cells: cells[1:], "count_mismatch"),
+        # A missing tray and a false find elsewhere: the right number, on the wrong trays.
+        (
+            lambda cells: cells[1:]
+            + [
+                cells[-1].model_copy(
+                    update={"tool_x_mm": cells[-1].tool_x_mm + 100.0, "cell_idx": 99}
+                )
+            ],
+            "moved_too_far",
+        ),
+    ],
+)
+async def test_a_shelf_scan_that_misses_a_tray_changes_nothing(
+    machine: _Machine, stale_shelf, change, reason: str
+) -> None:
+    await _taught(machine)
+    before = machine.grid_path.read_bytes()
+
+    with pytest.raises(ValueError, match="does not match the stored cells"):
+        await _rescan_front_shelf(machine, change)
+
+    assert machine.grid_path.read_bytes() == before
+    rescan = machine.manager._snapshot.rescan
+    assert (rescan.accepted, rescan.reason) == (False, reason)
+    assert await _stale_count() == 12
+
+
 def test_the_preflight_refuses_only_a_side_with_no_way_to_set_depth(
     machine: _Machine,
 ) -> None:
@@ -690,7 +795,7 @@ async def _front_only_run(machine: _Machine, analysis) -> None:
 
 
 async def test_a_changed_layout_starts_the_side_empty_and_unsized(
-    machine: _Machine, front_plates, front_bin
+    machine: _Machine, front_plates, front_bin, stale_shelf
 ) -> None:
     await _taught(machine)
     assert await _front_locations() == [(1, 1), (6, 2)]
@@ -711,6 +816,8 @@ async def test_a_changed_layout_starts_the_side_empty_and_unsized(
     # The bin is out of the config and the database, its item released: both are restored by hand.
     assert await _bin_state() == (False, [])
     assert machine.config.storage.bins == []
+    # Marks and notes belonged to cells that no longer exist.
+    assert await _stale_count() == 0
     # The cleared mappings are on disk, so a reset judged by mistake can be put back by hand.
     (record,) = (machine.tmp_path / "laser_auto_calibration_debug").glob(
         "cleared-inventory-*.json"
@@ -735,7 +842,7 @@ async def test_a_changed_layout_starts_the_side_empty_and_unsized(
 
 
 async def test_a_failed_commit_puts_the_cleared_item_locations_and_bins_back(
-    machine: _Machine, front_plates, front_bin
+    machine: _Machine, front_plates, front_bin, stale_shelf
 ) -> None:
     await _taught(machine)
     before = machine.grid().model_dump()
@@ -750,6 +857,7 @@ async def test_a_failed_commit_puts_the_cleared_item_locations_and_bins_back(
     assert machine.manager._snapshot.state == "failed"
     assert await _front_locations() == [(1, 1), (6, 2)]
     assert await _bin_state() == (True, ["layout-bin-item"])
+    assert await _stale_count() == 12
     assert [entry.barcode for entry in machine.config.storage.bins] == [BIN_BARCODE]
     assert machine.grid().model_dump() == before
 

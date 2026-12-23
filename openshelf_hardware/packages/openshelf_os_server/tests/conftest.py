@@ -42,6 +42,8 @@ from openshelf_os_server.database.models import (
     StorageBinItem,
     StorageBinWorkflow,
     StorageCell,
+    StorageCellConversion,
+    StorageCellState,
     User,
 )
 
@@ -149,6 +151,8 @@ async def reset_storage_tables(
             await session.execute(delete(ItemLocation))
             await session.execute(delete(Item))
             await session.execute(delete(StorageCell))
+            await session.execute(delete(StorageCellConversion))
+            await session.execute(delete(StorageCellState))
         if is_audit:
             await session.execute(delete(AuditLog))
             await session.execute(delete(User).where(User.email != "admin@opshelf.com"))

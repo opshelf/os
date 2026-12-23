@@ -85,7 +85,7 @@ chmod 600 .env
 
 the developer account (`developer@opshelf.com`, pin `1111` unless `DEVELOPER_PIN` is set; see [developer account](#developer-account)) is seeded, but authentication remains required. existing item CRUD, users, roles, access levels, permissions, audit logging, correlation-id propagation, and response schemas continue to use sqlite.
 
-the virtual cabinet has 80 deterministic cells: front module then back module, four shelves per side, and ten cells per shelf. `items` and `item_locations` in `base.mock.db` are the occupancy source of truth. the runtime exposes:
+the virtual cabinet uses the storage grid file of the data directory (`storage.mock.json`). without one it simulates 80 deterministic cells: front module then back module, four shelves per side, and ten cells per shelf. `items` and `item_locations` in `base.mock.db` are the occupancy source of truth. the runtime exposes:
 
 - `GET /api/health`: reports `mode=mock`, a ready mock robot, and no hardware dependency
 - `POST /api/robot/commands`: queues `store_item` or `retrieve_item` and returns a command uuid

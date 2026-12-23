@@ -104,6 +104,9 @@ class StoreItemCommand(BaseModel):
 class DeliverTrayCommand(RetrieveItemCommand):
     """Internal workflow motion; intentionally absent from the public command union."""
     motion: Literal["deliver_tray"] = "deliver_tray"
+    # Read the IO box again right before moving, as for an ordinary retrieve. A bin workflow
+    # delivers without it.
+    requires_empty_io_box: Optional[bool] = None
 
 
 class ReturnTrayCommand(StoreItemCommand):

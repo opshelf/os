@@ -81,14 +81,12 @@ from openshelf_os_server.core.manual_motion import (
     robot_command_enqueue_guard,
 )
 from openshelf_os_server.core.mock_robot import (
-    MOCK_CELLS_PER_SHELF,
-    MOCK_SHELVES_PER_SIDE,
-    MOCK_SIDES,
     MockQueueFullError,
     MockRequestConflictError,
     MockRobotRuntime,
     get_mock_robot_runtime,
-    mock_cell_fits,
+    mock_item,
+    mock_storage_grid,
 )
 from openshelf_os_server.core.event_log import (
     latest_robot_event_seq,
@@ -105,9 +103,10 @@ from openshelf_os_server.core.command_lifecycle import (
     serialize_command,
 )
 from openshelf_os_server.core import occupancy_cache
+from openshelf_os_server.core.cell_states import OUT_OF_SERVICE, ensure_cell_position_current, grid_cells
 from openshelf_os_server.core.bin_storage import (
     DirectStoreReservationError,
-    is_reserved_bin_location,
+    unavailable_cell_locations,
     validate_direct_store_reservation,
 )
 from openshelf_os_server.routers.common import SuccessResponse
@@ -715,9 +714,10 @@ def _validate_requested_store_location(item_data: dict[str, Any], worker: Any) -
         # Lightweight worker doubles expose no grid; execution re-validates.
         return
 
-    if (location.side.value, location.shelf_idx, location.cell_idx) in getattr(
-        robot, "_reserved_cell_locations", set()
-    ):
+    key = (location.side.value, location.shelf_idx, location.cell_idx)
+    if key in getattr(robot, "_stale_cell_locations", set()):
+        raise api_error(status.HTTP_409_CONFLICT, "cell_needs_recalibration", "")
+    if key in getattr(robot, "_reserved_cell_locations", set()):
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail=error_detail("", "cell_reserved"),
@@ -765,11 +765,9 @@ async def _validate_mock_store_location(
     side = location.side.value
     shelf_idx = location.shelf_idx
     cell_idx = location.cell_idx
-    if (
-        side not in MOCK_SIDES
-        or not 0 <= shelf_idx < MOCK_SHELVES_PER_SIDE
-        or not 0 <= cell_idx < MOCK_CELLS_PER_SHELF
-    ):
+    grid = mock_storage_grid()
+    cell = grid.get_cell_if_present(location)
+    if cell is None:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail=error_detail("", "cell_not_found"),
@@ -790,15 +788,20 @@ async def _validate_mock_store_location(
             detail=error_detail("", "cell_occupied_choose_another"),
         )
 
-    # A live bin home is unavailable for explicit stores, as in production; automatic
-    # allocation avoids it instead.
-    if await is_reserved_bin_location((side, shelf_idx, cell_idx), db):
+    # A live bin home, a blocked cell and a stale one are unavailable for explicit stores, as
+    # in production; automatic allocation avoids them instead.
+    await ensure_cell_position_current(db, (side, shelf_idx, cell_idx))
+    if (side, shelf_idx, cell_idx) in await unavailable_cell_locations(db):
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail=error_detail("", "cell_reserved"),
         )
 
-    if isinstance(dimensions, dict) and mock_cell_fits(dimensions) is False:
+    if cell.status in OUT_OF_SERVICE:
+        raise api_error(status.HTTP_409_CONFLICT, "cell_unavailable", "")
+
+    item = mock_item(dimensions)
+    if item is not None and grid.cell_fits_item(cell, item) is False:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail=error_detail("", "cell_too_small"),
@@ -825,15 +828,12 @@ async def _validate_mock_retrieve(
     shelf_idx = location.get("shelf_idx")
     cell_idx = location.get("cell_idx")
     if (
-        side not in MOCK_SIDES
-        or not isinstance(shelf_idx, int)
-        or isinstance(shelf_idx, bool)
-        or not isinstance(cell_idx, int)
+        isinstance(shelf_idx, bool)
         or isinstance(cell_idx, bool)
-        or not 0 <= shelf_idx < MOCK_SHELVES_PER_SIDE
-        or not 0 <= cell_idx < MOCK_CELLS_PER_SHELF
+        or (side, shelf_idx, cell_idx) not in grid_cells(mock_storage_grid())
     ):
         raise api_error(status.HTTP_400_BAD_REQUEST, "invalid_location", "")
+    await ensure_cell_position_current(db, (side, shelf_idx, cell_idx))
 
     item = (
         await db.execute(
@@ -1077,6 +1077,7 @@ async def _check_retrieve_admission(
 
     if side is None or shelf_idx is None or cell_idx is None:
         raise api_error(status.HTTP_400_BAD_REQUEST, "invalid_location", "")
+    await ensure_cell_position_current(db, (side, shelf_idx, cell_idx))
 
     result = await db.execute(
         select(Item)
@@ -2739,8 +2740,8 @@ async def stream_events(request: Request) -> EventSourceResponse:
     Server-Sent Events; each event carries an `id:` line with its durable log
     `seq` and a `data:` frame with the event JSON. Events include terminal
     command results, scanner events, bin-workflow updates, and
-    `inventory_changed` notices after storage API writes (refetch inventory on
-    these); dispatch by `command`, `message`, or `kind`, rather than assuming
+    `inventory_changed` notices after storage and layout writes and after a
+    calibration (refetch inventory on these); dispatch by `command`, `message`, or `kind`, rather than assuming
     every frame is a completion.
 
     A fresh subscription starts live at the top of the log and receives no

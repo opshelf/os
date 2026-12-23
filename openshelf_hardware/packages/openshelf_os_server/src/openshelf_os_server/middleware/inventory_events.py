@@ -12,7 +12,7 @@ from ..core.mock_robot import get_mock_robot_runtime
 from ..settings import get_operating_mode
 
 INVENTORY_CHANGED_EVENT = {"kind": "inventory_changed"}
-INVENTORY_PATH_PREFIX = "/api/storage/"
+INVENTORY_PATH_PREFIXES = ("/api/storage/", "/api/storage-layout/")
 MUTATING_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
 READ_ONLY_PATHS = {"/api/storage/items/lookup"}
 
@@ -35,7 +35,7 @@ async def publish_inventory_changed() -> None:
 def is_inventory_mutation(request: Request, response: Response) -> bool:
 	if request.method not in MUTATING_METHODS:
 		return False
-	if request.url.path.startswith(INVENTORY_PATH_PREFIX) is False:
+	if request.url.path.startswith(INVENTORY_PATH_PREFIXES) is False:
 		return False
 	if request.url.path in READ_ONLY_PATHS:
 		return False
@@ -46,7 +46,7 @@ class InventoryEventsMiddleware(BaseHTTPMiddleware):
 	"""Publish `inventory_changed` after successful storage writes.
 
 	Robot results already reach every client on the events stream; edits made through the
-	storage API (create, update, delete, location and grid edits, bin workflows) did not, so
+	storage API (create, update, delete, location, grid and layout edits, bin workflows) did not, so
 	other open UIs kept showing stale inventory until they reloaded.
 	"""
 

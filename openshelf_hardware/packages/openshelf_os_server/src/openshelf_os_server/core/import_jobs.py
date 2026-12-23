@@ -40,7 +40,8 @@ from openshelf_os_server.core.bin_storage import (
     BinStorageService,
     BinWorkflowConflict,
     reserved_bin_barcodes,
-    reserved_bin_locations,
+    unavailable_cell_locations,
+    unusable_bin_homes,
 )
 from openshelf_os_server.core.mass import validate_mass
 from openshelf_os_server.core.storage import StorageService
@@ -651,8 +652,11 @@ class ImportJobService:
                 .order_by(StorageBin.barcode)
             )
         ).all()
+        unusable = await unusable_bin_homes(self.session)
         coming_home: Optional[StorageBin] = None
         for tray in outside:
+            if (tray.side, tray.shelf_idx, tray.cell_idx) in unusable:
+                continue
             if not self.bins.batch_fits(tray, first.planned_dimensions):
                 continue
             # Room and access level as the plan would count them once the tray is home again.
@@ -911,7 +915,7 @@ class ImportJobService:
                 )
             ).all()
         }
-        excluded = occupied | await reserved_bin_locations(self.session)
+        excluded = occupied | await unavailable_cell_locations(self.session)
         queued_stores = sum(
             1
             for payload in (
@@ -922,18 +926,11 @@ class ImportJobService:
             if isinstance(payload, dict) and payload.get("command") == "store_item"
         )
         if is_mock_mode():
-            from openshelf_os_server.core.mock_robot import (  # noqa: PLC0415
-                MOCK_CELLS_PER_SHELF,
-                MOCK_SHELVES_PER_SIDE,
-                MOCK_SIDES,
-                mock_cell_fits,
-            )
+            from openshelf_os_server.core.mock_robot import mock_storage_grid  # noqa: PLC0415
 
-            if not mock_cell_fits(dimensions):
-                return False
-            cells = len(MOCK_SIDES) * MOCK_SHELVES_PER_SIDE * MOCK_CELLS_PER_SHELF
-            return cells - len(excluded) - queued_stores > 0
-        grid = _robot_grid()
+            grid = mock_storage_grid()
+        else:
+            grid = _robot_grid()
         if grid is None:
             # Without a grid the robot's own allocation decides; never skip on a guess.
             return True

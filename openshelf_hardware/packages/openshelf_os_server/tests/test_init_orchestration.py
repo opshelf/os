@@ -100,6 +100,7 @@ async def test_lifespan_recovers_workflows_before_hardware_init_failure(
     monkeypatch.setattr(main_module, "engine", SimpleNamespace(begin=schema_connection))
     monkeypatch.setattr(main_module, "AsyncSessionLocal", Session)
     monkeypatch.setattr(main_module, "BinStorageService", lambda _session: bin_service)
+    monkeypatch.setattr(main_module, "recover_storage_layout", AsyncMock())
     monkeypatch.setattr(
         main_module, "_ensure_default_roles_and_access_levels", AsyncMock()
     )
@@ -184,6 +185,7 @@ async def test_lifespan_startup_runs_recovery_user_repair_exactly_once(
             "_ensure_recovery_user",
             "_apply_mode_transition",
             "restore_cycle_test_inventory",
+            "recover_storage_layout",
         )
     }
     for name, step_mock in startup_steps.items():
@@ -271,7 +273,7 @@ async def test_robot_initialization_checks_recovered_bin_workflows_before_config
         robot_module, "StorageService", lambda _session: storage_service
     )
     monkeypatch.setattr(
-        robot_module, "reserved_bin_locations", AsyncMock(return_value=set())
+        robot_module, "sync_robot_cell_locations", AsyncMock()
     )
     monkeypatch.setattr(
         robot_module.r_worker, "RobotWorker", lambda _robot, **_kwargs: worker
@@ -456,7 +458,7 @@ async def test_robot_initialization_blocks_startup_scans_before_worker_exposure(
         robot_module, "StorageService", lambda _session: storage_service
     )
     monkeypatch.setattr(
-        robot_module, "reserved_bin_locations", AsyncMock(return_value=set())
+        robot_module, "sync_robot_cell_locations", AsyncMock()
     )
     monkeypatch.setattr(
         robot_module.r_worker, "RobotWorker", lambda _robot, **_kwargs: worker

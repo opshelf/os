@@ -32,9 +32,11 @@ from ..database.models import (
     StorageBin,
     StorageBinItem,
     StorageBinWorkflow,
+    StorageCellState,
     User,
 )
-from ..core.bin_storage import ACTIVE_STATES, BATCH_OPERATION, BinStorageService, BinWorkflowConflict, NoCompatibleBinError, ensure_worker_homed_for_bin_motion, ensure_worker_queue_empty_for_bin_start, is_io_box_occupied, is_reserved_bin_barcode
+from ..core.bin_storage import ACTIVE_STATES, BATCH_OPERATION, BinStorageService, BinWorkflowConflict, NoCompatibleBinError, ensure_worker_homed_for_bin_motion, ensure_worker_queue_empty_for_bin_start, is_io_box_occupied, is_reserved_bin_barcode, sync_robot_cell_locations
+from ..core.cell_states import CellKey, cell_item, cell_state, cell_states, mark_positions_current
 from ..core.import_jobs import ImportJobService, import_holds_bin, mutation_lock
 from ..core.mock_robot import get_mock_robot_runtime
 from ..core.storage import StorageService
@@ -598,6 +600,7 @@ async def update_tray_layout(
             (
                 await session.execute(
                     select(StorageBin).where(
+                        StorageBin.active.is_(True),
                         StorageBin.side == side,
                         StorageBin.shelf_idx == shelf_idx,
                         StorageBin.cell_idx == cell_idx,
@@ -729,6 +732,10 @@ async def assign_tray(
     ):
         raise api_error(409, "cell_assigned", "")
 
+    # A bin placed over a recorded item would make both unreachable.
+    if await cell_item(session, (side.value, shelf_idx, cell_idx)) is not None:
+        raise api_error(409, "cell_holds_item", "")
+
     active_barcodes = (
         await session.execute(select(StorageBin.barcode).where(StorageBin.active.is_(True)))
     ).scalars()
@@ -741,34 +748,15 @@ async def assign_tray(
     if existing_item is not None:
         raise api_error(409, "barcode_item_taken")
 
-    stale_row = (
-        (
-            await session.execute(
-                select(StorageBin).where(
-                    StorageBin.side == side,
-                    StorageBin.shelf_idx == shelf_idx,
-                    StorageBin.cell_idx == cell_idx,
-                )
-            )
+    if await session.scalar(
+        select(StorageBin.id).where(
+            StorageBin.active.is_(True),
+            StorageBin.side == side,
+            StorageBin.shelf_idx == shelf_idx,
+            StorageBin.cell_idx == cell_idx,
         )
-        .scalars()
-        .first()
-    )
-    if stale_row is not None:
-        if stale_row.active:
-            raise api_error(409, "cell_assigned", "")
-        other_holder_ids = (
-            await session.execute(
-                select(StorageBin.id).where(StorageBin.barcode == payload.barcode)
-            )
-        ).scalars().all()
-        if any(row_id != stale_row.id for row_id in other_holder_ids):
-            raise api_error(409, "barcode_bin_taken")
-        # A prior, removed tray left a deactivated row occupying this home cell. Re-point it
-        # at the new barcode so the re-sync updates it in place instead of colliding with
-        # the unique home-cell constraint.
-        stale_row.barcode = payload.barcode
-        await session.commit()
+    ):
+        raise api_error(409, "cell_assigned", "")
 
     entry = StorageBinSettings(
         barcode=payload.barcode,
@@ -832,7 +820,13 @@ async def unassign_tray(
         raise api_error(404, "bin_not_assigned", "")
 
     row = (
-        (await session.execute(select(StorageBin).where(StorageBin.barcode == entry.barcode)))
+        (
+            await session.execute(
+                select(StorageBin).where(
+                    StorageBin.barcode == entry.barcode, StorageBin.active.is_(True)
+                )
+            )
+        )
         .scalars()
         .first()
     )
@@ -1699,6 +1693,24 @@ async def update_storage_cell(
     )
 
 
+def _holds_cell(state: StorageCellState) -> bool:
+    """Whether a cell's state is more than a note, so renumbering it would mislead the robot."""
+    return state.block is not None or state.position_stale
+
+
+async def _mark_taught(session: AsyncSession, keys: List[CellKey]) -> None:
+    if keys and await mark_positions_current(session, keys):
+        await sync_robot_cell_locations(session)
+
+
+def _moves_cell(cell: Cell, payload: GridCellUpdate) -> bool:
+    """Whether the update teaches the cell a position other than the one it has."""
+    if payload.x is None or payload.y is None:
+        return False
+    point = cell.calibration_point
+    return point is None or (point.x, point.y) != (payload.x, payload.y)
+
+
 def _get_robot_grid():
     if robot_core.robot_worker is not None and robot_core.robot_worker._robot._grid is not None:
         return robot_core.robot_worker._robot._grid
@@ -1789,12 +1801,28 @@ async def delete_shelf(
             )
         )
     ).first()
-    if bin_ref is not None or item_ref is not None:
+    states = sorted(
+        (
+            row
+            for row in (await cell_states(session)).values()
+            if row.side == side and row.shelf_idx >= shelf_idx
+        ),
+        key=lambda row: row.shelf_idx,
+    )
+    if bin_ref is not None or item_ref is not None or any(_holds_cell(row) for row in states):
         raise api_error(409, "shelf_occupied", "")
 
     try:
         grid = _get_robot_grid()
         grid.remove_shelf(side, shelf_idx)
+        # The notes move with their shelves; lowest first, so no two rows meet in one cell.
+        for row in states:
+            if row.shelf_idx == shelf_idx:
+                await session.delete(row)
+            else:
+                row.shelf_idx -= 1
+            await session.flush()
+        await session.commit()
         return {"success": True}
     except IndexError as exc:
         raise _grid_location_error(exc) from exc
@@ -1864,12 +1892,16 @@ async def delete_cell(
             )
         )
     ).first()
-    if bin_ref is not None or item_ref is not None:
+    state = await cell_state(session, (side.value, shelf_idx, cell_idx))
+    if bin_ref is not None or item_ref is not None or (state is not None and _holds_cell(state)):
         raise api_error(409, "cell_occupied", "")
 
     try:
         grid = _get_robot_grid()
         grid.remove_cell(side, shelf_idx, cell_idx)
+        if state is not None:
+            await session.delete(state)
+            await session.commit()
         return {"success": True}
     except IndexError as exc:
         raise _grid_location_error(exc) from exc
@@ -1885,7 +1917,8 @@ async def delete_cell(
 )
 async def update_grid_cell(
     payload: GridCellUpdate,
-    side: StorageModuleSideDto = Query(...), shelf_idx: int = Query(...), cell_idx: int = Query(...)
+    side: StorageModuleSideDto = Query(...), shelf_idx: int = Query(...), cell_idx: int = Query(...),
+    session: AsyncSession = Depends(get_db),
 ) -> Dict[str, Any]:
     """Update calibration point, status, and/or dimensions for one robot-grid cell.
 
@@ -1903,9 +1936,11 @@ async def update_grid_cell(
         raise _grid_load_error(exc) from exc
 
     _validate_grid_cell_update(payload)
+    taught = [(side.value, shelf_idx, cell_idx)] if _moves_cell(cell, payload) else []
     _apply_grid_cell_update(cell, payload, side)
 
     grid.save()
+    await _mark_taught(session, taught)
 
     return {"success": True}
 
@@ -1966,6 +2001,7 @@ def _apply_grid_cell_update(cell: Cell, payload: GridCellUpdate, side: StorageMo
 async def update_grid_cells(
     payload: GridCellsBatchUpdate,
     side: StorageModuleSideDto = Query(...),
+    session: AsyncSession = Depends(get_db),
 ) -> Dict[str, Any]:
     """Atomically apply updates to multiple robot-grid cells.
 
@@ -1994,9 +2030,13 @@ async def update_grid_cells(
         _validate_grid_cell_update(item)
         resolved.append((cell, item))
 
+    taught = [
+        (side.value, item.shelf_idx, item.cell_idx) for cell, item in resolved if _moves_cell(cell, item)
+    ]
     for cell, item in resolved:
         _apply_grid_cell_update(cell, item, side)
 
     grid.save()
+    await _mark_taught(session, taught)
 
     return {"success": True}

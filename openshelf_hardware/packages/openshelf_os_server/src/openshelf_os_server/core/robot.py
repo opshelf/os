@@ -29,7 +29,7 @@ from openshelf_os_server.core.crash_video_recorder import (
 from openshelf_os_server.core.printer_status import PrinterStatusProbeError, probe_printer_status
 from openshelf_os_server.core.robot_events import RobotEventListener
 from openshelf_os_server.core.storage import StorageService
-from openshelf_os_server.core.bin_storage import BinStorageService, reserved_bin_locations
+from openshelf_os_server.core.bin_storage import BinStorageService, sync_robot_cell_locations
 from openshelf_os_server.core.command_lifecycle import handle_worker_lifecycle, interrupted_mid_motion
 from openshelf_os_server.core.manual_motion import get_manual_motion_operation
 from openshelf_os_server.core import tray_clear, tray_latch
@@ -285,7 +285,7 @@ async def init_robot_worker() -> None:
             occupied = await storage_service.get_all_occupied_cells()
             occupied_tuples = [(side, shelf_idx, cell_idx) for side, shelf_idx, cell_idx, _ in occupied]
             robot.sync_occupied_cells(occupied_tuples)
-            robot.set_reserved_cell_locations(await reserved_bin_locations(session))
+            await sync_robot_cell_locations(session, robot)
             logger.info("Synced %d occupied cells from database", len(occupied_tuples))
 
         robot.set_tray_clear_check(tray_clear.check_after_place)

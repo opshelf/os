@@ -101,6 +101,9 @@ class LaserAutoCalibrationScope(BaseModel):
     cell_idx: int | None = None
     include_gripper_calibration: bool = False
     hold_y_enabled: bool = True
+    # Shelf and cell runs only: save the result only when every tray was found near its place.
+    expect_all: bool = False
+
 
 class LaserAutoCalibrationError(BaseModel):
     error_type: str
@@ -124,6 +127,16 @@ class LaserAutoCalibrationChangeReport(BaseModel):
 
     # One entry per side whose plan was applied, in scan order.
     sides: list[SideChangeReport] = Field(default_factory=list)
+
+
+class LaserAutoCalibrationRescan(BaseModel):
+    """What a shelf or cell run found, compared with the stored cells. Rejected: nothing was saved."""
+
+    accepted: bool
+    found: int
+    expected: int
+    max_shift_mm: float | None = None
+    reason: Literal["count_mismatch", "moved_too_far"] | None = None
 
 
 class LaserAutoCalibrationSnapshot(BaseModel):
@@ -150,6 +163,7 @@ class LaserAutoCalibrationSnapshot(BaseModel):
     detected_cells: list[LaserAutoCalibrationCell] = Field(default_factory=list)
     gripper_open_position: LaserAutoCalibrationGripperResult | None = None
     change_report: LaserAutoCalibrationChangeReport | None = None
+    rescan: LaserAutoCalibrationRescan | None = None
     error: str | None = None
     error_detail: LaserAutoCalibrationErrorRef | None = None
 
@@ -371,6 +385,7 @@ __all__ = [
     "LaserAutoCalibrationGripperResult",
     "LaserAutoCalibrationScope",
     "LaserAutoCalibrationChangeReport",
+    "LaserAutoCalibrationRescan",
     "LaserAutoCalibrationSnapshot",
     "_SideState",
     "_CompletedSideResult",
