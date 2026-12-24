@@ -33,14 +33,16 @@ def build_robot():
     tool._gs = SimpleNamespace(
         open=AsyncMock(return_value=gripped), close=AsyncMock(), read_state=AsyncMock(return_value=gripped),
     )
-    io = SimpleNamespace(**{name: AsyncMock() for name in ('open_door', 'close_door', 'home_door', 'ensure_door_homed')})
-    io.door_held_for_tool = lambda *_a, **_k: contextlib.nullcontext()
-    io.release_door_hold = lambda: None
+    door = SimpleNamespace(**{name: AsyncMock() for name in ('open', 'close', 'home', 'ensure_homed')})
+    door.held_for_tool = lambda *_a, **_k: contextlib.nullcontext()
+    door.release_hold = lambda: None
+    io = SimpleNamespace(door=door)
     for name, method in vars(tool).items():
         if isinstance(method, AsyncMock):
             operations.attach_mock(method, name)
-    for name, method in vars(io).items():
-        operations.attach_mock(method, name)
+    # Door steps appear in the call log as open_door, close_door, home_door and ensure_door_homed.
+    for name, label in (('open', 'open_door'), ('close', 'close_door'), ('home', 'home_door'), ('ensure_homed', 'ensure_door_homed')):
+        operations.attach_mock(getattr(door, name), label)
     operations.attach_mock(tool._gs.open, 'grip')
     robot._tool = tool
     robot._io = io
@@ -288,7 +290,7 @@ async def test_io_cycles_stage_z_only_while_a_tray_may_carry_an_item(cycle, flag
     robot._tool.extend = AsyncMock()
     robot._tool.extend_IO = AsyncMock()
     robot._tool._gs.read_state = AsyncMock(return_value=GripState(0x71, 0x9000, 0x90, 0x40))
-    robot._io.home_door_after_cycle = AsyncMock()
+    robot._io.door.home_after_cycle = AsyncMock()
     robot._io.zero_scale_if_empty = AsyncMock(return_value="zeroed")
     robot._tool.motion_invariants = MotionInvariants(**{name: "off" for name in (
         'position_continuity', 'bus_liveness', 'io_door_position', 'io_box_clear_before_extend', 'io_box_outcome',

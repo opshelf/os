@@ -160,7 +160,7 @@ def _calibration_worker(tool: Tool, *, needs_home: bool = False) -> SimpleNamesp
 		_robot=SimpleNamespace(
 			_tool=tool,
 			_grid=MagicMock(),
-			_io=SimpleNamespace(open_door=AsyncMock(), home_door=AsyncMock()),
+			_io=SimpleNamespace(door=SimpleNamespace(open=AsyncMock(), home=AsyncMock())),
 			reload_parameters=MagicMock(),
 		),
 		needs_home=lambda: needs_home,

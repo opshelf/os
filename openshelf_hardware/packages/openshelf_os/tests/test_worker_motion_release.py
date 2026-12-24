@@ -12,7 +12,7 @@ from hardware.curtain import MotionSafetyInterlock
 from openshelf_os.robot.commands import HomeCommand
 from openshelf_os.robot.status import RobotCommandSuccessful
 from openshelf_os.robot.worker import PHYSICAL_ESTOP_REASON, RobotWorker
-from openshelf_os.scale_manager import DisabledScaleManager
+from openshelf_os.iobox.scale_manager import DisabledScaleManager
 
 
 class Pin:

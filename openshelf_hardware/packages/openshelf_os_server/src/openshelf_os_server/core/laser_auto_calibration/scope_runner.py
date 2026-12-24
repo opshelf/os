@@ -559,7 +559,7 @@ class ScopeRunnerMixin:
         homed_axes = list(TOOL_AXES)
 
         try:
-            await worker._robot._io.home_door()
+            await worker._robot._io.door.home()
             homed_axes.append(MotorName.DOOR)
         except Exception as exc:
             logger.warning("laser_auto_calibration_abort_door_home_failed", exc_info=True)

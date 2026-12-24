@@ -8,6 +8,7 @@
 		consumeHandoff,
 		createReconnectingEventSource,
 		developerPin,
+		getIOCameraStatus,
 		getSizerStatus,
 		isAuthenticated,
 		loginAsDeveloper,
@@ -33,6 +34,7 @@
 		href: string;
 		label: string;
 		requiresSizer?: boolean;
+		requiresIOCamera?: boolean;
 	};
 
 	const links: NavLink[] = [
@@ -48,6 +50,7 @@
 	const moreLinks: NavLink[] = [
 		{ href: '/scale', label: 'scale' },
 		{ href: '/sizer', label: 'sizer', requiresSizer: true },
+		{ href: '/io_camera', label: 'io camera', requiresIOCamera: true },
 		{ href: '/scanner', label: 'scanner' },
 		{ href: '/printer', label: 'printer' },
 		{ href: '/wifi', label: 'wifi' }
@@ -66,6 +69,7 @@
 	let apiState = $state<'unknown' | 'down' | 'up'>('unknown');
 	let deviceLabel = $state('');
 	let isSizerEnabled = $state(false);
+	let isIOCameraEnabled = $state(false);
 	let statusStream: ReturnType<typeof createReconnectingEventSource> | null = null;
 
 	const isMoreOpen = $derived(
@@ -82,9 +86,10 @@
 	});
 
 	async function loadNavigationState(): Promise<void> {
-		const [systemInfo, sizerStatus] = await Promise.allSettled([
+		const [systemInfo, sizerStatus, ioCameraStatus] = await Promise.allSettled([
 			apiFetch<{ device_id: string; device_alias: string | null }>('/system/info'),
-			getSizerStatus()
+			getSizerStatus(),
+			getIOCameraStatus()
 		]);
 
 		if (systemInfo.status === 'fulfilled') {
@@ -93,6 +98,7 @@
 		}
 
 		isSizerEnabled = sizerStatus.status === 'fulfilled' && sizerStatus.value.enabled === true;
+		isIOCameraEnabled = ioCameraStatus.status === 'fulfilled' && ioCameraStatus.value.enabled === true;
 	}
 
 	function setApiState(state: 'unknown' | 'down' | 'up'): void {
@@ -237,7 +243,7 @@
 	{#if isMoreOpen === true}
 		<ul>
 			{#each moreLinks as link}
-				{#if link.requiresSizer !== true || isSizerEnabled === true}
+				{#if (link.requiresSizer !== true || isSizerEnabled === true) && (link.requiresIOCamera !== true || isIOCameraEnabled === true)}
 					<li>
 						<a
 							href={devicePath(link.href)}

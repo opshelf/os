@@ -9,6 +9,7 @@ import openshelf_os_server.core.robot as robot_core
 
 from openshelf_os.robot.worker import RobotWorker
 from openshelf_os_server.core.event_log import append_robot_event
+from openshelf_os_server.core.io_camera.io_camera_store import start_scan_capture
 from openshelf_os_server.core.mass import apply_cycle_mass
 from openshelf_os_server.core.storage import StorageService
 from openshelf_os_server.core.bin_storage import BinStorageService, RobotEventPublisher
@@ -352,6 +353,9 @@ class RobotEventListener:
                     continue
 
                 try:
+                    if payload.get("kind") == "label_scanned":
+                        # First, while the IO box is still empty; it runs in the background.
+                        start_scan_capture(self._worker)
                     await process_robot_event(payload, self._worker)
                 except Exception as err:
                     # An escaping error would end this task and silently stop every later

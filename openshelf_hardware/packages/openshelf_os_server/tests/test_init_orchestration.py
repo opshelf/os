@@ -118,9 +118,7 @@ async def test_lifespan_recovers_workflows_before_hardware_init_failure(
     monkeypatch.setattr(main_module, "_get_overhead_camera_url", lambda _settings: None)
     monkeypatch.setattr(main_module, "_get_overview_camera_urls", lambda _settings: {})
     monkeypatch.setattr(main_module, "init_iobox_sizer", AsyncMock())
-    monkeypatch.setattr(
-        main_module, "get_iobox_sizer_status", lambda: {"enabled": False}
-    )
+    monkeypatch.setattr(main_module.io_box_camera, "start_if_enabled", AsyncMock())
     monkeypatch.setattr(main_module, "stop_robot_worker", AsyncMock())
     monkeypatch.setattr(main_module, "stop_iobox_sizer", AsyncMock())
     monkeypatch.setattr(main_module, "start_crash_video_recorder", AsyncMock())
@@ -194,9 +192,7 @@ async def test_lifespan_startup_runs_recovery_user_repair_exactly_once(
     monkeypatch.setattr(main_module, "_get_overhead_camera_url", lambda _settings: None)
     monkeypatch.setattr(main_module, "_get_overview_camera_urls", lambda _settings: {})
     monkeypatch.setattr(main_module, "init_iobox_sizer", AsyncMock())
-    monkeypatch.setattr(
-        main_module, "get_iobox_sizer_status", lambda: {"enabled": False}
-    )
+    monkeypatch.setattr(main_module.io_box_camera, "start_if_enabled", AsyncMock())
     monkeypatch.setattr(main_module, "stop_robot_worker", AsyncMock())
     monkeypatch.setattr(main_module, "stop_iobox_sizer", AsyncMock())
     monkeypatch.setattr(main_module, "start_crash_video_recorder", AsyncMock())

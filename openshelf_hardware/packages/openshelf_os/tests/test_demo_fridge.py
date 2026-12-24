@@ -502,7 +502,7 @@ async def test_queued_home_safety_rejection_does_not_mark_hardware_fault(
     monkeypatch.setattr(RobotWorker, "_instance", None)
     robot = Robot.__new__(Robot)
     robot._tool = SimpleNamespace(home=AsyncMock(), reteach_gripper_if_owed=AsyncMock())
-    robot._io = SimpleNamespace(home_door=AsyncMock())
+    robot._io = SimpleNamespace(door=SimpleNamespace(home=AsyncMock()))
     robot._fridge = SimpleNamespace(
         home_door=AsyncMock(
             side_effect=FridgeSafetyError(
@@ -903,15 +903,15 @@ async def test_io_transfer_accesses_fridge_for_pick_and_carrier_return() -> None
     )
     robot = Robot.__new__(Robot)
     robot._tool = tool
-    robot._io = SimpleNamespace(
-        ensure_door_homed=AsyncMock(),
-        open_door=AsyncMock(),
-        close_door=AsyncMock(),
-        home_door=AsyncMock(),
-        home_door_after_cycle=AsyncMock(),
-        door_held_for_tool=lambda *_a, **_k: contextlib.nullcontext(),
-        release_door_hold=lambda: None,
-    )
+    robot._io = SimpleNamespace(door=SimpleNamespace(
+        ensure_homed=AsyncMock(),
+        open=AsyncMock(),
+        close=AsyncMock(),
+        home=AsyncMock(),
+        home_after_cycle=AsyncMock(),
+        held_for_tool=lambda *_a, **_k: contextlib.nullcontext(),
+        release_hold=lambda: None,
+    ))
     robot._operation_context = {}
     robot._access_storage_cell = AsyncMock()
 
@@ -935,7 +935,7 @@ async def test_home_command_homes_fridge_after_tool_and_io_door() -> None:
         reteach_gripper_if_owed=AsyncMock(),
     )
     robot._io = SimpleNamespace(
-        home_door=AsyncMock(side_effect=lambda: events.append("io_door"))
+        door=SimpleNamespace(home=AsyncMock(side_effect=lambda: events.append("io_door")))
     )
     robot._fridge = SimpleNamespace(
         home_door=AsyncMock(side_effect=lambda: events.append("fridge_door"))
@@ -960,7 +960,7 @@ async def test_home_command_propagates_fridge_retraction_guard_error(
     )
     robot = Robot.__new__(Robot)
     robot._tool = tool
-    robot._io = SimpleNamespace(home_door=AsyncMock())
+    robot._io = SimpleNamespace(door=SimpleNamespace(home=AsyncMock()))
     robot._fridge = DemoFridge(
         AsyncMock(),
         fridge_settings(),
@@ -1021,8 +1021,10 @@ def startup_robot(events: list[str], *, hazards: list[str | None]) -> Robot:
         configure=AsyncMock(
             side_effect=lambda **kwargs: events.append(f"io:{kwargs['home_on_init']}")
         ),
-        home_door=AsyncMock(side_effect=lambda: events.append("io_door_home")),
-        stop_door=AsyncMock(side_effect=lambda: events.append("io_door_stop")),
+        door=SimpleNamespace(
+            home=AsyncMock(side_effect=lambda: events.append("io_door_home")),
+            stop=AsyncMock(side_effect=lambda: events.append("io_door_stop")),
+        ),
         mark_door_ready=lambda: None,
     )
     robot._cabinet = SimpleNamespace(

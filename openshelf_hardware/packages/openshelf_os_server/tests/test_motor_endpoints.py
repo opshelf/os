@@ -1,12 +1,14 @@
 import asyncio
 import logging
 import pytest
+from types import SimpleNamespace
 from httpx import AsyncClient
 from unittest.mock import patch, MagicMock, AsyncMock
 
 from openshelf_os.exceptions import MotorError
 from openshelf_os.fridge import FridgeSafetyError
-from openshelf_os.iobox import IOBox
+from openshelf_os.iobox.door import IODoor
+from openshelf_os.iobox.iobox import IOBox
 
 
 def _mock_settings():
@@ -448,8 +450,8 @@ async def test_debug_door_motor_home_and_move_refuse_an_extended_tool(
 	door.home = AsyncMock(side_effect=guarded_home)
 	door.move_to_position = AsyncMock(side_effect=guarded_move)
 	iobox = IOBox.__new__(IOBox)
-	iobox._md = door
-	iobox.set_tool_clearance_check(AsyncMock(return_value=([], ["stage=120.000mm exceeds 5.000mm"])))
+	iobox._door = IODoor(door, SimpleNamespace(), curtain_blocked=lambda: False, on_fault=lambda: None)
+	iobox.door.set_tool_clearance_check(AsyncMock(return_value=([], ["stage=120.000mm exceeds 5.000mm"])))
 	mock_worker = _mock_worker({"door": door})
 	mock_worker.set_needs_home = MagicMock()
 

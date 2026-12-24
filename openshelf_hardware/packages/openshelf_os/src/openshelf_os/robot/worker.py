@@ -69,7 +69,7 @@ from openshelf_os.robot.status import (
     RobotResponse,
     SafetyStatus,
 )
-from openshelf_os.scale_manager import (
+from openshelf_os.iobox.scale_manager import (
     SCALE_OCCUPIED_THRESHOLD_GRAMS,
     SCALE_STATUS_FRESH_SECONDS,
     SCALE_ZERO_ON_SCAN_TIMEOUT_SECONDS,
@@ -193,7 +193,7 @@ def _axis_motors(robot: Any) -> dict[str, Any]:
         MotorName.Z_AXIS: getattr(tool, "_mg", None),
         MotorName.STAGE: getattr(tool, "_ms", None),
         MotorName.ROTATE: getattr(tool, "_mr", None),
-        MotorName.DOOR: getattr(io, "_md", None),
+        MotorName.DOOR: getattr(getattr(io, "door", None), "motor", None),
         MotorName.FRIDGE_DOOR: getattr(getattr(robot, "_fridge", None), "_door", None),
     }
     return {axis: motor for axis, motor in motors.items() if motor is not None}
@@ -1487,6 +1487,18 @@ class RobotWorker:
                 exc=bridge_error,
             )
 
+    def is_busy(self) -> bool:
+        """Whether a command runs or waits, so the tool may be in the IO box or about to be."""
+        return self._current_command is not None or len(self._queued_commands) > 0
+
+    def is_io_door_open(self) -> bool | None:
+        """True open, False closed, None never read."""
+        return self._robot.get_door_state()
+
+    def is_light_curtain_blocked(self) -> bool | None:
+        """True blocked, False clear, None never read (or no curtain)."""
+        return self._robot.get_curtain_state()
+
     def _start_scale_zero_on_scan(self) -> None:
         """Zero the scale in the background after a scan, if the IO box reads empty.
 
@@ -1497,7 +1509,7 @@ class RobotWorker:
         """
         if self._scale_zero_on_scan_task is not None and self._scale_zero_on_scan_task.done() is False:
             return
-        if self._current_command is not None or len(self._queued_commands) > 0:
+        if self.is_busy() is True:
             logger.info("Scale zero on scan skipped: the robot is busy")
             return
         self._scale_zero_on_scan_task = self._track_background_task(

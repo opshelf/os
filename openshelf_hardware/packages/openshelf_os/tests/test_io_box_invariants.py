@@ -27,7 +27,7 @@ from openshelf_os.robot.status import RobotCommandError
 from openshelf_os.robot.worker import RobotWorker
 from openshelf_os.storage import StorageModuleCellLocation, StorageModuleSide
 from openshelf_os.tool import Tool
-from openshelf_os.scale_manager import DisabledScaleManager
+from openshelf_os.iobox.scale_manager import DisabledScaleManager
 
 
 def _robot(*, invariants: MotionInvariants, weight_grams: float = 0.0) -> tuple[Robot, list[str]]:
@@ -51,15 +51,18 @@ def _robot(*, invariants: MotionInvariants, weight_grams: float = 0.0) -> tuple[
         clear_alarms=step("clear_alarms"),
         carrying_in_io_box=contextlib.nullcontext,
     )
+    door = SimpleNamespace(
+        safety_guard_bypassed=False,
+        ensure_homed=AsyncMock(),
+        open=step("open_door"),
+        close=step("close_door"),
+        home_after_cycle=AsyncMock(return_value=True),
+        held_for_tool=lambda _watch=None, **_kw: contextlib.nullcontext(),
+        release_hold=lambda: None,
+        open_target_mm=lambda: 65.0,
+    )
     io = SimpleNamespace(
-        _safety_guard_bypassed=False,
-        ensure_door_homed=AsyncMock(),
-        open_door=step("open_door"),
-        close_door=step("close_door"),
-        home_door_after_cycle=AsyncMock(return_value=True),
-        door_held_for_tool=lambda _watch=None, **_kw: contextlib.nullcontext(),
-        release_door_hold=lambda: None,
-        door_open_target_mm=lambda: 65.0,
+        door=door,
         read_settled_weight=AsyncMock(return_value=(weight_grams, 0.4)),
         get_weight=AsyncMock(return_value=None),
         zero_scale_if_empty=AsyncMock(return_value="zeroed"),
@@ -260,7 +263,7 @@ async def test_a_retrieve_never_fails_its_outcome_check_where_the_box_cannot_be_
     if no_scale:
         robot._io.read_settled_weight = AsyncMock(return_value=(None, 0.0))
     else:
-        robot._io._safety_guard_bypassed = True
+        robot._io.door.safety_guard_bypassed = True
 
     await robot.io_place(AxisCoordinate(x=10, y=20, s=0))
 

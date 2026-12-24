@@ -506,7 +506,7 @@ async def _refuse_latched_alarms(tool) -> None:
 async def _open_iobox_door_or_raise(worker, io, action_code: str) -> None:
 	"""Open the IO door before the tool goes in; a door that did not open stops the sequence."""
 	try:
-		await io.open_door()
+		await io.door.open()
 	except IODoorClearanceError as e:
 		logger.warning("IO door open refused", exc_info=e)
 		raise api_error(status.HTTP_409_CONFLICT, "io_door_tool_not_retracted") from e
@@ -2259,24 +2259,17 @@ async def move_iobox_door(request: IOBoxDoorMoveRequest):
 	worker = await get_robot_worker_or_503()
 	_ensure_ready(worker)
 
-	io = worker._robot._io
-	motor = io._md
+	door = worker._robot._io.door
+	motor = door.motor
 	if motor is None:
 		raise api_error(status.HTTP_503_SERVICE_UNAVAILABLE, "motor_not_configured", "")
 
 	temporary_config = _with_iobox_door_positions(motor._params, request.close, request.open)
 	target = request.close if request.position == "close" else request.open
-	original_config = motor._params
 
 	try:
 		async with manual_motion_guard("calibration_iobox_door_move", worker=worker):
-			async with io._door_motion_lock:
-				motor._params = temporary_config
-				try:
-					await motor.move_to_position(target)
-				finally:
-					motor._params = original_config
-			await io.refresh_door_state(force=True)
+			await door.move_with_temporary_config(temporary_config, target)
 	except IODoorClearanceError as exc:
 		logger.warning("IO door move refused", exc_info=exc)
 		raise api_error(status.HTTP_409_CONFLICT, "io_door_tool_not_retracted") from exc
@@ -2755,7 +2748,7 @@ async def save_iobox_calibration(request: IOBoxSaveRequest):
 		homed_axes = list(TOOL_AXES)
 
 		try:
-			await worker._robot._io.home_door()
+			await worker._robot._io.door.home()
 		except Exception as e:
 			worker.clear_needs_home_after_homing(homed_axes)
 			await _raise_motor_error(worker, "door_control_failed", e, axes=[MotorName.DOOR])

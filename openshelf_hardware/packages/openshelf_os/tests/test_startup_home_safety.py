@@ -54,14 +54,14 @@ def make_robot() -> Robot:
     )
     robot._io = SimpleNamespace(
         configure=AsyncMock(),
-        home_door=AsyncMock(),
-        stop_door=AsyncMock(),
+        door=SimpleNamespace(home=AsyncMock(), stop=AsyncMock()),
+        curtain=SimpleNamespace(),
         mark_door_ready=Mock(),
         curtain_blocked=False,
         door_open=False,
     )
-    robot._io.get_curtain_state = lambda: robot._io.curtain_blocked
-    robot._io.get_door_state = lambda: robot._io.door_open
+    robot._io.curtain.get_state = lambda: robot._io.curtain_blocked
+    robot._io.door.get_state = lambda: robot._io.door_open
     robot._cabinet = Cabinet(gpio=gpio)
     robot._get_motor_by_name = lambda _name: None
     return robot
@@ -99,7 +99,7 @@ async def test_startup_home_is_skipped_while_a_safety_input_is_tripped(trip, haz
 
     assert reason == f"Startup homing skipped because {hazard}"
     robot._tool.startup_home.assert_not_awaited()
-    robot._io.home_door.assert_not_awaited()
+    robot._io.door.home.assert_not_awaited()
     assert robot._motion_safety.blocked is True
     await robot._cabinet.stop()
 
@@ -123,8 +123,8 @@ async def test_estop_pressed_during_startup_home_stops_the_drives_and_abandons_i
     assert reason == "Startup homing stopped because the emergency stop was pressed"
     assert robot._motion_safety.blocked is True
     robot._tool.stop.assert_awaited_once()
-    robot._io.stop_door.assert_awaited_once()
-    robot._io.home_door.assert_not_awaited()
+    robot._io.door.stop.assert_awaited_once()
+    robot._io.door.home.assert_not_awaited()
     await robot._cabinet.stop()
 
 
@@ -136,7 +136,7 @@ async def test_startup_home_runs_and_leaves_motion_released_when_inputs_are_clea
 
     assert reason is None
     robot._tool.startup_home.assert_awaited_once_with(isolate=True)
-    robot._io.home_door.assert_awaited_once()
+    robot._io.door.home.assert_awaited_once()
     assert robot._motion_safety.blocked is False
     await robot._cabinet.stop()
 

@@ -105,7 +105,8 @@ def test_only_the_io_door_holds_its_drive_through_the_homing_trip() -> None:
     # door's hold, and home only when nothing is carried.
     from types import SimpleNamespace
 
-    from openshelf_os.iobox import DOOR_HOME_TRIP_HOLD_S, IOBox
+    from openshelf_os.iobox.door import DOOR_HOME_TRIP_HOLD_S
+    from openshelf_os.iobox.iobox import IOBox
 
     motors = c.Motors.model_validate([motor_entry("door", 31), motor_entry("stage", 3)])
     gpio = FakeGpio()
@@ -114,6 +115,6 @@ def test_only_the_io_door_holds_its_drive_through_the_homing_trip() -> None:
         AsyncMock(), motors, "stage", None, logging.getLogger("test"), gpio, home_limit_pin="s_lim_min"
     )
 
-    assert iobox._md._home_trip_hold_s == DOOR_HOME_TRIP_HOLD_S
+    assert iobox.door.motor._home_trip_hold_s == DOOR_HOME_TRIP_HOLD_S
     assert "io_lim_min" in gpio.requested
     assert stage._home_trip_hold_s is None

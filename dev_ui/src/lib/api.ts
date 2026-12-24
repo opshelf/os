@@ -1160,6 +1160,75 @@ export async function captureSizerCameraBlank(): Promise<{ success: boolean; bla
 }
 
 
+export interface PixelCoordinate {
+	x: number;
+	y: number;
+}
+
+export interface IOCameraMeasured {
+	screw_pitch_px: PixelCoordinate;
+	base_origin_px: PixelCoordinate;
+	base_size_px: PixelCoordinate;
+	centerline_px: number;
+	screw_radius_px: number | null;
+}
+
+export interface IOCameraCapture {
+	// null when the baseplate or screws were not found, so there is nothing to confirm
+	capture_id: string | null;
+	image_base64: string;
+	measured: IOCameraMeasured | null;
+	error: string | null;
+	error_code: string | null;
+}
+
+export interface IOCameraStatus {
+	enabled: boolean;
+	available: boolean;
+}
+
+export async function getIOCameraStatus(): Promise<IOCameraStatus> {
+	return apiFetch<IOCameraStatus>('/io_camera/status');
+}
+
+export async function captureIOCameraCalibration(): Promise<IOCameraCapture> {
+	return apiFetch<IOCameraCapture>('/io_camera/calibration/capture', { method: 'POST' });
+}
+
+export async function confirmIOCameraCalibration(captureId: string): Promise<{ success: boolean }> {
+	return apiFetch<{ success: boolean }>('/io_camera/calibration/confirm', {
+		method: 'POST',
+		headers: { 'Content-Type': 'application/json' },
+		body: JSON.stringify({ capture_id: captureId })
+	});
+}
+
+export interface IOCameraDetection {
+	kind: 'circle' | 'rectangle' | 'square';
+	// both are the diameter for a circle
+	width_mm: number;
+	length_mm: number;
+	centroid_px: PixelCoordinate;
+	// positive when the centroid is right of the baseplate centerline, negative when left
+	centerline_delta_mm: number;
+	// leftmost to rightmost point; the diameter for a circle
+	total_x_width_mm: number;
+	// from the item's point nearest the top of the image to the bottom of the baseplate rectangle
+	top_to_baseplate_bottom_mm: number;
+}
+
+export interface IOCameraDetectionCapture {
+	image_base64: string;
+	// null when no item was found
+	detection: IOCameraDetection | null;
+	error: string | null;
+	error_code: string | null;
+}
+
+export async function captureIOCameraDetection(): Promise<IOCameraDetectionCapture> {
+	return apiFetch<IOCameraDetectionCapture>('/io_camera/detection/capture', { method: 'POST' });
+}
+
 export const getIOBoxSizerStatus = getSizerStatus;
 export const getIOBoxSizerConfig = getSizerConfig;
 export const setIOBoxSizerConfig = setSizerConfig;

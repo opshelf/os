@@ -31,7 +31,7 @@
 		overhead_camera: 'overhead camera',
 		overview_one_camera: 'overview camera one',
 		overview_two_camera: 'overview camera two',
-		iobox_sizer_camera: 'sizer camera'
+		io_box_camera: 'IO box camera'
 	};
 
 	function label(component: string): string {
