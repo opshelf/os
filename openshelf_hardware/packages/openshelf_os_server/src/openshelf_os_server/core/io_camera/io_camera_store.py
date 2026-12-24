@@ -25,7 +25,7 @@ from typing import Any
 import cv2
 import numpy as np
 from openshelf_os.config.io_camera import CalibrationConfig, UvcCamConfig
-from openshelf_os.iobox.iobox_localizer.store_detection import (
+from openshelf_os.iobox.iobox_camera.store_detection import (
     EmptyBoxCheck,
     ItemDetection,
     average_frames,

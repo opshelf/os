@@ -8,7 +8,7 @@ TwoInt = Tuple[int, int]
 
 @dataclass
 class Coordinate:
-    """A 2D coordinate: image pixels in the IO box localizer, or mm where a field says so."""
+    """A 2D coordinate: image pixels in the IO box camera's pictures, or mm where a field says so."""
     x: float
     y: float
 

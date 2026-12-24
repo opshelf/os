@@ -1,4 +1,4 @@
-"""Image comparison and item detection for the IO box localizer.
+"""Image comparison and item detection for the IO box camera.
 
 Finds what is new in an input image of the IO box compared with the calibration
 image of the empty box, while ignoring the lighting changes
@@ -9,18 +9,18 @@ are assumed to line up: the camera is fixed, so recalibrate if it is bumped.
    whole frame. The brightness change is measured where items rarely sit, and
    the calibration image is adjusted to match the input before comparing.
 2. **Item area only.** The comparison is limited to the calibrated baseplate
-   rectangle, grown by ``MASK_MARGIN_PX``; the side
+   rectangle, grown by ``REGIONS.mask_margin_px``; the side
    walls, where most reflections land, are ignored. So is the LED strip behind
    the baseplate: it is washed out, so its brightness cannot be matched.
 3. **Edges, not brightness.** Broad lighting is removed from both images by
-   subtracting a heavily blurred copy (``FLATTEN_SIGMA_PX``), the Sobel edge
+   subtracting a heavily blurred copy (``EDGES.flatten_sigma_px``), the Sobel edge
    strength of each is computed, and the edge maps are compared. Soft
    reflections have weak edges and mostly cancel; item outlines do not.
 
 A dark image has weaker edges than a bright one of the same scene, so edge strength
-is scaled to a baseplate brightness of ``REFERENCE_PLATE_LEVEL``. The thresholds
+is scaled to a baseplate brightness of ``EDGES.reference_plate_level``. The thresholds
 below then mean the same at any exposure. The edge difference is thresholded at
-``EDGE_THRESHOLD``.
+``EDGES.threshold``.
 
 4. **Item outline.** The binary image is searched for a circle (round bottles,
    caps), then, failing that, a rotated rectangle (square bottles, trays). When
@@ -28,7 +28,7 @@ below then mean the same at any exposure. The edge difference is thresholded at
    it: a round cap on a square bottle. If there is one, it is the result, with
    the circle as its cap. The
    circle's radius, or half the rectangle's shorter side, must be at least
-   ``MIN_SIZE_SCREW_RADII`` times the calibrated screw radius.
+   ``SHAPE.min_size_screw_radii`` times the calibrated screw radius.
 """
 
 from __future__ import annotations
@@ -39,100 +39,144 @@ from dataclasses import dataclass, replace
 import cv2
 import numpy as np
 
-from openshelf_os.iobox.iobox_localizer.geometry import Coordinate, DetectedShape
-from openshelf_os.iobox.iobox_localizer.io_cam_calibration import (
+from openshelf_os.config.io_camera import UvcCamConfig
+from openshelf_os.iobox.iobox_camera.geometry import Coordinate, DetectedShape
+from openshelf_os.iobox.iobox_camera.io_cam_calibration import (
     CENTER_LINE_COLOR,
     RECTANGLE_COLOR,
     _profile_peaks,
 )
-from openshelf_os.config.io_camera import UvcCamConfig
 
-LABEL_COLOR = (0, 255, 255)  # yellow, BGR
-LABEL_SCALE = 0.75  # font scale of the measurements; readable when the image is shown at half size
-
-# Gray level at or above which a pixel counts as washed out (clipped).
+# Gray level at or above which a pixel counts as washed out (clipped). Such pixels are
+# left out of the exposure match, and mark the LED strip.
 CLIPPED_LEVEL = 235
-# The LED strip is the washed-out pixels above this many rows below the calibrated
-# baseplate's back edge; they are grown by this square kernel (pixels) and ignored.
-# Washed-out spots on the baseplate (screws, hole) stay in: leaving them out cuts
-# gaps in the outlines of items that cover them.
-LED_STRIP_BELOW_PX = 10
-LED_STRIP_GROW_PX = 9
-# Rows above and below the calibrated baseplate's back edge used to compare exposure.
-EXPOSURE_STRIP_PX = (30, 50)
-# Pixels the item-area mask extends beyond the calibrated baseplate rectangle,
-# so tall items (which look larger, being closer to the camera) and items at the
-# front edge (large bottles, trays overhang it by about 30-40 px) still fit.
-MASK_MARGIN_PX = 40
-# Sigma of the blur whose subtraction removes broad lighting; larger than the
-# finest reflection blobs, smaller than the image.
-FLATTEN_SIGMA_PX = 25.0
-# Baseplate gray level that edge strengths are scaled to. It is about the level of the
-# test images the thresholds below were set on.
-REFERENCE_PLATE_LEVEL = 165.0
-# Edge-difference strength at or above which a pixel counts as new.
-EDGE_THRESHOLD = 40.0
-# Calibration-image edge strength at or above which an edge counts as part of
-# the empty box (panel sides, handle bar, front edge), and how far (square
-# kernel, pixels) those edges are grown. Binary pixels there may be the box
-# itself rather than an item, so they cannot propose a rectangle side.
-STATIC_EDGE_THRESHOLD = 60.0
-STATIC_EDGE_GROW_PX = 7
-
-# Shape detection on the binary image. A circle's radius, or half a rectangle's
-# shorter side, must be at least this many times the calibrated screw radius.
-MIN_SIZE_SCREW_RADII = 2.0
-# Binary pixels are grown by this kernel (pixels) before checking how much of a
-# candidate outline they cover, so an outline a pixel or two off still counts.
-SUPPORT_GROW_PX = 5
 # Least fraction of a circle's outline that must lie on binary pixels. Round
 # outlines score 0.98-1.00 on the test images; circles traced across a tray reach 0.93.
 CIRCLE_MIN_SUPPORT = 0.96
-# Least fraction of a rectangle's outline (away from static edges) on binary
-# pixels, and the least fraction of its outline that must be away from them.
-RECTANGLE_MIN_SUPPORT = 0.8
-RECTANGLE_MIN_FREE = 0.6
-# Rectangles are ranked by covered outline points minus this many times the
-# uncovered ones: large enough that a partly covered outline loses to the item,
-# small enough that the whole item beats one of its own compartments.
-RECTANGLE_MISS_PENALTY = 2.0
-# Rotations searched for rectangles, in degrees; 90 degrees covers every rotation.
-RECTANGLE_ANGLES_DEG = tuple(range(-44, 46, 2))
-# Candidate sides per axis and rotation, and the least spacing between them.
-RECTANGLE_SIDES_PER_AXIS = 10
-RECTANGLE_SIDE_SEPARATION_PX = 6
 
-# Square bottle body around a round cap. The cap says where to look, so much
-# fainter edges count than in the binary image: bodies can be nearly as gray as
-# the baseplate.
-BODY_EDGE_THRESHOLD = 12.0
-# Half the body's side, as a multiple of the cap radius, and the furthest its
-# center may be from the cap's, as a fraction of the cap radius. Real bodies on the
-# test images are within 0.07.
-BODY_HALF_SIDE_RADII = (1.15, 1.6)
-BODY_MAX_CENTER_OFFSET_RADII = 0.12
-# Pixels around the cap that are ignored: its bright edge is blurred (and ringed by
-# JPEG compression) there, which would pass for the sides of a tight square.
-BODY_CAP_CLEARANCE_PX = 12
-# Longest allowed ratio of the body's longer side to its shorter one.
-BODY_MAX_ASPECT = 1.1
-# Middle part of each side that is checked; the rest may be a rounded corner.
-BODY_STRAIGHT_FRACTION = 0.75
-# Least fraction of every side (away from static edges) on faint edges, and the
-# least fraction of a side that must be away from them to judge it.
-BODY_SIDE_MIN_SUPPORT = 0.75
-BODY_SIDE_MIN_FREE = 0.3
-# Least brightness step across a side, averaged along it, in gray levels at
-# REFERENCE_PLATE_LEVEL. It is measured over 2 * BODY_STEP_PX pixels, less the change
-# just outside them, so it must be a sharp, straight line: noise averages out, and
-# the soft shadow around a round item is too gradual. Sides of real bodies on the test
-# images score 4.8 or more; false squares around round items score up to 1.8.
-BODY_SIDE_MIN_STEP = 3.0
-BODY_STEP_PX = 2
 
-SHAPE_COLOR = (0, 255, 0)  # green, BGR
-CAP_COLOR = (255, 255, 0)  # cyan, BGR
-CENTROID_COLOR = (0, 0, 255)  # red, BGR
+@dataclass(frozen=True)
+class CompareRegions:
+    """Parts of the image used in the comparison, in pixels from the calibrated baseplate."""
+
+    # Rows above and below the baseplate's back edge used to compare exposure.
+    exposure_strip_px: tuple[int, int] = (30, 50)
+    # How far the item-area mask extends beyond the baseplate rectangle, so tall items
+    # (which look larger, being closer to the camera) and items at the front edge (large
+    # bottles, trays overhang it by about 30-40 px) still fit.
+    mask_margin_px: int = 40
+    # The LED strip is the washed-out pixels above this many rows below the baseplate's
+    # back edge; they are grown by a square kernel of led_strip_grow_px and ignored.
+    # Washed-out spots on the baseplate (screws, hole) stay in: leaving them out cuts
+    # gaps in the outlines of items that cover them.
+    led_strip_below_px: int = 10
+    led_strip_grow_px: int = 9
+
+
+@dataclass(frozen=True)
+class EdgeComparison:
+    """How the lighting-free edges of the two images are compared."""
+
+    # Sigma of the blur whose subtraction removes broad lighting; larger than the
+    # finest reflection blobs, smaller than the image.
+    flatten_sigma_px: float = 25.0
+    # Baseplate gray level that edge strengths are scaled to. It is about the level of the
+    # test images the thresholds were set on.
+    reference_plate_level: float = 165.0
+    # Edge-difference strength at or above which a pixel counts as new.
+    threshold: float = 40.0
+    # Calibration-image edge strength at or above which an edge counts as part of the
+    # empty box (panel sides, handle bar, front edge), and how far (square kernel,
+    # pixels) those edges are grown. Binary pixels there may be the box itself rather
+    # than an item, so they cannot propose a rectangle side.
+    static_threshold: float = 60.0
+    static_grow_px: int = 7
+
+
+@dataclass(frozen=True)
+class ShapeSearch:
+    """Settings shared by every search for an item outline in the binary image."""
+
+    # A circle's radius, or half a rectangle's shorter side, must be at least this many
+    # times the calibrated screw radius.
+    min_size_screw_radii: float = 2.0
+    # Binary pixels are grown by this kernel (pixels) before checking how much of a
+    # candidate outline they cover, so an outline a pixel or two off still counts.
+    support_grow_px: int = 5
+
+
+@dataclass(frozen=True)
+class RectangleSearch:
+    """The search for a rotated rectangle: square bottles, trays."""
+
+    # Least fraction of the outline (away from static edges) on binary pixels, and the
+    # least fraction of the outline that must be away from them.
+    min_support: float = 0.8
+    min_free: float = 0.6
+    # Rectangles are ranked by covered outline points minus this many times the
+    # uncovered ones: large enough that a partly covered outline loses to the item,
+    # small enough that the whole item beats one of its own compartments.
+    miss_penalty: float = 2.0
+    # Rotations searched, in degrees; 90 degrees covers every rotation. The search for a
+    # square body around a cap uses them too.
+    angles_deg: tuple[int, ...] = tuple(range(-44, 46, 2))
+    # Candidate sides per axis and rotation, and the least spacing between them.
+    sides_per_axis: int = 10
+    side_separation_px: int = 6
+
+
+@dataclass(frozen=True)
+class BodySearch:
+    """The search for a square bottle body around a round cap.
+
+    The cap says where to look, so much fainter edges count than in the binary image:
+    bodies can be nearly as gray as the baseplate.
+    """
+
+    edge_threshold: float = 12.0
+    # Half the body's side, as a multiple of the cap radius, and the furthest its
+    # center may be from the cap's, as a fraction of the cap radius. Real bodies on the
+    # test images are within 0.07.
+    half_side_radii: tuple[float, float] = (1.15, 1.6)
+    max_center_offset_radii: float = 0.12
+    # Pixels around the cap that are ignored: its bright edge is blurred (and ringed by
+    # JPEG compression) there, which would pass for the sides of a tight square.
+    cap_clearance_px: int = 12
+    # Longest allowed ratio of the body's longer side to its shorter one.
+    max_aspect: float = 1.1
+    # Middle part of each side that is checked; the rest may be a rounded corner.
+    straight_fraction: float = 0.75
+    # Least fraction of every side (away from static edges) on faint edges, and the
+    # least fraction of a side that must be away from them to judge it.
+    side_min_support: float = 0.75
+    side_min_free: float = 0.3
+    # Least brightness step across a side, averaged along it, in gray levels at
+    # EDGES.reference_plate_level. It is measured over 2 * step_px pixels, less the change
+    # just outside them, so it must be a sharp, straight line: noise averages out, and
+    # the soft shadow around a round item is too gradual. Sides of real bodies on the test
+    # images score 4.8 or more; false squares around round items score up to 1.8.
+    side_min_step: float = 3.0
+    step_px: int = 2
+
+
+@dataclass(frozen=True)
+class AnnotationStyle:
+    """Colors (BGR) and text size of the detection drawn on a picture."""
+
+    shape_color: tuple[int, int, int] = (0, 255, 0)  # green
+    cap_color: tuple[int, int, int] = (255, 255, 0)  # cyan
+    centroid_color: tuple[int, int, int] = (0, 0, 255)  # red
+    label_color: tuple[int, int, int] = (0, 255, 255)  # yellow
+    # Font scale of the measurements; readable when the image is shown at half size.
+    label_scale: float = 0.75
+
+
+REGIONS = CompareRegions()
+EDGES = EdgeComparison()
+SHAPE = ShapeSearch()
+RECTANGLE = RectangleSearch()
+BODY = BodySearch()
+STYLE = AnnotationStyle()
 
 
 @dataclass(frozen=True)
@@ -155,7 +199,7 @@ class AlignmentImages:
     mask: np.ndarray
     # |edges(input) - edges(calibration)| after lighting removal, inside the mask; float32.
     edge_difference: np.ndarray
-    # input - calibration in gray levels, lightly blurred and scaled to REFERENCE_PLATE_LEVEL; float32.
+    # input - calibration in gray levels, lightly blurred and scaled to EDGES.reference_plate_level; float32.
     brightness_change: np.ndarray
     # The edge difference thresholded: 255 at or above the threshold, 0 elsewhere.
     binary: np.ndarray
@@ -176,7 +220,7 @@ def _exposure_reference(shape: tuple[int, ...], config: UvcCamConfig) -> np.ndar
     left, top, right, _ = _baseplate_bounds(config)
     height, width = shape[:2]
     reference = np.zeros((height, width), bool)
-    above, below = EXPOSURE_STRIP_PX
+    above, below = REGIONS.exposure_strip_px
     reference[max(top - above, 0) : top + below, left + 5 : right - 5] = True
     corner_top, corner_width = round(0.78 * height), round(0.09 * width)
     reference[corner_top:, :corner_width] = True
@@ -219,7 +263,7 @@ def _baseplate_bounds(config: UvcCamConfig) -> tuple[int, int, int, int]:
     )
 
 
-def item_area_mask(shape: tuple[int, ...], config: UvcCamConfig, margin_px: int = MASK_MARGIN_PX) -> np.ndarray:
+def item_area_mask(shape: tuple[int, ...], config: UvcCamConfig, margin_px: int = REGIONS.mask_margin_px) -> np.ndarray:
     """Return the item-area mask: the calibrated baseplate rectangle grown by ``margin_px``.
 
     Raises ``ValueError`` when the config has no calibration measurements.
@@ -243,10 +287,10 @@ def _edge_scale(empty_box: np.ndarray, config: UvcCamConfig) -> float:
     level = float(np.median(empty_box[top:bottom, left:right]))
     if level < 10:
         raise ValueError(f"the baseplate is too dark (gray level {level:.0f})")
-    return REFERENCE_PLATE_LEVEL / level
+    return EDGES.reference_plate_level / level
 
 
-def lighting_free_edges(image: np.ndarray, sigma_px: float = FLATTEN_SIGMA_PX, ksize: int = 3) -> np.ndarray:
+def lighting_free_edges(image: np.ndarray, sigma_px: float = EDGES.flatten_sigma_px, ksize: int = 3) -> np.ndarray:
     """Return the Sobel edge strength of ``image`` after removing broad lighting.
 
     Broad lighting (exposure, soft reflections) is removed by subtracting a
@@ -268,16 +312,16 @@ def compare_to_calibration(
     config: UvcCamConfig,
     *,
     ksize: int = 3,
-    margin_px: int = MASK_MARGIN_PX,
-    sigma_px: float = FLATTEN_SIGMA_PX,
-    threshold: float = EDGE_THRESHOLD,
+    margin_px: int = REGIONS.mask_margin_px,
+    sigma_px: float = EDGES.flatten_sigma_px,
+    threshold: float = EDGES.threshold,
 ) -> AlignmentImages:
     """Return what is new in ``image`` compared with ``calibration``, ignoring lighting changes.
 
     Matches the calibration image's exposure to the input first, then compares
     lighting-free edge maps of the two inside the item area, leaving out
     the LED strip, and thresholds the difference. Edge strengths are scaled to
-    ``REFERENCE_PLATE_LEVEL``. Both images must have the
+    ``EDGES.reference_plate_level``. Both images must have the
     same size.
     """
     if image.shape[:2] != calibration.shape[:2]:
@@ -290,8 +334,8 @@ def compare_to_calibration(
     matched = exposure.apply(_gray(calibration))
 
     leds = np.where(_gray(calibration) >= CLIPPED_LEVEL, 255, 0).astype(np.uint8)
-    leds[_baseplate_bounds(config)[1] + LED_STRIP_BELOW_PX :] = 0
-    leds = cv2.dilate(leds, np.ones((LED_STRIP_GROW_PX, LED_STRIP_GROW_PX), np.uint8))
+    leds[_baseplate_bounds(config)[1] + REGIONS.led_strip_below_px :] = 0
+    leds = cv2.dilate(leds, np.ones((REGIONS.led_strip_grow_px, REGIONS.led_strip_grow_px), np.uint8))
     mask = item_area_mask(image.shape, config, margin_px)
     mask[leds > 0] = 0
     # Static edges come from the unadjusted image, so they are the same for every input.
@@ -304,8 +348,8 @@ def compare_to_calibration(
     edge_difference[mask == 0] = 0
     binary = np.where(edge_difference >= threshold, 255, 0).astype(np.uint8)
     static_edges = cv2.dilate(
-        np.where(calibration_edges >= STATIC_EDGE_THRESHOLD, 255, 0).astype(np.uint8),
-        np.ones((STATIC_EDGE_GROW_PX, STATIC_EDGE_GROW_PX), np.uint8),
+        np.where(calibration_edges >= EDGES.static_threshold, 255, 0).astype(np.uint8),
+        np.ones((EDGES.static_grow_px, EDGES.static_grow_px), np.uint8),
     )
 
     return AlignmentImages(
@@ -327,7 +371,7 @@ def min_shape_radius_px(config: UvcCamConfig) -> float:
     measured = config.calibration_config.measured
     if measured is None or measured.screw_radius_px is None:
         raise ValueError("the vision config has no screw radius; calibrate the IO camera again")
-    return MIN_SIZE_SCREW_RADII * measured.screw_radius_px
+    return SHAPE.min_size_screw_radii * measured.screw_radius_px
 
 
 def _covered(grown: np.ndarray, xs: np.ndarray, ys: np.ndarray) -> np.ndarray:
@@ -371,7 +415,7 @@ def find_circle(images: AlignmentImages, min_radius_px: float, *, min_support: f
     if found is None:
         return None
 
-    grown = cv2.dilate(images.binary, np.ones((SUPPORT_GROW_PX, SUPPORT_GROW_PX), np.uint8))
+    grown = cv2.dilate(images.binary, np.ones((SHAPE.support_grow_px, SHAPE.support_grow_px), np.uint8))
     steps = range(-6, 7, 2)
     best: tuple[float, float, float, float] | None = None  # support, x, y, radius
     for cx, cy, radius in found[0][:20]:
@@ -400,16 +444,16 @@ def _side_points(left: int, top: int, right: int, bottom: int, step: int = 3) ->
     )
 
 
-def _profile_sides(profile: np.ndarray, count: int = RECTANGLE_SIDES_PER_AXIS) -> list[int]:
-    return [i for i in _profile_peaks(profile, count, RECTANGLE_SIDE_SEPARATION_PX) if profile[i] > 0]
+def _profile_sides(profile: np.ndarray, count: int = RECTANGLE.sides_per_axis) -> list[int]:
+    return [i for i in _profile_peaks(profile, count, RECTANGLE.side_separation_px) if profile[i] > 0]
 
 
 def find_rectangle(
     images: AlignmentImages,
     min_half_side_px: float,
     *,
-    min_support: float = RECTANGLE_MIN_SUPPORT,
-    angles_deg: tuple[int, ...] = RECTANGLE_ANGLES_DEG,
+    min_support: float = RECTANGLE.min_support,
+    angles_deg: tuple[int, ...] = RECTANGLE.angles_deg,
 ) -> DetectedShape | None:
     """Return the best-covered rotated rectangle in the binary image inside the item area, or None.
 
@@ -420,7 +464,7 @@ def find_rectangle(
     pair of columns is scored on the sample points of its outline that are away
     from box edges: the fraction on binary pixels must reach ``min_support``,
     and among those the outline with the most covered points, less
-    ``RECTANGLE_MISS_PENALTY`` per uncovered one, wins.
+    ``RECTANGLE.miss_penalty`` per uncovered one, wins.
     """
     x, y, w, h = cv2.boundingRect(images.mask)
     pad = max(w, h) // 4  # room for the corners when rotated
@@ -429,7 +473,7 @@ def find_rectangle(
     binary, static = padded(images.binary), padded(images.static_edges)
     size = (binary.shape[1], binary.shape[0])
     center = (size[0] / 2, size[1] / 2)
-    kernel = np.ones((SUPPORT_GROW_PX, SUPPORT_GROW_PX), np.uint8)
+    kernel = np.ones((SHAPE.support_grow_px, SHAPE.support_grow_px), np.uint8)
     min_side = 2 * min_half_side_px
 
     best: tuple[float, float, np.ndarray, tuple[int, int, int, int], int] | None = None  # score, support, matrix, sides, angle
@@ -449,11 +493,11 @@ def find_rectangle(
                     continue
                 xs, ys = _side_points(left, top, right, bottom)
                 away = ~turned_static[ys, xs]
-                if away.mean() < RECTANGLE_MIN_FREE:
+                if away.mean() < RECTANGLE.min_free:
                     continue
                 hits = grown[ys, xs][away] > 0
                 support = float(hits.mean())
-                score = float(hits.sum()) - RECTANGLE_MISS_PENALTY * float((~hits).sum())
+                score = float(hits.sum()) - RECTANGLE.miss_penalty * float((~hits).sum())
                 if support >= min_support and (best is None or score > best[0]):
                     best = (score, support, matrix, (left, top, right, bottom), angle)
 
@@ -490,7 +534,7 @@ def _side_steps(
         values = cv2.remap(brightness, shifted_x, shifted_y, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
         return (values * free).sum(axis=1) / count
 
-    near, far = BODY_STEP_PX, 3 * BODY_STEP_PX
+    near, far = BODY.step_px, 3 * BODY.step_px
     across = level(near) - level(-near)
     # The same width just outside it, half on each side: what a gradual change would give.
     around = (level(far) - level(near) + level(-near) - level(-far)) / 2
@@ -510,20 +554,20 @@ def find_body(images: AlignmentImages, cap: DetectedShape) -> DetectedShape | No
     counted either way.
     """
     radius = cap.size_px.x / 2
-    max_offset = BODY_MAX_CENTER_OFFSET_RADII * radius
-    smallest, largest = (2 * factor * radius for factor in BODY_HALF_SIDE_RADII)
+    max_offset = BODY.max_center_offset_radii * radius
+    smallest, largest = (2 * factor * radius for factor in BODY.half_side_radii)
     distances = np.arange(np.ceil(smallest / 2 - max_offset), largest / 2 + max_offset + 1)
-    half_span = BODY_STRAIGHT_FRACTION * smallest / 2
+    half_span = BODY.straight_fraction * smallest / 2
     along = np.arange(-half_span, half_span + 1, 2)
 
-    faint = (images.edge_difference >= BODY_EDGE_THRESHOLD).astype(np.uint8)
+    faint = (images.edge_difference >= BODY.edge_threshold).astype(np.uint8)
     faint = cv2.dilate(faint, np.ones((3, 3), np.uint8))
     usable = ((images.mask > 0) & (images.static_edges == 0)).astype(np.uint8)
     cap_center = (round(cap.center.x), round(cap.center.y))
-    cv2.circle(usable, cap_center, round(radius) + BODY_CAP_CLEARANCE_PX, 0, -1)
+    cv2.circle(usable, cap_center, round(radius) + BODY.cap_clearance_px, 0, -1)
 
     best: tuple[float, np.ndarray, tuple[float, float], int] | None = None  # support, corners, size, angle
-    for angle in RECTANGLE_ANGLES_DEG:
+    for angle in RECTANGLE.angles_deg:
         radians = np.deg2rad(-angle)  # image y points down: negative turns counterclockwise on screen
         right = np.array([np.cos(radians), np.sin(radians)])
         down = np.array([-np.sin(radians), np.cos(radians)])
@@ -534,13 +578,13 @@ def find_body(images: AlignmentImages, cap: DetectedShape) -> DetectedShape | No
             ys = cap.center.y + distances[:, None] * outward[1] + along * tangent[1]
             free = _covered(usable, xs, ys)
             hits = (_covered(faint, xs, ys) & free).sum(axis=1)
-            support = np.where(free.mean(axis=1) >= BODY_SIDE_MIN_FREE, hits / np.maximum(free.sum(axis=1), 1), 0)
+            support = np.where(free.mean(axis=1) >= BODY.side_min_free, hits / np.maximum(free.sum(axis=1), 1), 0)
             step = _side_steps(images.brightness_change, xs, ys, outward, free)
             sides.append(
                 [
                     (float(d), float(s))
                     for d, s, sharpness in zip(distances, support, step)
-                    if s >= BODY_SIDE_MIN_SUPPORT and sharpness >= BODY_SIDE_MIN_STEP
+                    if s >= BODY.side_min_support and sharpness >= BODY.side_min_step
                 ]
             )
 
@@ -558,7 +602,7 @@ def find_body(images: AlignmentImages, cap: DetectedShape) -> DetectedShape | No
             support = (sx + sy) / 4
             if best is not None and support <= best[0]:
                 continue
-            if np.hypot(r - l, b - t) / 2 > max_offset or max(width, height) > BODY_MAX_ASPECT * min(width, height):
+            if np.hypot(r - l, b - t) / 2 > max_offset or max(width, height) > BODY.max_aspect * min(width, height):
                 continue
             corners = np.array(
                 [cap.center.as_tuple + x * right + y * down for x, y in ((-l, -t), (r, -t), (r, b), (-l, b))]
@@ -588,9 +632,9 @@ def overlay(images: AlignmentImages, shape: DetectedShape | None) -> np.ndarray:
     painted = images.input.copy() if images.input.ndim == 3 else cv2.cvtColor(images.input, cv2.COLOR_GRAY2BGR)
     if shape is not None:
         if shape.cap is not None:
-            cv2.polylines(painted, [shape.cap.outline], True, CAP_COLOR, 1)
-        cv2.polylines(painted, [shape.outline], True, SHAPE_COLOR, 2)
-        cv2.circle(painted, (round(shape.center.x), round(shape.center.y)), 5, CENTROID_COLOR, -1)
+            cv2.polylines(painted, [shape.cap.outline], True, STYLE.cap_color, 1)
+        cv2.polylines(painted, [shape.outline], True, STYLE.shape_color, 2)
+        cv2.circle(painted, (round(shape.center.x), round(shape.center.y)), 5, STYLE.centroid_color, -1)
     return painted
 
 
@@ -649,13 +693,13 @@ def measure_shape(shape: DetectedShape, config: UvcCamConfig) -> ShapeMeasuremen
 
 def _put_label(image: np.ndarray, text: str, x: float, y: float) -> None:
     """Write ``text`` with its left end at (x, y), kept inside the image and readable on any background."""
-    (width, height), _ = cv2.getTextSize(text, cv2.FONT_HERSHEY_SIMPLEX, LABEL_SCALE, 1)
+    (width, height), _ = cv2.getTextSize(text, cv2.FONT_HERSHEY_SIMPLEX, STYLE.label_scale, 1)
     origin = (
         int(np.clip(x, 2, max(image.shape[1] - width - 2, 2))),
         int(np.clip(y, height + 2, image.shape[0] - 4)),
     )
-    for color, thickness in (((0, 0, 0), 3), (LABEL_COLOR, 1)):
-        cv2.putText(image, text, origin, cv2.FONT_HERSHEY_SIMPLEX, LABEL_SCALE, color, thickness, cv2.LINE_AA)
+    for color, thickness in (((0, 0, 0), 3), (STYLE.label_color, 1)):
+        cv2.putText(image, text, origin, cv2.FONT_HERSHEY_SIMPLEX, STYLE.label_scale, color, thickness, cv2.LINE_AA)
 
 
 def draw_baseplate(image: np.ndarray, config: UvcCamConfig) -> np.ndarray:

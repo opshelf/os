@@ -13,16 +13,16 @@ import cv2
 import numpy as np
 from pydantic import BaseModel, Field
 
-from openshelf_os.iobox.iobox_localizer.geometry import Coordinate
-from openshelf_os.iobox.iobox_localizer.image_alignment import (
-    SUPPORT_GROW_PX,
+from openshelf_os.iobox.iobox_camera.geometry import Coordinate
+from openshelf_os.iobox.iobox_camera.image_alignment import (
+    SHAPE,
     AlignmentImages,
     compare_to_calibration,
     find_shape,
     measure_shape,
     min_shape_radius_px,
 )
-from openshelf_os.iobox.iobox_localizer.io_cam_calibration import calibrate_frames
+from openshelf_os.iobox.iobox_camera.io_cam_calibration import calibrate_frames
 from openshelf_os.config.io_camera import CalibrationConfig, UvcCamConfig
 
 # Furthest the baseplate may be from where the calibration found it.
@@ -74,7 +74,7 @@ def average_frames(frames: Sequence[np.ndarray]) -> np.ndarray:
 
 def _largest_change_px(images: AlignmentImages) -> int:
     """Return the longest side of the biggest connected area of changed pixels, 0 when nothing changed."""
-    grown = cv2.dilate(images.binary, np.ones((SUPPORT_GROW_PX, SUPPORT_GROW_PX), np.uint8))
+    grown = cv2.dilate(images.binary, np.ones((SHAPE.support_grow_px, SHAPE.support_grow_px), np.uint8))
     _, _, stats, _ = cv2.connectedComponentsWithStats(grown)
     # The first row is the background.
     return int(stats[1:, [cv2.CC_STAT_WIDTH, cv2.CC_STAT_HEIGHT]].max(initial=0))
