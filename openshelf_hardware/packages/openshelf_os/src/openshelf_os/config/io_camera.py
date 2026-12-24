@@ -1,4 +1,4 @@
-"""Settings and calibration of the IO box camera, used by the IO box localizer.
+"""Settings and calibration of the IO box camera, used by ``openshelf_os.iobox.iobox_camera``.
 
 :class:`UvcCamConfig` is the ``robot.io.usb_camera`` section of ``config.json``.
 It is read and written with the rest of that file, through the config store.
@@ -104,7 +104,7 @@ class CalibrationConfig(BaseModel):
 
 
 class CameraParams(BaseModel):
-    """Camera parameters for the IO box localizer."""
+    """Camera parameters for the IO box camera."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -146,7 +146,7 @@ class UvcCamConfig(BaseModel):
     )
     camera_params: CameraParams = Field(
         default_factory=CameraParams,
-        description="Camera parameters for the IO box localizer.",
+        description="Camera parameters for the IO box camera.",
     )
     calibration_config: CalibrationConfig = Field(
         default_factory=CalibrationConfig,

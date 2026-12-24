@@ -1,4 +1,4 @@
-"""Camera calibration for the IO box localizer.
+"""Camera calibration for the IO box camera.
 
 :func:`calibrate` measures the baseplate in an image of the empty IO box:
 
@@ -33,7 +33,7 @@ from dataclasses import dataclass, replace
 import cv2
 import numpy as np
 
-from openshelf_os.iobox.iobox_localizer.geometry import (
+from openshelf_os.iobox.iobox_camera.geometry import (
     Circle,
     CircleQuad,
     Coordinate,

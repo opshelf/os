@@ -1,7 +1,7 @@
-"""Geometric types and helpers for the IO box localizer, in image pixels unless noted.
+"""Geometric types and helpers for the IO box camera, in image pixels unless noted.
 
 ``Coordinate`` lives in ``openshelf_os.config.types``, because the camera's calibration
-in the config is made of them; it is imported here for the localizer's modules.
+in the config is made of them; it is imported here for this package's modules.
 """
 
 from __future__ import annotations

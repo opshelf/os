@@ -11,17 +11,17 @@ import cv2
 import numpy as np
 from fastapi import APIRouter, Depends, Response, status
 from openshelf_os.config.root import RootConfig
-from openshelf_os.iobox.iobox_localizer.geometry import Coordinate, DetectedShape
-from openshelf_os.iobox.iobox_localizer.image_alignment import (
+from openshelf_os.iobox.iobox_camera.geometry import Coordinate, DetectedShape
+from openshelf_os.iobox.iobox_camera.image_alignment import (
     AlignmentImages,
     annotate_detection,
     compare_to_calibration,
     find_shape,
     measure_shape,
 )
-from openshelf_os.iobox.iobox_localizer.io_cam_calibration import calibrate_frames
+from openshelf_os.iobox.iobox_camera.io_cam_calibration import calibrate_frames
 from openshelf_os.config.io_camera import CalibrationConfig, UvcCamConfig
-from openshelf_os.iobox.iobox_localizer.store_detection import average_frames
+from openshelf_os.iobox.iobox_camera.store_detection import average_frames
 from pydantic import BaseModel, Field
 
 from openshelf_os_server.core.io_camera.io_camera import (
