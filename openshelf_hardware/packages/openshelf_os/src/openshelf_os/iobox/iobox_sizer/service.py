@@ -10,12 +10,12 @@ import cv2
 from hardware.tof import ToFReading, ToFSensorBus
 from hardware.uvc_camera import UvcCamera
 from openshelf_os.config.models import IOBoxSizerConfig
-from openshelf_os.iobox_sizer.models import (
+from openshelf_os.iobox.iobox_sizer.models import (
     IOBoxSizerDimensions,
     IOBoxSizerMeasurement,
     IOBoxSizerToFReading,
 )
-from openshelf_os.iobox_sizer.vision import detect_object
+from openshelf_os.iobox.iobox_sizer.vision import detect_object
 
 logger = logging.getLogger(__name__)
 
@@ -32,12 +32,8 @@ class IOBoxSizerService:
         self.camera = camera
         self.tof_bus = tof_bus
 
-    def start(self) -> None:
-        self.camera.start()
-        self.tof_bus.connect()
-
     def close(self) -> None:
-        self.camera.stop()
+        """Close the distance sensors. The camera is shared, so whoever opened it closes it."""
         self.tof_bus.close()
 
     def capture_frame(self):

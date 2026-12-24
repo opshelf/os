@@ -1,8 +1,8 @@
-from openshelf_os.iobox_sizer.models import (
+from openshelf_os.iobox.iobox_sizer.models import (
     IOBoxSizerMeasurement,
     IOBoxSizerToFReading,
 )
-from openshelf_os.iobox_sizer.service import IOBoxSizerService
+from openshelf_os.iobox.iobox_sizer.service import IOBoxSizerService
 
 __all__ = [
     "IOBoxSizerMeasurement",
