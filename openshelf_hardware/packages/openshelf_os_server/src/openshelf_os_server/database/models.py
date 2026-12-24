@@ -228,6 +228,30 @@ class ItemSizerMeasurement(Base):
 	item: Mapped[Optional["Item"]] = relationship("Item", back_populates="sizer_measurements")
 
 
+class IOCameraDetection(Base):
+	"""What the IO box camera found when an item was stored."""
+	__tablename__ = "io_camera_detections"
+	__table_args__ = (
+		Index("ix_io_camera_detections_item_id", "item_id"),
+		Index("ix_io_camera_detections_barcode", "barcode"),
+		Index("ix_io_camera_detections_created_at", "created_at"),
+	)
+
+	id: Mapped[int] = mapped_column(Integer, primary_key=True)
+	item_id: Mapped[Optional[int]] = mapped_column(Integer, ForeignKey("items.id", ondelete="SET NULL"), nullable=True)
+	barcode: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+	item_name: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+	user_id: Mapped[Optional[int]] = mapped_column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+	request_correlation_id: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+	manual_dimensions: Mapped[Optional[Dict[str, Any]]] = mapped_column(JSON, nullable=True)
+	manual_dimensions_source: Mapped[Optional[str]] = mapped_column(String(32), nullable=True)
+	# None when the picture could not be compared with an empty box.
+	detected: Mapped[Optional[bool]] = mapped_column(Boolean, nullable=True)
+	# Every calculated value, the checks on the scan picture, and the saved pictures' paths.
+	result: Mapped[Dict[str, Any]] = mapped_column(JSON, nullable=False)
+	created_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=lambda: datetime.now(timezone.utc))
+
+
 class ItemLocation(Base):
 	"""ItemLocation model for tracking where items are stored."""
 	__tablename__ = "item_locations"

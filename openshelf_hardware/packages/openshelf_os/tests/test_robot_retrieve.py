@@ -106,23 +106,23 @@ async def test_io_cycle_homes_the_door_first_and_survives_a_failed_final_home(cy
 
             return step
 
-    class Io:
-        door_held_for_tool = staticmethod(lambda *_a, **_k: contextlib.nullcontext())
+    class Door:
+        held_for_tool = staticmethod(lambda *_a, **_k: contextlib.nullcontext())
 
         @staticmethod
-        def release_door_hold() -> None:
+        def release_hold() -> None:
             pass
 
-        async def ensure_door_homed(self) -> None:
+        async def ensure_homed(self) -> None:
             calls.append("ensure_door_homed")
 
-        async def open_door(self, **_kwargs) -> None:
+        async def open(self, **_kwargs) -> None:
             calls.append("open_door")
 
-        async def close_door(self) -> None:
+        async def close(self) -> None:
             calls.append("close_door")
 
-        async def home_door_after_cycle(self) -> bool:
+        async def home_after_cycle(self) -> bool:
             calls.append("home_door_after_cycle")
             return False
 
@@ -130,7 +130,7 @@ async def test_io_cycle_homes_the_door_first_and_survives_a_failed_final_home(cy
     robot._logger = logging.getLogger("test_io_cycle")
     robot._operation_context = {}
     robot._tool = Tool()
-    robot._io = Io()
+    robot._io = SimpleNamespace(door=Door())
 
     await getattr(robot, cycle)(AxisCoordinate(x=10, y=20, s=0, z_offset=1))
 

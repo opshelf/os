@@ -255,7 +255,7 @@ async def test_iobox_move_retracts_an_extended_tool_before_rotating() -> None:
 	tool.move = AsyncMock(side_effect=did_move)
 
 	io = MagicMock()
-	io.open_door = AsyncMock()
+	io.door.open = AsyncMock()
 
 	worker = MagicMock()
 	worker.refresh_tray_on_tool = AsyncMock(return_value=False)

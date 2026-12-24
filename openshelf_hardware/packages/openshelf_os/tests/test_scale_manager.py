@@ -12,8 +12,8 @@ from hardware.scale.scale_configs import (
     ScaleReading,
     ScaleStatusFlags,
 )
-from openshelf_os import scale_manager as scale_manager_module
-from openshelf_os.scale_manager import SCALE_STATUS_FRESH_SECONDS, ScaleManager
+from openshelf_os.iobox import scale_manager as scale_manager_module
+from openshelf_os.iobox.scale_manager import SCALE_STATUS_FRESH_SECONDS, ScaleManager
 
 
 def _reading(weight: float, *, stable: bool = True) -> ScaleReading:

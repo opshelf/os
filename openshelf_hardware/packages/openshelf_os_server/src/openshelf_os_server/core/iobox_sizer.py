@@ -9,11 +9,11 @@ from typing import Any
 from sqlalchemy import select
 from hardware.tof import ToFSensorBus
 from hardware.uvc_camera import UvcCamera
-from openshelf_os.config.models import IOBoxSizerConfig
-from openshelf_os.iobox_sizer.models import IOBoxSizerMeasurement
-from openshelf_os.iobox_sizer.service import IOBoxSizerService
+from openshelf_os.config.models import IOBlock, IOBoxSizerCameraConfig, IOBoxSizerConfig
+from openshelf_os.iobox.iobox_sizer.models import IOBoxSizerMeasurement
+from openshelf_os.iobox.iobox_sizer.service import IOBoxSizerService
 from openshelf_os.runtime_state import RuntimeStatePaths
-from openshelf_os_server.core.camera import init_sizer_camera_manager, unregister_camera_manager
+from openshelf_os_server.core.io_camera.io_camera import io_box_camera
 from openshelf_os_server.database.models import Item, ItemSizerMeasurement
 from openshelf_os_server.database.session import AsyncSessionLocal
 from openshelf_os_server.errors import CODE_MESSAGES
@@ -41,15 +41,21 @@ _measure_lock = asyncio.Lock()
 _reload_lock = asyncio.Lock()
 
 
-def _make_service(config: IOBoxSizerConfig) -> IOBoxSizerService:
-	camera = UvcCamera(
-		device=config.camera.device,
-		width=config.camera.width,
-		height=config.camera.height,
-		fps=config.camera.fps,
-		flip_horizontal=config.camera.flip_horizontal,
-		buffer_size=config.camera.buffer_size,
+def _camera_settings(io: IOBlock) -> IOBoxSizerCameraConfig:
+	"""Return the settings the IO box camera is opened with: ``usb_camera``, never ``sizer.camera``."""
+	params = io.usb_camera.camera_params
+	return IOBoxSizerCameraConfig(
+		device=io.usb_camera.device,
+		width=params.width,
+		height=params.height,
+		fps=params.fps,
+		flip_horizontal=params.flip_horizontal,
+		buffer_size=params.buffer_size,
+		exposure_100us=params.exposure_100us,
 	)
+
+
+def _make_service(config: IOBoxSizerConfig, camera: UvcCamera) -> IOBoxSizerService:
 	tof_bus = ToFSensorBus(
 		ftdi_url=config.tof.ftdi_url,
 		mux_address=config.tof.mux_address,
@@ -68,7 +74,8 @@ def _make_service(config: IOBoxSizerConfig) -> IOBoxSizerService:
 async def init_iobox_sizer() -> None:
 	global _runtime
 
-	root_config = get_root_config().robot.io.sizer
+	io_config = get_root_config().robot.io
+	root_config = io_config.sizer
 	config = root_config.model_copy(deep=True) if hasattr(root_config, "model_copy") else deepcopy(root_config)
 	config.detection.blank_frame_path = str(
 		RuntimeStatePaths.current().resolve_mode_owned_path(
@@ -82,21 +89,23 @@ async def init_iobox_sizer() -> None:
 		logger.info("iobox_sizer_disabled")
 		return
 
-	logger.info("iobox_sizer_initializing", channels=config.tof.channels)
-	service = _make_service(config)
+	camera = _camera_settings(io_config)
+	# Point out settings that used to work from sizer.camera and no longer do.
+	defaults = IOBoxSizerCameraConfig()
+	ignored = [
+		name
+		for name, value in config.camera
+		if value != getattr(defaults, name) and value != getattr(camera, name)
+	]
+	if ignored:
+		logger.warning("iobox_sizer_camera_settings_ignored", ignored=ignored, used_section="robot.io.usb_camera")
+	config.camera = camera
 
+	logger.info("iobox_sizer_initializing", channels=config.tof.channels)
 	try:
-		await asyncio.to_thread(service.camera.start)
+		# Shared: the IO camera keeps it open when the sizer reloads or stops.
+		service = _make_service(config, await io_box_camera.start())
 	except Exception as exc:
-		try:
-			await asyncio.to_thread(service.close)
-		except Exception as close_exc:
-			logger.warning(
-				"iobox_sizer_cleanup_failed",
-				error=str(close_exc),
-				error_type=type(close_exc).__name__,
-				exc_info=True,
-			)
 		_runtime.available = False
 		_runtime.last_error = CODE_MESSAGES["iobox_sizer_unavailable"]
 		_runtime.last_error_code = "iobox_sizer_unavailable"
@@ -128,7 +137,6 @@ async def init_iobox_sizer() -> None:
 	_runtime.available = True
 	_runtime.last_error = TOF_UNAVAILABLE_MESSAGE if tof_error is not None else None
 	_runtime.last_error_code = "iobox_tof_unavailable" if tof_error is not None else None
-	await init_sizer_camera_manager(service.camera)
 	logger.info(
 		"iobox_sizer_initialized",
 		channels=config.tof.channels,
@@ -156,8 +164,6 @@ async def stop_iobox_sizer() -> None:
 					exc_info=True,
 				)
 
-	await unregister_camera_manager("iobox_sizer")
-
 
 async def reload_iobox_sizer_config() -> None:
 	async with _reload_lock:
@@ -166,14 +172,15 @@ async def reload_iobox_sizer_config() -> None:
 
 
 def get_iobox_sizer_status() -> dict[str, Any]:
-	config = get_root_config().robot.io.sizer
+	io_config = get_root_config().robot.io
+	config = io_config.sizer
 	runtime = _runtime
 	return {
 		"enabled": config.enabled,
 		"available": bool(runtime.available) if runtime is not None else False,
 		"observer_mode_enabled": config.observer_mode_enabled,
 		"measure_on_store": config.measure_on_store,
-		"camera": config.camera.model_dump(mode="json"),
+		"camera": _camera_settings(io_config).model_dump(mode="json"),
 		"tof_channels": config.tof.channels,
 		"last_error": runtime.last_error if runtime is not None else None,
 		"last_error_code": runtime.last_error_code if runtime is not None else None,

@@ -11,7 +11,7 @@ from openshelf_os.robot import worker as worker_module
 from openshelf_os.robot.commands import StopCommand, StoreItemCommand
 from openshelf_os.robot.status import RobotCommandError, RobotCommandSuccessful, ScaleStatus
 from openshelf_os.robot.worker import RobotWorker
-from openshelf_os.scale_manager import DisabledScaleManager
+from openshelf_os.iobox.scale_manager import DisabledScaleManager
 
 
 class RecordingRobot:

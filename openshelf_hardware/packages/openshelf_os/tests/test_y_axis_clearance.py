@@ -22,7 +22,7 @@ from openshelf_os.robot.core import Robot
 from openshelf_os.robot.status import RobotCommandSuccessful
 from openshelf_os.robot.worker import RobotWorker
 from openshelf_os.tool import Tool
-from openshelf_os.scale_manager import DisabledScaleManager
+from openshelf_os.iobox.scale_manager import DisabledScaleManager
 
 
 def _axis(position: float, *, homed: bool = True, motor_id: int = 9) -> SimpleNamespace:
@@ -315,9 +315,9 @@ async def test_io_box_transfer_moves_y_with_the_stage_out_and_nothing_else_does(
     robot._logger = logging.getLogger("test_y_axis_clearance")
     robot._operation_context = {}
     robot._tool = tool
-    robot._io = SimpleNamespace(**{name: AsyncMock() for name in (
-        "ensure_door_homed", "open_door", "close_door", "home_door_after_cycle",
-    )}, door_held_for_tool=lambda *_a, **_k: contextlib.nullcontext(), release_door_hold=lambda: None)
+    robot._io = SimpleNamespace(door=SimpleNamespace(**{name: AsyncMock() for name in (
+        "ensure_homed", "open", "close", "home_after_cycle",
+    )}, held_for_tool=lambda *_a, **_k: contextlib.nullcontext(), release_hold=lambda: None))
     robot._fridge = None
     robot._access_storage_cell = AsyncMock()
     robot._require_tray_held = AsyncMock()
@@ -358,9 +358,9 @@ async def test_io_box_transfer_rejects_invalid_pickup_window_before_moving(
     robot._logger = logging.getLogger("test_y_axis_clearance")
     robot._operation_context = {}
     robot._tool = tool
-    robot._io = SimpleNamespace(**{name: AsyncMock() for name in (
-        "ensure_door_homed", "open_door", "close_door", "home_door_after_cycle",
-    )}, door_held_for_tool=contextlib.nullcontext)
+    robot._io = SimpleNamespace(door=SimpleNamespace(**{name: AsyncMock() for name in (
+        "ensure_homed", "open", "close", "home_after_cycle",
+    )}, held_for_tool=contextlib.nullcontext))
     robot._fridge = None
     robot._access_storage_cell = AsyncMock()
     robot._require_tray_held = AsyncMock()
@@ -368,7 +368,7 @@ async def test_io_box_transfer_rejects_invalid_pickup_window_before_moving(
     with pytest.raises(ConfigError, match=match):
         await getattr(robot, cycle)(AxisCoordinate(x=10, y=20, s=0, z_offset=1))
 
-    robot._io.ensure_door_homed.assert_not_awaited()
+    robot._io.door.ensure_homed.assert_not_awaited()
     robot._access_storage_cell.assert_not_awaited()
     tool.extend_IO.assert_not_awaited()
     tool.extend.assert_not_awaited()

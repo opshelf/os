@@ -2,7 +2,7 @@ from typing import Any, Literal, Optional, Union
 
 from pydantic import BaseModel, Field
 
-from openshelf_os.scale_manager import ScaleStatus
+from openshelf_os.iobox.scale_manager import ScaleStatus
 from openshelf_os.storage import StorageGrid, StorageModuleCellLocation
 
 

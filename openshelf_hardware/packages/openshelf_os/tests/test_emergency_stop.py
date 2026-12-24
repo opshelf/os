@@ -8,7 +8,7 @@ import unittest
 import types
 import uuid
 from unittest.mock import patch
-from openshelf_os.scale_manager import DisabledScaleManager
+from openshelf_os.iobox.scale_manager import DisabledScaleManager
 
 
 def assert_correlated_failure(case, event, expected, *, code="command_interrupted"):

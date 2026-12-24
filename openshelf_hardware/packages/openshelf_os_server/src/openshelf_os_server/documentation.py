@@ -92,6 +92,7 @@ TAGS = [
         ("chemicals", "Authenticated CAS Common Chemistry search and detail lookup."),
         ("cabinet", "Physical cabinet doors and latch outputs."),
         ("camera", "Camera discovery and live MJPEG streams."),
+        ("io-camera", "IO-box camera calibration against the baseplate, and item detection."),
         ("iobox-sizer", "IO-box sizing, observations, and empty-box calibration."),
         (
             "calibration",

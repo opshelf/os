@@ -90,6 +90,6 @@ export const zhCommon: Record<string, string> = {
 	'Not signed in.': '未登录。',
 	'The developer PIN cookie is missing. Open the dev UI through the relay.': '缺少开发者 PIN cookie。通过中继打开开发界面。',
 	'Session expired — reopen the developer UI from the kiosk.': '会话已过期，从终端重新打开开发界面。',
-	'sizer camera': '尺寸测量摄像头',
+	'IO box camera': 'IO box 摄像头',
 	'reset changes': '撤销修改',
 };

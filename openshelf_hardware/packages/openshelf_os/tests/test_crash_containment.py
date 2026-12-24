@@ -12,13 +12,14 @@ from hardware.exceptions import MotorError as HardwareMotorError
 
 from openshelf_os.common import AxisCoordinate
 from openshelf_os.exceptions import MovementError
-from openshelf_os.iobox import IOBox
+from openshelf_os.iobox.door import IODoor
+from openshelf_os.iobox.iobox import IOBox
 from openshelf_os.robot.commands import InitializeCommand, RetrieveItemCommand
 from openshelf_os.robot.core import Robot
 from openshelf_os.robot.status import RobotCommandSuccessful
 from openshelf_os.robot.worker import RESET_REQUIRED_CODE, TRAY_ON_TOOL_CODE, RobotWorker, axis_named_in
 from openshelf_os.tool import TOOL_AXES, Tool
-from openshelf_os.scale_manager import DisabledScaleManager
+from openshelf_os.iobox.scale_manager import DisabledScaleManager
 
 LOCATION = {"side": "front_module", "shelf_idx": 0, "cell_idx": 0}
 
@@ -123,18 +124,17 @@ async def test_a_door_fault_names_the_door_motor_so_only_the_door_needs_home() -
         is_homed=lambda: True,
         move_to_position=AsyncMock(side_effect=HardwareMotorError("Movement failed (status=FAULT)")),
     )
+    door._safety = None
     iobox = IOBox.__new__(IOBox)
-    iobox._md = door
-    iobox._params = SimpleNamespace(motors=SimpleNamespace(by_name=lambda _name: SimpleNamespace(lim=65.0)))
-    iobox._logger = logging.getLogger("test_crash_containment")
-    iobox._curtain_state = False
-    iobox._door_motion_lock = asyncio.Lock()
-    iobox._md._safety = None
+    iobox._door = IODoor(
+        door, SimpleNamespace(motors=SimpleNamespace(by_name=lambda _name: SimpleNamespace(lim=65.0))),
+        curtain_blocked=lambda: False, on_fault=iobox._mark_error,
+    )
 
     with pytest.raises(Exception) as raised:
-        await iobox.open_door()
+        await iobox.door.open()
 
-    robot = SimpleNamespace(_io=SimpleNamespace(_md=door))
+    robot = SimpleNamespace(_io=SimpleNamespace(door=SimpleNamespace(motor=door)))
     assert axis_named_in(robot, str(raised.value)) == "door"
 
 
@@ -144,7 +144,7 @@ def test_a_tool_only_home_outside_the_queue_keeps_the_door_needs_home() -> None:
     motor = lambda motor_id: SimpleNamespace(_motor_id=motor_id, _is_homed=True)  # noqa: E731
     robot = SimpleNamespace(
         _tool=SimpleNamespace(_mx=motor(1), _my=motor(2), _mg=motor(3), _ms=motor(4), _mr=motor(5)),
-        _io=SimpleNamespace(_md=motor(7)),
+        _io=SimpleNamespace(door=SimpleNamespace(motor=motor(7))),
     )
     RobotWorker._instance = None
     worker = RobotWorker(robot)  # type: ignore[arg-type]
@@ -172,7 +172,7 @@ async def test_initialize_clears_only_what_it_homed(homed: bool) -> None:
     robot._logger = logging.getLogger("test_crash_containment")
     robot._operation_context = {}
     robot._tool = tool
-    robot._io = SimpleNamespace(_md=motor(7))
+    robot._io = SimpleNamespace(door=SimpleNamespace(motor=motor(7)))
     robot.block_motion_for_safety = lambda: None
     robot.release_motion_safety = lambda: None
     robot.get_status = AsyncMock(return_value=None)

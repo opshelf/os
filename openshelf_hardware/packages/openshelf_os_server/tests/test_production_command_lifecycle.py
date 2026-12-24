@@ -21,7 +21,7 @@ from openshelf_os_server.core.command_lifecycle import COMMAND_LIMIT, admit, rec
 from openshelf_os_server.database.models import Item, RobotCommand
 from openshelf_os_server.database.session import AsyncSessionLocal
 from openshelf_os_server.routers import robot as robot_router
-from openshelf_os.scale_manager import DisabledScaleManager
+from openshelf_os.iobox.scale_manager import DisabledScaleManager
 
 
 class RecordingWorker:

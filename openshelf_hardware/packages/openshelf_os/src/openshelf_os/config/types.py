@@ -7,6 +7,22 @@ TwoInt = Tuple[int, int]
 
 
 @dataclass
+class Coordinate:
+    """A 2D coordinate: image pixels in the IO box localizer, or mm where a field says so."""
+    x: float
+    y: float
+
+    @property
+    def as_tuple(self) -> tuple[float, float]:
+        """Return the coordinate as a tuple (x, y)."""
+        return (self.x, self.y)
+
+    def distance_to(self, other: Coordinate) -> float:
+        """Calculate the Euclidean distance to another coordinate."""
+        return ((self.x - other.x) ** 2 + (self.y - other.y) ** 2) ** 0.5
+
+
+@dataclass
 class AxisCoordinate:
     x: float
     y: float

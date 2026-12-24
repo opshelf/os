@@ -111,7 +111,7 @@ def _mock_multi_item_worker(grip_state):
 	)
 	tool.grip_tray = lambda phase, **kwargs: Tool.grip_tray(tool, phase, **kwargs)
 	_with_move_facing(tool)
-	io = SimpleNamespace(open_door=AsyncMock())
+	io = SimpleNamespace(door=SimpleNamespace(open=AsyncMock()))
 	for name, method in (
 		("move", tool.move),
 		("stage", stage.move_to_position),
