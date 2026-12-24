@@ -69,6 +69,9 @@ class CellRequest(BaseModel):
 class CellUpdate(CellRequest):
     status: Optional[Literal["available", "occupied", "maintenance", "disabled"]] = None
     note: Optional[str] = Field(default=None, max_length=NOTE_MAX_LENGTH, description="Null clears the note.")
+    dimensions: Optional[LayoutDimensions] = Field(
+        default=None, description="A changed size blocks the whole shelf until it is recalibrated."
+    )
 
 
 class HandMove(CellRequest):
@@ -151,14 +154,18 @@ async def get_layout(session: AsyncSession = Depends(get_db)) -> Dict[str, Any]:
     }
 
 
-@router.put("/cells", summary="Set a cell's status and note", responses=response_docs(model=BooleanSuccess, errors=(401, 403, 404, 409, 422)))
+@router.put("/cells", summary="Set a cell's status, note and size", responses=response_docs(model=BooleanSuccess, errors=(401, 403, 404, 409, 422)))
 async def update_cell(request: CellUpdate, session: AsyncSession = Depends(get_db)) -> Dict[str, bool]:
     """Save the fields the request carries. `occupied` keeps the machine from storing an item in
-    the cell; `available` refuses a cell that holds an item or whose tray is out."""
+    the cell; `available` refuses a cell that holds an item or whose tray is out. A new size
+    keeps the cell's type and contents."""
     service = StorageLayoutService(session)
-    if request.status is not None:
+    if request.status is not None or request.dimensions is not None:
         async with layout_change(session):
-            await service.set_status(request.key, request.status)
+            if request.status is not None:
+                await service.set_status(request.key, request.status)
+            if request.dimensions is not None:
+                await service.resize(request.key, request.dimensions.model_dump())
     if "note" in request.model_fields_set:
         await service.set_note(request.key, (request.note or "").strip() or None)
     return {"success": True}

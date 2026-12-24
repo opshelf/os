@@ -372,6 +372,65 @@ async def test_a_conversion_cut_short_by_a_crash_is_finished_at_startup(
     assert StorageGrid.load_from_file(str(grid_path)).front_module[0].cells[0].dimensions.width == 90.0
 
 
+async def resize(client, cell_idx: int, **changes):
+    body = {"location": at(cell_idx), "dimensions": {**SIZE, **changes}}
+    return await client.put("/api/storage-layout/cells", json=body)
+
+
+async def test_a_corrected_size_keeps_the_contents_and_stales_the_shelf(client, worker, grid_path) -> None:
+    assert (await convert(client, 0, target="bin", **BIN)).status_code == 200
+    item_id = await add_item("IN-BIN")
+    await add_item("IN-CELL", 1)
+    async with AsyncSessionLocal() as session:
+        bin_id = await session.scalar(select(StorageBin.id))
+        session.add(StorageBinItem(bin_id=bin_id, item_id=item_id))
+        await session.commit()
+
+    # The size it already has changes nothing.
+    assert (await resize(client, 0)).status_code == 200
+    assert worker._robot._stale_cell_locations == set()
+
+    for cell_idx in (0, 1):
+        response = await resize(client, cell_idx, width=90.0)
+        assert response.status_code == 200, response.text
+    cell = await layout_cell(client, 0)
+    assert (cell["type"], cell["bin"]["id"], cell["bin"]["item_count"]) == ("bin", bin_id, 1)
+    assert cell["bin"]["compartment_dimensions"]["width"] == 44.0
+    assert settings.get_root_config().storage.bins[0].inner_dimensions.width == 90.0
+    assert (await layout_cell(client, 1))["item"]["barcode"] == "IN-CELL"
+    saved = StorageGrid.load_from_file(str(grid_path)).front_module[0].cells
+    assert [saved[index].dimensions.width for index in range(3)] == [90.0, 90.0, 80.0]
+    assert worker._robot._stale_cell_locations == {key(0), key(1), key(2)}
+    async with AsyncSessionLocal() as session:
+        # The startup sync finds nothing to change in a loaded bin.
+        await BinStorageService(session).sync_config()
+        assert (await ensure_cell_state(session, key(2))).expected_shift_mm == 20.0
+
+
+async def test_a_resize_cut_short_or_refused_leaves_one_size_everywhere(
+    client, worker, grid_path, monkeypatch
+) -> None:
+    tray_out = {"location": at(0), "object": "tray", "direction": "out"}
+    assert (await client.post("/api/storage-layout/cells/hand-move", json=tray_out)).status_code == 200
+    with monkeypatch.context() as patch:
+        patch.setattr(storage_layout, "update_root_config", MagicMock(side_effect=OSError("disk full")))
+        assert code(await resize(client, 0, width=90.0)) == "grid_update_failed"
+    cell = await layout_cell(client, 0)
+    assert (cell["block"], cell["dimensions"]["width"], cell["position_stale"]) == ("tray_out", 80.0, False)
+
+    class Killed(BaseException):
+        """The process stops here."""
+
+    with monkeypatch.context() as patch:
+        patch.setattr(storage_layout, "finish_conversion", MagicMock(side_effect=Killed))
+        with pytest.raises(BaseException):  # noqa: B017, PT011 (the client may wrap it in a group)
+            await resize(client, 0, width=90.0)
+    async with AsyncSessionLocal() as session:
+        await recover_storage_layout(session)
+    cell = await layout_cell(client, 0)
+    assert (cell["block"], cell["dimensions"]["width"], cell["position_stale"]) == ("tray_out", 90.0, True)
+
+
 async def test_a_conversion_whose_config_cannot_be_saved_changes_nothing(
     client, worker, grid_path, monkeypatch
 ) -> None:

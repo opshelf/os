@@ -572,6 +572,52 @@ class StorageLayoutService:
             raise api_error(500, "grid_update_failed", "") from exc
         await finish_conversion(self.session, conversion)
 
+    async def resize(self, key: CellKey, dimensions: dict[str, float]) -> None:
+        """Correct the size of the tray or bin a cell has; its contents stay.
+
+        Recorded and completed like a conversion. The shelf waits for recalibration, because the
+        taught positions follow from the size.
+        """
+        cell = self._cell(key)
+        tray = await home_bin(self.session, key)
+        previous = cell.dimensions.model_dump() if tray is None else tray.inner_dimensions
+        if dimensions == previous:
+            return
+        if tray is not None and any(
+            w.state != "awaiting_operator" for w in await _bin_workflows(self.session, tray.id)
+        ):
+            raise api_error(409, "bin_moving", "")
+        await self._refuse_moving_neighbours(key)
+        state = await ensure_cell_state(self.session, key)
+        conversion = StorageCellConversion(
+            id=str(uuid4()),
+            side=key[0],
+            shelf_idx=key[1],
+            cell_idx=key[2],
+            plan={
+                "target": "resize",
+                "dimensions": dimensions,
+                "same_outer_size": False,
+                "previous_block": state.block,
+                "width_change_mm": abs(dimensions["width"] - previous["width"]),
+            },
+        )
+        previous_grid_dimensions = cell.dimensions.model_dump()
+        self.session.add(conversion)
+        state.block = state.block or BLOCK_TRAY_OUT
+        await self.session.commit()
+        try:
+            _save_conversion_size(key, conversion.plan)
+            _save_conversion_bin(key, conversion.plan)
+        except Exception as exc:
+            logger.error("Storage cell resize undone: %s", exc, exc_info=exc)
+            _set_cell_size(key, previous_grid_dimensions, is_new_tray=False)
+            state.block = conversion.plan["previous_block"]
+            await self.session.delete(conversion)
+            await self.session.commit()
+            raise api_error(500, "grid_update_failed", "") from exc
+        await finish_conversion(self.session, conversion)
+
 
 def _save_grid(grid: Any) -> None:
     # A simulated layout has no file behind it.
@@ -579,28 +625,47 @@ def _save_grid(grid: Any) -> None:
         grid.save()
 
 
-def _set_cell_size(key: CellKey, dimensions: dict[str, float]) -> None:
+def _set_cell_size(key: CellKey, dimensions: dict[str, float], is_new_tray: bool = True) -> None:
     grid = layout_grid()
     cell = grid_cells(grid)[key]
     cell.dimensions = Dimensions(**dimensions)
-    # The live grid still marks a removed bin's cell as occupied.
-    cell.clear()
+    if is_new_tray:
+        # The live grid still marks a removed bin's cell as occupied.
+        cell.clear()
     _save_grid(grid)
 
 
 def _save_conversion_size(key: CellKey, plan: dict[str, Any]) -> None:
-    _set_cell_size(key, plan["dimensions"])
+    _set_cell_size(key, plan["dimensions"], is_new_tray=plan["target"] != "resize")
+
+
+def _home_key(entry: StorageBinSettings) -> CellKey:
+    home = entry.home_location
+    return home.side, home.shelf_idx, home.cell_idx
+
+
+def _resized_bin(entry: StorageBinSettings, dimensions: dict[str, float]) -> StorageBinSettings:
+    values = entry.model_dump()
+    limit = values["max_item_dimensions"]
+    if limit is not None:
+        # The config refuses an item limit larger than the bin.
+        limit = {axis: min(limit[axis], dimensions[axis]) for axis in ("width", "length")}
+    return StorageBinSettings.model_validate(
+        {**values, "inner_dimensions": dimensions, "max_item_dimensions": limit}
+    )
 
 
 def _save_conversion_bin(key: CellKey, plan: dict[str, Any]) -> None:
-    """Make the config name the cell's new bin, or none."""
+    """Make the config name the cell's new bin, or none; a resize keeps the bin it has."""
 
     def apply(draft: Any) -> None:
-        draft.storage.bins = [
-            entry
-            for entry in draft.storage.bins
-            if (entry.home_location.side, entry.home_location.shelf_idx, entry.home_location.cell_idx) != key
-        ]
+        if plan["target"] == "resize":
+            draft.storage.bins = [
+                _resized_bin(entry, plan["dimensions"]) if _home_key(entry) == key else entry
+                for entry in draft.storage.bins
+            ]
+            return
+        draft.storage.bins = [entry for entry in draft.storage.bins if _home_key(entry) != key]
         if plan["target"] == "bin":
             draft.storage.bins = [*draft.storage.bins, _bin_settings(key, plan)]
 
@@ -622,7 +687,12 @@ async def finish_conversion(session: AsyncSession, conversion: StorageCellConver
     """Bring the database in line with the saved grid and config, in one transaction."""
     plan = conversion.plan
     key = (conversion.side, conversion.shelf_idx, conversion.cell_idx)
-    if plan["old_bin_id"] is not None:
+    if plan["target"] == "resize":
+        await _resize_bin_row(session, key)
+        block = plan["previous_block"]
+    else:
+        block = BLOCK_TRAY_OUT if plan["target"] == "single" and plan["new_tray"] == "outside" else None
+    if plan.get("old_bin_id") is not None:
         await _retire_bin(session, plan["old_bin_id"])
     if plan["target"] == "bin":
         session.add(
@@ -633,8 +703,7 @@ async def finish_conversion(session: AsyncSession, conversion: StorageCellConver
             )
         )
     state = await ensure_cell_state(session, key)
-    is_tray_out = plan["target"] == "single" and plan["new_tray"] == "outside"
-    state.block = BLOCK_TRAY_OUT if is_tray_out else None
+    state.block = block
     state.pending_request_id = None
     if plan["same_outer_size"] is False:
         for other in shelf_keys(layout_grid(), key):
@@ -644,6 +713,15 @@ async def finish_conversion(session: AsyncSession, conversion: StorageCellConver
     await session.delete(conversion)
     await session.commit()
     await sync_robot_cell_locations(session)
+
+
+async def _resize_bin_row(session: AsyncSession, key: CellKey) -> None:
+    row = await home_bin(session, key)
+    entry = next((entry for entry in get_root_config().storage.bins if _home_key(entry) == key), None)
+    if row is None or entry is None:
+        return
+    for name, value in _bin_row_values(entry).items():
+        setattr(row, name, value)
 
 
 async def _retire_bin(session: AsyncSession, bin_id: int) -> None:
