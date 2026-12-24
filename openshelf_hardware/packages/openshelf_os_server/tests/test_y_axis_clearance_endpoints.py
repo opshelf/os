@@ -64,6 +64,7 @@ def _tool_with_guarded_y(
 	y.move_to_position = AsyncMock(side_effect=guarded_move)
 	y.home = AsyncMock(side_effect=guarded_home)
 	tool._my = y
+	tool.retract_held_fingers = AsyncMock()
 	return tool
 
 

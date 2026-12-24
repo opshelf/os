@@ -10,6 +10,7 @@ from typing import (
     AsyncIterator,
     Awaitable,
     Callable,
+    Coroutine,
     Dict,
     Iterable,
     Literal,
@@ -488,8 +489,8 @@ class Robot:
             gpio.apply_initial_outputs()
             gpio.observe_all_inputs()
 
-        # Homing waits until every sensor is live, so the startup home is watched by
-        # the same inputs that guard motion once the worker runs. Configure subsystems
+        # The gripper and homing wait until every sensor is live, so startup motion is
+        # watched by the same inputs that guard motion once the worker runs. Configure subsystems
         # concurrently so drives overlap their per-unit 0x1122 EEPROM busy windows.
         configure_tasks = [
             self._tool.configure(
@@ -509,12 +510,14 @@ class Robot:
             )
         await gather_settled(*configure_tasks)
 
-        if home_on_init is True:
-            if self._tool.is_tray_held is True:
+        if self._tool.is_tray_held is True:
+            if home_on_init is True:
                 # The tool may still be in a cell or the IO box, so the door stays put as well.
                 startup_home_skip_reason = STARTUP_HOME_SKIPPED_TRAY_ON_TOOL
-            else:
-                startup_home_skip_reason = await self._run_startup_home(isolate)
+        else:
+            hazard = await self._run_startup_gripper(isolate, tray_may_be_on_tool)
+            if home_on_init is True:
+                startup_home_skip_reason = await self._run_startup_home(isolate, hazard)
 
         for name in _INIT_MOTOR_COMPONENTS:
             motor = self._get_motor_by_name(name)
@@ -551,8 +554,50 @@ class Robot:
                 raise
             self._logger.warning("Cabinet configure failed", exc_info=exc)
 
-    async def _run_startup_home(self, isolate: bool) -> Optional[str]:
+    async def _run_startup_gripper(
+        self, isolate: bool, tray_may_be_on_tool: bool
+    ) -> Optional[str]:
+        """Activate the gripper, a full finger stroke, unless a safety input is tripped before
+        or during it. Returns the hazard that left the activation to the next full home, or None."""
+        hazard = self._startup_motion_hazard()
+        if hazard is None:
+            hazard = await self._run_until_hazard(
+                self._tool.startup_gripper(isolate, tray_may_be_on_tool)
+            )
+        if hazard is not None:
+            self._tool.hold_gripper_activation(hazard)
+        return hazard
+
+    async def _run_until_hazard(
+        self,
+        motion: Coroutine[Any, Any, None],
+        on_trip: Callable[[], None] = lambda: None,
+    ) -> Optional[str]:
+        """Run startup motion to its end, or cancel it once a safety input trips and return the
+        hazard. on_trip runs before the cancel."""
+        task = asyncio.create_task(motion, name="startup-motion")
+        watch = asyncio.create_task(
+            self._watch_startup_hazards(on_trip), name="startup-safety-watch"
+        )
+        try:
+            await asyncio.wait({task, watch}, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            for pending in (task, watch):
+                if pending.done() is False:
+                    pending.cancel()
+            await asyncio.gather(task, watch, return_exceptions=True)
+
+        if watch.cancelled() is True:
+            task.result()
+            return None
+        return watch.result()
+
+    async def _run_startup_home(
+        self, isolate: bool, hazard: Optional[str] = None
+    ) -> Optional[str]:
         """Home every axis unless a safety input is tripped before or during it.
+
+        hazard: one that already stopped the gripper activation, even if it has cleared since.
 
         The worker's guards and e-stop monitor only start after configure returns, so
         this watch is what stops the drives here. A trip blocks the interlock (moves
@@ -560,31 +605,18 @@ class Robot:
         for the worker to release once its own guards agree. Returns why the home was
         skipped or stopped, or None when it completed.
         """
-        hazard = self._startup_motion_hazard()
+        hazard = hazard or self._startup_motion_hazard()
         if hazard is not None:
             self.block_motion_for_safety()
             self._logger.warning("Startup homing skipped: %s", hazard)
             return f"Startup homing skipped because {hazard}"
 
-        home = asyncio.create_task(
-            self._startup_home_sequence(isolate), name="startup-home"
+        hazard = await self._run_until_hazard(
+            self._startup_home_sequence(isolate), on_trip=self.block_motion_for_safety
         )
-        watch = asyncio.create_task(
-            self._watch_startup_hazards(), name="startup-safety-watch"
-        )
-        try:
-            await asyncio.wait({home, watch}, return_when=asyncio.FIRST_COMPLETED)
-        finally:
-            for task in (home, watch):
-                if task.done() is False:
-                    task.cancel()
-            await asyncio.gather(home, watch, return_exceptions=True)
-
-        if watch.cancelled() is True:
-            home.result()
+        if hazard is None:
             return None
 
-        hazard = watch.result()
         # The cancelled home may have left a drive mid-move between interlock polls.
         stops = [self._tool.stop, self._io.stop_door]
         fridge = getattr(self, "_fridge", None)
@@ -621,11 +653,11 @@ class Robot:
                 raise
             self._logger.warning("init fridge home_door failed", exc_info=exc)
 
-    async def _watch_startup_hazards(self) -> str:
+    async def _watch_startup_hazards(self, on_trip: Callable[[], None]) -> str:
         while True:
             hazard = self._startup_motion_hazard()
             if hazard is not None:
-                self.block_motion_for_safety()
+                on_trip()
                 return hazard
             await asyncio.sleep(STARTUP_SAFETY_POLL_S)
 
@@ -2553,6 +2585,7 @@ class Robot:
     # ------------------------------------------------------------------ #
 
     async def _home(self, command: HomeCommand) -> None:
+        await self._tool.retract_held_fingers()
         await self._tool.home(axes=command.axes)
         if command.axes is None or set(TOOL_AXES) <= set(command.axes):
             # The whole tool is home, so the fingers are out of any cell.
@@ -2792,6 +2825,7 @@ class Robot:
         """
         if await self._tool.may_hold_tray() is True:
             raise TrayOnToolError("Recover refused: the tool may hold a tray")
+        await self._tool.wait_until_safe()
         self._tool.clear_motion_trip()
         await self.release_gripper()
         await self._tool.retract_empty()
@@ -2816,6 +2850,10 @@ class Robot:
     @property
     def gripper_activation_pending(self) -> bool:
         return self._tool.gripper_activation_pending
+
+    @property
+    def gripper_activation_held(self) -> bool:
+        return self._tool.gripper_activation_held
 
     async def grip(self) -> None:
         await self._tool._gs.open()

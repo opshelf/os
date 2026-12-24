@@ -1973,6 +1973,7 @@ async def home_tool_motors() -> CalibrationStatusResponse:
 			allow_stopped_recovery=True,
 		):
 			tool.clear_motion_trip()
+			await tool.retract_held_fingers()
 			await tool._ms.home()
 			await tool._mg.home()
 	except (MotorError, HardwareMotorError) as e:
@@ -3211,6 +3212,7 @@ async def abort_calibration():
 			allow_tray_on_tool=True,
 			allow_stopped_recovery=True,
 		):
+			await tool.retract_held_fingers()
 			await tool.home()
 		worker.clear_needs_home_after_homing(list(TOOL_AXES))
 		await worker.get_status_snapshot(force_refresh=True)

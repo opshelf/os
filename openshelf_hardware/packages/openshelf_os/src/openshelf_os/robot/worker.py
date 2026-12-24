@@ -165,6 +165,7 @@ TRAY_ON_TOOL_ALLOWED_COMMANDS = (HomeCommand, StopCommand)
 # rule, and this one catches commands queued before the fault and internal enqueuers.
 RESET_ALLOWED_COMMANDS = (HomeCommand, RecoverCommand, InitializeCommand, StopCommand)
 RESET_REQUIRED_CODE = "home_required"
+GRIPPER_ACTIVATION_HELD_REASON = "The gripper was not activated at startup. Home the whole robot to activate it."
 RESET_REQUIRED_ERROR = "The robot stopped on a fault. Reset it before running another command."
 
 # Extended runs showed position drift: a full home is owed after this many store/retrieve
@@ -765,7 +766,16 @@ class RobotWorker:
         return success
 
     def needs_home(self) -> bool:
-        return self._needs_home_unknown or bool(self._needs_home_axes)
+        return (
+            self._needs_home_unknown
+            or bool(self._needs_home_axes)
+            or self._is_gripper_activation_held()
+        )
+
+    def _is_gripper_activation_held(self) -> bool:
+        """Homing motors one by one homes every axis but never activates the gripper: only a full
+        home, a recover or an initialize does, so the home stays owed until one has."""
+        return getattr(self._robot, "gripper_activation_held", False) is True
 
     def needs_reset(self) -> bool:
         """Motion waits for an operator reset: a home, or a recover after a grip fault crash."""
@@ -786,6 +796,8 @@ class RobotWorker:
         return is_held
 
     def needs_home_reason(self) -> Optional[str]:
+        if self._needs_home_reason is None and self._is_gripper_activation_held() is True:
+            return GRIPPER_ACTIVATION_HELD_REASON
         return self._needs_home_reason
 
     def needs_home_axes(self) -> list[str]:
@@ -1981,7 +1993,7 @@ class RobotWorker:
             emergency_stop_reason=self._emergency_stop_reason,
             emergency_stop_code=self._emergency_stop_code if self._is_emergency_stopped else None,
             needs_home=self.needs_home(),
-            needs_home_reason=self._needs_home_reason,
+            needs_home_reason=self.needs_home_reason(),
             needs_home_axes=self.needs_home_axes(),
             tray_on_tool=self._tray_on_tool,
             gripper_activation_pending=getattr(self._robot, "gripper_activation_pending", False) is True,

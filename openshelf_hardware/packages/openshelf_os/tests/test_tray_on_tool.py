@@ -294,6 +294,7 @@ async def test_a_startup_with_the_tool_reading_empty_reteaches_after_the_startup
     tool.set_tray_latch(latch.append)
 
     await tool.configure(isolate=True, home_on_init=False, tray_may_be_on_tool=True)
+    await tool.startup_gripper(isolate=True, tray_may_be_on_tool=True)
 
     assert tool.gripper_activation_pending is False
     assert [value for _unit, register, value in bus.writes if register == ACTIVATION_REG] == [0x090B]
@@ -316,6 +317,7 @@ async def test_a_startup_home_that_left_the_tool_out_owes_the_reteach_without_st
     latch: list[bool] = []
     tool.set_tray_latch(latch.append, latched=True)
     await tool.configure(isolate=True, home_on_init=False, tray_may_be_on_tool=True)
+    await tool.startup_gripper(isolate=True, tray_may_be_on_tool=True)
     bus.writes.clear()
 
     await tool.startup_home(isolate=True)
