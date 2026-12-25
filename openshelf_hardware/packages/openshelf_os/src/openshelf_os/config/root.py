@@ -68,7 +68,7 @@ class RootConfig(BaseModel):
         return data
 
     @model_validator(mode="after")
-    def _validate_demo_fridge_stage_extensions(self) -> "RootConfig":
+    def _validate_demo_fridge_stage_extension(self) -> "RootConfig":
         fridge = self.demo.fridge
         if fridge.enabled is False:
             return self
@@ -85,15 +85,12 @@ class RootConfig(BaseModel):
 
         lower_limit = float(stage.lower_lim)
         upper_limit = float(stage.lim)
-        for cell in fridge.cells:
-            extension = float(cell.stage_extension_mm)
-            if extension < lower_limit or extension > upper_limit:
-                location = cell.location
-                raise ValueError(
-                    "demo fridge stage extension for "
-                    f"{location.side}:{location.shelf_idx}:{location.cell_idx} must be within "
-                    f"the stage motor limits [{lower_limit}, {upper_limit}]"
-                )
+        extension = float(self.robot.tool.parameters.STAGE_EXTENSION_SHELF_BACK)
+        if extension < lower_limit or extension > upper_limit:
+            raise ValueError(
+                "STAGE_EXTENSION_SHELF_BACK must be within the stage motor limits "
+                f"[{lower_limit}, {upper_limit}] when the demo fridge is enabled"
+            )
 
         return self
 

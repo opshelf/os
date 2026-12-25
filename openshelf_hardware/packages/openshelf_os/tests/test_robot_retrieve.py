@@ -143,15 +143,15 @@ async def test_io_cycle_homes_the_door_first_and_survives_a_failed_final_home(cy
 @pytest.mark.parametrize("tray", (False, True))
 @pytest.mark.parametrize("fridge_active", (False, True))
 async def test_retrieve_refuses_a_fridge_cell_while_the_fridge_is_disabled(fridge_active: bool, tray: bool) -> None:
-    # With demo.fridge.enabled false nothing opens the fridge door, so a normal pick at a
-    # configured fridge cell would drive the gripper into it.
+    # With demo.fridge.enabled false nothing opens the installed fridge's door, so a normal pick
+    # on the back side would drive the gripper into it.
     robot, _, _ = build_robot(weight=None)
-    fridge_cell = StorageModuleCellLocation(side=StorageModuleSide.FRONT, shelf_idx=0, cell_idx=1)
+    fridge_cell = StorageModuleCellLocation(side=StorageModuleSide.BACK, shelf_idx=0, cell_idx=0)
     placed: list[StorageModuleCellLocation | None] = []
     robot._config = SimpleNamespace(
         demo=SimpleNamespace(
             fridge=SimpleNamespace(
-                cells=[SimpleNamespace(location=SimpleNamespace(side="front_module", shelf_idx=0, cell_idx=1))]
+                door_positions_mm=SimpleNamespace(open_left=0.0, closed=100.0, open_right=200.0)
             )
         )
     )

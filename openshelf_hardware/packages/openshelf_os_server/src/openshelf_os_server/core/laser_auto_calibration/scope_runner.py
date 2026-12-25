@@ -51,6 +51,10 @@ def _get_worker_grid(worker: Any) -> Any:
         return None
 
 
+def _is_fridge_side(config: Any, side: StorageModuleSide) -> bool:
+    return side == StorageModuleSide.BACK and config.demo.fridge.enabled is True
+
+
 def _build_single_shelf_scan_bounds(
     *,
     grid: Any,
@@ -282,7 +286,10 @@ class ScopeRunnerMixin:
         for side in sides:
             try:
                 laser_module.resolve_side_tool_geometry(
-                    scan_config=config.robot.grid.scan, side=side, tool_parameters=config.robot.tool.parameters
+                    scan_config=config.robot.grid.scan,
+                    side=side,
+                    tool_parameters=config.robot.tool.parameters,
+                    is_fridge=_is_fridge_side(config, side),
                 )
             except ValueError as exc:
                 problems.append(str(exc).rstrip("."))
@@ -328,7 +335,14 @@ class ScopeRunnerMixin:
             try:
                 laser_module.require_plausible_z_model(model=model, side=side)
 
-                taught = _configured_taught_status(scan_config, side, config.robot.tool.parameters)
+                is_fridge = _is_fridge_side(config, side)
+                taught = _configured_taught_status(
+                    scan_config, side, config.robot.tool.parameters, is_fridge=is_fridge
+                )
+
+                if is_fridge is True and requested_scope.mode == "shelf" and taught.z_taught is False:
+                    problems.append("the fridge has not learned its depth yet: calibrate the whole back side first")
+                    continue
 
                 if taught.z_taught is False and z_place_value is not None:
                     laser_module.require_z_offset_model_matches_z_place(
@@ -585,6 +599,18 @@ class ScopeRunnerMixin:
         except Exception as exc:
             logger.warning("laser_auto_calibration_abort_door_home_failed", exc_info=True)
             worker.set_needs_home(f"Laser calibration abort door home failed: {exc}", axes=[MotorName.DOOR])
+
+        fridge = getattr(worker._robot, "_fridge", None)
+
+        if fridge is not None and fridge.is_closed is False:
+            try:
+                await fridge.home_door()
+                homed_axes.append(MotorName.FRIDGE_DOOR)
+            except Exception as exc:
+                logger.warning("laser_auto_calibration_abort_fridge_home_failed", exc_info=exc)
+                worker.set_needs_home(
+                    f"Laser calibration abort fridge home failed: {exc}", axes=[MotorName.FRIDGE_DOOR]
+                )
 
         worker.clear_needs_home_after_homing(homed_axes)
         await worker.get_status_snapshot(force_refresh=True)

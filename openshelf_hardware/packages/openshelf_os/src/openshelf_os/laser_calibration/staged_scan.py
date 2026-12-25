@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import contextlib
+from typing import AsyncIterator, Awaitable
 
+from openshelf_os.fridge import DemoFridge, side_fridge
 from openshelf_os.laser_calibration.defaults import (
 	EXPECTED_HOLE_HEIGHT_MM,
 	EXPECTED_HOLE_WIDTH_MM,
@@ -17,6 +19,92 @@ from .recording import *
 from .motion import *
 from .shelf_scan import *
 from .fine_scan import *
+from .fridge_scan import (
+	door_window,
+	fridge_scout_x_mm,
+	measure_door_edge,
+	scan_directions,
+	tool_fridge_scan_config,
+)
+
+
+@contextlib.asynccontextmanager
+async def scan_pose(tool: Any, side: StorageModuleSide, scan_config: Any) -> AsyncIterator[None]:
+	"""The tool out at the config's scan pose, retracted again after unless the task was cancelled."""
+	try:
+		await enter_scan_mode(tool, side, scan_config)
+
+		# Only scan mode runs Y with the tool out at the validated scan pose.
+		with allow_scan_y_motion(tool):
+			yield
+	finally:
+		if should_skip_motion_cleanup_on_cancel() is False:
+			await tool.retract()
+
+
+async def scan_fridge_side(
+	tool: Any,
+	*,
+	fridge: DemoFridge,
+	side: StorageModuleSide,
+	bounds: ScanBounds,
+	scan_config: Any,
+	seeded_candidates: list[GapCandidateRegion] | None,
+	run_dir: Path,
+	scan_window: Callable[..., Awaitable[None]],
+	scouted: Callable[[], tuple[GridScanResult, list[ShelfSurfaceEdge]]],
+	should_abort: Callable[[], bool] | None,
+) -> None:
+	"""Scan the half each door position uncovers, then close the door.
+
+	The laser first finds the opened door's edge from the front scan pose, where the tool is clear
+	of the door wherever it stopped; that edge limits the sweeps at the deeper fridge pose.
+	"""
+	fridge_config = await tool_fridge_scan_config(tool, scan_config)
+	has_scouted = False
+
+	async with fridge.door_session() as door:
+		for direction in scan_directions(
+			fridge, bounds=bounds, scan_config=scan_config, seeded_candidates=seeded_candidates
+		):
+			raise_if_cancelled(should_abort)
+			await door.open(direction)
+
+			async with scan_pose(tool, side, scan_config):
+				raise_if_cancelled(should_abort)
+				edge_x_mm = await measure_door_edge(
+					tool,
+					fridge=fridge,
+					direction=direction,
+					y_mm=(bounds.y_min + bounds.y_max) / 2.0,
+					scan_config=scan_config,
+					run_dir=run_dir,
+					should_abort=should_abort,
+				)
+
+			fridge.record_measured_edge(direction, edge_x_mm)
+			window = door_window(
+				fridge, direction, bounds=bounds, scan_config=scan_config, edge_x_mm=edge_x_mm
+			)
+
+			if window is None:
+				print_status(f"phase=fridge-pass direction={direction} skipped=nothing_uncovered")
+				continue
+
+			print_status(
+				f"phase=fridge-pass direction={direction} x=({window.x_min:.1f},{window.x_max:.1f})"
+			)
+
+			async with scan_pose(tool, side, fridge_config):
+				raise_if_cancelled(should_abort)
+				await scan_window(
+					fridge_config,
+					window=window,
+					scout_x_mm=fridge_scout_x_mm(fridge, direction, window=window, scan_config=scan_config),
+					previous_pass=scouted() if has_scouted is True else None,
+				)
+
+			has_scouted = True
 
 async def run_staged_scan(
 	*,
@@ -93,7 +181,6 @@ async def run_staged_scan(
 			shelf_edges=shelf_edges,
 		)
 
-	scan_mode = contextlib.ExitStack()
 	try:
 		raise_if_cancelled(should_abort)
 		if scan_started_at is None:
@@ -103,86 +190,117 @@ async def run_staged_scan(
 				scan_started_at=scan_started_at,
 			)
 
-		await enter_scan_mode(tool, side, scan_config)
-		# Only scan mode runs Y with the tool out at the validated scan pose.
-		scan_mode.enter_context(allow_scan_y_motion(tool))
-		raise_if_cancelled(should_abort)
-		if len(candidates) == 0:
-			if seeded_candidates is not None and len(seeded_candidates) > 0:
-				candidates, wall_depth_mm = await prepare_seeded_candidates(
-					tool,
+		async def scan_window(
+			pose_config: Any,
+			*,
+			window: ScanBounds | None = None,
+			scout_x_mm: float | None = None,
+			previous_pass: tuple[GridScanResult, list[ShelfSurfaceEdge]] | None = None,
+		) -> None:
+			nonlocal coarse_scan, candidates, shelf_edges, wall_depth_mm
+
+			def persist_progress(status: str) -> None:
+				persist_staged_metadata(
 					recorder=recorder,
-					bounds=bounds,
-					scan_config=scan_config,
-					coarse_scan=coarse_scan,
-					seeded_candidates=seeded_candidates,
-					seeded_wall_depth_mm=seeded_wall_depth_mm,
-					wall_depth_mm=wall_depth_mm,
-					should_abort=should_abort,
-				)
-			else:
-				coarse_scan, wall_depth_mm, candidates, shelf_edges = await run_coarse_scan_stage(
-					tool,
 					side=side,
 					bounds=bounds,
+					fine_step_mm=fine_step_mm,
+					settle_ms=settle_ms,
+					samples_per_point=samples_per_point,
 					coarse_settle_ms=coarse_settle_ms,
 					coarse_samples_per_point=coarse_samples_per_point,
-					scan_config=scan_config,
-					recorder=recorder,
-					shelf_scout_only=shelf_scout_only,
-					known_shelf_edge_y=known_shelf_edge_y,
-					should_abort=should_abort,
+					wall_depth_mm=wall_depth_mm,
+					coarse_scan=coarse_scan,
+					candidates=candidates,
+					fine_entries=fine_entries,
+					status=status,
+					scan_started_at=scan_started_at,
+					shelf_edges=shelf_edges,
 				)
 
-			persist_staged_metadata(
+			if len(candidates) == 0 or window is not None:
+				if seeded_candidates is not None and len(seeded_candidates) > 0:
+					candidates, wall_depth_mm = await prepare_seeded_candidates(
+						tool,
+						recorder=recorder,
+						bounds=bounds if window is None else window,
+						scan_config=pose_config,
+						coarse_scan=coarse_scan,
+						seeded_candidates=seeded_candidates,
+						seeded_wall_depth_mm=seeded_wall_depth_mm,
+						wall_depth_mm=wall_depth_mm,
+						should_abort=should_abort,
+					)
+				else:
+					coarse_scan, pass_wall_depth_mm, pass_candidates, shelf_edges = await run_coarse_scan_stage(
+						tool,
+						side=side,
+						bounds=bounds,
+						coarse_settle_ms=coarse_settle_ms,
+						coarse_samples_per_point=coarse_samples_per_point,
+						scan_config=pose_config,
+						recorder=recorder,
+						shelf_scout_only=shelf_scout_only,
+						known_shelf_edge_y=known_shelf_edge_y,
+						should_abort=should_abort,
+						window=window,
+						scout_x_mm=scout_x_mm,
+						previous_pass=previous_pass,
+					)
+					# The fine stage resumes by index, so a later pass only ever appends.
+					candidates = candidates + pass_candidates
+					wall_depth_mm = pass_wall_depth_mm or wall_depth_mm
+
+				persist_progress("coarse-detect")
+			else:
+				print_status(
+					f"resume=fine candidates={len(candidates)} "
+					f"completed_candidates={len(fine_scan_results)}"
+				)
+
+			await run_fine_scan_stage(
+				tool,
 				recorder=recorder,
 				side=side,
 				bounds=bounds,
+				window=window,
 				fine_step_mm=fine_step_mm,
 				settle_ms=settle_ms,
 				samples_per_point=samples_per_point,
 				coarse_settle_ms=coarse_settle_ms,
 				coarse_samples_per_point=coarse_samples_per_point,
+				scan_config=pose_config,
 				wall_depth_mm=wall_depth_mm,
 				coarse_scan=coarse_scan,
 				candidates=candidates,
-				fine_entries=fine_entries,
-				status="coarse-detect",
-				scan_started_at=scan_started_at,
 				shelf_edges=shelf_edges,
+				fine_entries=fine_entries,
+				fine_scan_results=fine_scan_results,
+				scan_started_at=scan_started_at,
+				should_abort=should_abort,
 			)
+
+		fridge = side_fridge(robot, side)
+
+		if fridge is None:
+			async with scan_pose(tool, side, scan_config):
+				raise_if_cancelled(should_abort)
+				await scan_window(scan_config)
 		else:
-			print_status(
-				f"resume=fine candidates={len(candidates)} "
-				f"completed_candidates={len(fine_scan_results)}"
+			await scan_fridge_side(
+				tool,
+				fridge=fridge,
+				side=side,
+				bounds=bounds,
+				scan_config=scan_config,
+				seeded_candidates=seeded_candidates,
+				run_dir=recorder.run_dir,
+				scan_window=scan_window,
+				scouted=lambda: (coarse_scan, shelf_edges),
+				should_abort=should_abort,
 			)
-
-		await run_fine_scan_stage(
-			tool,
-			recorder=recorder,
-			side=side,
-			bounds=bounds,
-			fine_step_mm=fine_step_mm,
-			settle_ms=settle_ms,
-			samples_per_point=samples_per_point,
-			coarse_settle_ms=coarse_settle_ms,
-			coarse_samples_per_point=coarse_samples_per_point,
-			scan_config=scan_config,
-			wall_depth_mm=wall_depth_mm,
-			coarse_scan=coarse_scan,
-			candidates=candidates,
-			shelf_edges=shelf_edges,
-			fine_entries=fine_entries,
-			fine_scan_results=fine_scan_results,
-			scan_started_at=scan_started_at,
-			should_abort=should_abort,
-		)
 	finally:
-		scan_mode.close()
 		core_module.CURRENT_SCAN_LOG_PATH = previous_scan_log_path
-
-		if should_skip_motion_cleanup_on_cancel() is False:
-			await tool.retract()
 
 	return build_staged_scan_result(
 		recorder=recorder,
@@ -352,6 +470,9 @@ async def run_coarse_scan_stage(
 	shelf_scout_only: bool,
 	known_shelf_edge_y: Optional[list[float]],
 	should_abort: Callable[[], bool] | None,
+	window: ScanBounds | None = None,
+	scout_x_mm: float | None = None,
+	previous_pass: tuple[GridScanResult, list[ShelfSurfaceEdge]] | None = None,
 ) -> tuple[GridScanResult, float, list[GapCandidateRegion], list[ShelfSurfaceEdge]]:
 	print_status("phase=coarse-scan")
 
@@ -366,6 +487,9 @@ async def run_coarse_scan_stage(
 		shelf_scout_only=shelf_scout_only,
 		known_shelf_edge_y=known_shelf_edge_y,
 		should_abort=should_abort,
+		window=window,
+		scout_x_mm=scout_x_mm,
+		previous_pass=previous_pass,
 	)
 	raise_if_cancelled(should_abort)
 
@@ -398,7 +522,9 @@ async def run_fine_scan_stage(
 	fine_scan_results: list[tuple[ScanBounds, GridScanResult, list[ScanDetectedCell]]],
 	scan_started_at: Optional[str],
 	should_abort: Callable[[], bool] | None,
+	window: ScanBounds | None = None,
 ) -> None:
+	visible_bounds = bounds if window is None else window
 	is_y_brake_disabled = False
 
 	try:
@@ -419,7 +545,7 @@ async def run_fine_scan_stage(
 
 			fine_bounds = build_fine_scan_bounds(
 				candidate,
-				overall_bounds=bounds,
+				overall_bounds=visible_bounds,
 				scan_config=scan_config,
 			)
 			candidate_wall_depth_mm = wall_depth_mm
@@ -455,7 +581,7 @@ async def run_fine_scan_stage(
 				candidate_idx=candidate_idx,
 				candidates=candidates,
 				fine_bounds=fine_bounds,
-				bounds=bounds,
+				bounds=visible_bounds,
 				fine_path=fine_path,
 				fine_step_mm=fine_step_mm,
 				settle_ms=settle_ms,
@@ -955,9 +1081,11 @@ def require_plausible_z_model(*, model: Any, side: StorageModuleSide) -> None:
 def disable_unreachable_cells(
 	*,
 	scanned_shelves: list[Any],
-	x_axis_limit_mm: float,
+	x_axis_limit_mm: float | None,
+	blocked_x_range_mm: tuple[float, float] | None = None,
 ) -> int:
-	"""Disable cells whose grab X lies beyond the X-axis travel limit.
+	"""Disable cells whose grab X lies beyond the X-axis travel limit or inside the range the open
+	fridge door blocks.
 
 	The laser sits ahead of the tool on the same carriage (by laser_offset_x), so the scan
 	can detect holes the tool can never reach: grabbing one requires the carriage to travel
@@ -974,7 +1102,11 @@ def disable_unreachable_cells(
 
 			grab_x_mm = float(cell.calibration_point.x)
 
-			if grab_x_mm <= float(x_axis_limit_mm):
+			is_blocked = (
+				blocked_x_range_mm is not None and blocked_x_range_mm[0] < grab_x_mm < blocked_x_range_mm[1]
+			)
+
+			if is_blocked is False and (x_axis_limit_mm is None or grab_x_mm <= float(x_axis_limit_mm)):
 				continue
 
 			# Maintenance is the operator's own out-of-service mark and already keeps the cell from
@@ -986,7 +1118,7 @@ def disable_unreachable_cells(
 			disabled_count += 1
 			print_status(
 				f"cell_unreachable=disabled shelf={shelf.shelf_idx} cell={cell.cell_idx} "
-				f"grab_x_mm={grab_x_mm:.1f} x_axis_limit_mm={float(x_axis_limit_mm):.1f}"
+				f"grab_x_mm={grab_x_mm:.1f} x_axis_limit_mm={x_axis_limit_mm} blocked_by_door={is_blocked}"
 			)
 
 	return disabled_count

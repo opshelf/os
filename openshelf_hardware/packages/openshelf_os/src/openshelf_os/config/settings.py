@@ -1,7 +1,7 @@
 from __future__ import annotations
 import hashlib
 from typing import Any, Literal, Optional
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, Field, model_validator
 
 from openshelf_os.config.motor_models import Motor, MotorId, MotorName
 
@@ -169,24 +169,6 @@ class DemoFridgeDoorPositionsSettings(BaseModel):
     open_right: float = Field(ge=0)
 
 
-# Fridge configs written before the front/back side rename keep left_module/right_module.
-# Main's v005 config migration cannot rename them because the fridge block exists only on
-# this demo branch, so rename them when the config is read.
-_LEGACY_FRIDGE_SIDES = {"left_module": "front_module", "right_module": "back_module"}
-
-
-class DemoFridgeCellSettings(BaseModel):
-    location: StorageBinLocationSettings
-    stage_extension_mm: float = Field(gt=0)
-
-    @field_validator("location", mode="before")
-    @classmethod
-    def _rename_legacy_side(cls, value: Any) -> Any:
-        if isinstance(value, dict) and value.get("side") in _LEGACY_FRIDGE_SIDES:
-            return {**value, "side": _LEGACY_FRIDGE_SIDES[value["side"]]}
-        return value
-
-
 def _validate_fridge_door_positions(
     motor: Motor, positions: DemoFridgeDoorPositionsSettings
 ) -> None:
@@ -215,10 +197,11 @@ def _validate_fridge_door_positions(
 
 
 class DemoFridgeSettings(BaseModel):
+    """A fridge covers the whole back side; its stage reach is STAGE_EXTENSION_SHELF_BACK."""
+
     enabled: bool = False
     motor: Optional[Motor] = None
     door_positions_mm: Optional[DemoFridgeDoorPositionsSettings] = None
-    cells: list[DemoFridgeCellSettings] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def validate_enabled_fridge(self) -> "DemoFridgeSettings":
@@ -236,8 +219,6 @@ class DemoFridgeSettings(BaseModel):
             raise ValueError(
                 "demo.fridge.door_positions_mm is required when the fridge is enabled"
             )
-        if self.enabled is True and not self.cells:
-            raise ValueError("demo.fridge.cells must contain at least one cell")
 
         if self.door_positions_mm is None:
             return self
@@ -247,13 +228,6 @@ class DemoFridgeSettings(BaseModel):
             )
 
         _validate_fridge_door_positions(self.motor, self.door_positions_mm)
-
-        locations = [
-            (cell.location.side, cell.location.shelf_idx, cell.location.cell_idx)
-            for cell in self.cells
-        ]
-        if len(locations) != len(set(locations)):
-            raise ValueError("demo.fridge.cells locations must be unique")
 
         return self
 

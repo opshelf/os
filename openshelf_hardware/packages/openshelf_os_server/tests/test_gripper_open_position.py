@@ -2,6 +2,7 @@
 
 import asyncio
 import copy
+from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -292,3 +293,52 @@ def test_the_probe_cell_is_the_lowest_leftmost_empty_tray_and_no_cell_needs_to_b
 
 	assert gripper_runner.gripper_probe_cell(grid, StorageModuleSide.FRONT)[1].cell_idx == 3
 	assert gripper_runner.gripper_probe_cell(grid, StorageModuleSide.BACK)[1].cell_idx == 0
+
+
+@pytest.mark.asyncio
+async def test_the_fridge_door_is_open_whenever_the_gripper_is_at_a_fridge_cell(tmp_path) -> None:
+	drive = FakeDrive({0: 0x40, 1: 0x40})
+	events: list[str] = []
+
+	class RecordingTool(FakeTool):
+		async def move(self, coordinate) -> None:
+			await super().move(coordinate)
+			events.append(f"probe side {coordinate.s}")
+
+	@asynccontextmanager
+	async def door_session():
+		yield SimpleNamespace(open_for_x=AsyncMock(side_effect=lambda x: events.append(f"open for {x:.0f}")))
+		events.append("close")
+
+	fridge = SimpleNamespace(door_session=door_session, is_blocked_x=lambda _x: False)
+	worker = SimpleNamespace(
+		_robot=SimpleNamespace(
+			_tool=RecordingTool(drive), _grid=_tray_grid(), _fridge=fridge, reload_parameters=MagicMock()
+		)
+	)
+
+	with (
+		patch(f"{RUNNER}.get_root_config", return_value=FakeConfig()),
+		patch(f"{RUNNER}.save_root_config", MagicMock()),
+		patch(f"{RUNNER}._build_default_scans_dir", return_value=str(tmp_path)),
+	):
+		await gripper_runner.calibrate_gripper_open_position(
+			worker, [StorageModuleSide.FRONT, StorageModuleSide.BACK]
+		)
+
+	is_open = False
+	back_probes = 0
+	for event in events:
+		if event.startswith("open"):
+			is_open = True
+		elif event == "close":
+			is_open = False
+		else:
+			assert is_open is (event == "probe side 1")
+			back_probes += event == "probe side 1"
+
+	assert back_probes > 1
+	assert is_open is False
+	# A cell the open door blocks is never the one probed.
+	fridge.is_blocked_x = lambda _x: True
+	assert gripper_runner.door_blocked_cell_locations(worker._robot) == {("back_module", 0, 0)}

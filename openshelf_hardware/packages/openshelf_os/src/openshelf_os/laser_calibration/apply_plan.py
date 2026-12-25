@@ -58,6 +58,7 @@ from .defaults import (
     TAUGHT_ROTATION_TOLERANCE_DEG,
     Z_OFFSET_MODEL_PARAM_TOLERANCE_MM,
 )
+from .fridge_scan import fridge_scan_config
 from .reference_offsets import (
     CONSENSUS_MIN_SAMPLES,
     ConsensusOffset,
@@ -96,6 +97,9 @@ class SideToolGeometry:
     # Largest z_offset both pick and place can reach, and the x travel limit; None when unknown.
     z_offset_max_mm: float | None = None
     x_axis_limit_mm: float | None = None
+    # The fridge side: its scan pose is derived, and tool x inside the blocked range hits the door.
+    is_fridge: bool = False
+    blocked_x_range_mm: tuple[float, float] | None = None
 
 
 @dataclass(frozen=True)
@@ -321,6 +325,8 @@ def resolve_side_tool_geometry(
     tool_parameters: Any,
     z_axis_limit_mm: float | None = None,
     x_axis_limit_mm: float | None = None,
+    is_fridge: bool = False,
+    blocked_x_range_mm: tuple[float, float] | None = None,
 ) -> SideToolGeometry:
     """One side's live geometry from the scan config and the tool parameters (mapping or object).
 
@@ -328,6 +334,14 @@ def resolve_side_tool_geometry(
     extensions: a cell must be reachable by both, and the motor clamps silently past it.
     """
     side_name = "FRONT" if side == StorageModuleSide.FRONT else "BACK"
+
+    if is_fridge:
+        scan_config = fridge_scan_config(
+            scan_config,
+            stage_front_mm=_tool_parameter(tool_parameters, "STAGE_EXTENSION_SHELF_FRONT"),
+            stage_back_mm=_tool_parameter(tool_parameters, "STAGE_EXTENSION_SHELF_BACK"),
+        )
+
     laser_offset_x_mm, laser_offset_y_mm = require_laser_offsets(scan_config)
     z_place_mm = _tool_parameter(tool_parameters, "Z_EXTENSION_PLACE")
 
@@ -350,6 +364,8 @@ def resolve_side_tool_geometry(
             - max(_tool_parameter(tool_parameters, "Z_EXTENSION_PICK"), z_place_mm)
         ),
         x_axis_limit_mm=None if x_axis_limit_mm is None else float(x_axis_limit_mm),
+        is_fridge=is_fridge,
+        blocked_x_range_mm=blocked_x_range_mm,
     )
 
 
@@ -447,6 +463,11 @@ def check_side_taught(
             z_marker, ((z_marker.constant_intercept_mm, model.intercept_mm),), geometry
         )
     )
+
+    # What a z move does to the reading was never measured, so a depth constant learned at another
+    # scan z (the shelves the fridge replaced) is learned again instead of carried.
+    if geometry.is_fridge and "scan_pose_z_delta" in (z_pins or ()):
+        z_pins = None
 
     return TaughtStatus(
         xy_taught=xy_pins is not None,
@@ -1335,7 +1356,7 @@ def plan_side_apply(
 
     unreachable: list[CellRef] = []
 
-    if geometry.x_axis_limit_mm is not None:
+    if geometry.x_axis_limit_mm is not None or geometry.blocked_x_range_mm is not None:
         in_reach = {
             (int(shelf.shelf_idx), int(cell.cell_idx))
             for shelf in shelves
@@ -1344,7 +1365,9 @@ def plan_side_apply(
         }
         # Reachability is a hard physical limit, so it runs last and covers kept cells too.
         disable_unreachable_cells(
-            scanned_shelves=shelves, x_axis_limit_mm=geometry.x_axis_limit_mm
+            scanned_shelves=shelves,
+            x_axis_limit_mm=geometry.x_axis_limit_mm,
+            blocked_x_range_mm=geometry.blocked_x_range_mm,
         )
         unreachable = [
             CellRef(shelf_idx=int(shelf.shelf_idx), cell_idx=int(cell.cell_idx))

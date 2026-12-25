@@ -1301,7 +1301,6 @@ class Tool:
         coordinate: c.AxisCoordinate,
         *,
         loaded: bool = True,
-        stage_extension_mm: float | None = None,
         before_approach: Callable[[], Awaitable[None]] | None = None,
         after_retract: Callable[[], Awaitable[None]] | None = None,
     ) -> None:
@@ -1320,14 +1319,13 @@ class Tool:
             if before_approach is not None:
                 await before_approach()
             await self.rotate_to_position(target_position)
-            await self.extend_empty(coordinate, stage_extension_mm=stage_extension_mm)
+            await self.extend_empty(coordinate)
             grip_event = GripEvent(
                 self,
                 "pick grip",
                 op="pick",
                 coordinate=coordinate,
                 loaded=loaded,
-                stage_extension_mm=stage_extension_mm,
                 hold=True,
                 baseline=True,
             )
@@ -1341,7 +1339,6 @@ class Tool:
                 op="pick",
                 coordinate=coordinate,
                 loaded=loaded,
-                stage_extension_mm=stage_extension_mm,
             )
             retract_event.phase = "retract"
             retract_event.extra["ret0"] = round(time.monotonic(), 4)
@@ -1386,7 +1383,6 @@ class Tool:
         coordinate: c.AxisCoordinate,
         *,
         loaded: bool = True,
-        stage_extension_mm: float | None = None,
         before_approach: Callable[[], Awaitable[None]] | None = None,
         after_retract: Callable[[], Awaitable[None]] | None = None,
     ) -> None:
@@ -1411,7 +1407,6 @@ class Tool:
                     op="place",
                     coordinate=coordinate,
                     loaded=loaded,
-                    stage_extension_mm=stage_extension_mm,
                     hold=hold,
                 )
 
@@ -1424,9 +1419,7 @@ class Tool:
                     is_enabled=self.is_grip_detection_enabled,
                 ),
             )
-            await self.extend(
-                coordinate, loaded=loaded, stage_extension_mm=stage_extension_mm
-            )
+            await self.extend(coordinate, loaded=loaded)
             await self.release(
                 "place release", event=place_event("place release", hold=True)
             )
@@ -2526,17 +2519,12 @@ class Tool:
         coordinate: Optional[c.AxisCoordinate] = None,
         *,
         loaded: bool = True,
-        stage_extension_mm: float | None = None,
     ) -> None:
         if self._mg is None or self._ms is None:
             raise MotorError("Tool motors (z_axis, stage) required for extension")
 
         try:
-            slide_ext = (
-                stage_extension_mm
-                if stage_extension_mm is not None
-                else await self._get_shelf_slide_extension(coordinate)
-            )
+            slide_ext = await self._get_shelf_slide_extension(coordinate)
             grip_ext = await self.get_param("Z_EXTENSION_PLACE")
             grip_rpm = await self.get_param("Z_MOVE_RPM")
             grip_accel = await self.get_param("Z_MOVE_ACCEL")
@@ -2643,18 +2631,12 @@ class Tool:
     async def extend_empty(
         self,
         coordinate: Optional[c.AxisCoordinate] = None,
-        *,
-        stage_extension_mm: float | None = None,
     ) -> None:
         if self._mg is None or self._ms is None:
             raise MotorError("Tool motors (z_axis, stage) required for empty extension")
 
         try:
-            slide_ext = (
-                stage_extension_mm
-                if stage_extension_mm is not None
-                else await self._get_shelf_slide_extension(coordinate)
-            )
+            slide_ext = await self._get_shelf_slide_extension(coordinate)
             grip_ext = await self.get_param("Z_EXTENSION_PICK")
             grip_rpm = await self.get_param("Z_MOVE_RPM")
             grip_accel = await self.get_param("Z_MOVE_ACCEL")

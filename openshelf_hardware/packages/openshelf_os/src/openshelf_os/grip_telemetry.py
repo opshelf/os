@@ -213,7 +213,6 @@ class GripEvent:
         op: str | None = None,
         coordinate: Any = None,
         loaded: bool | None = None,
-        stage_extension_mm: float | None = None,
         hold: bool = False,
         baseline: bool = False,
     ) -> None:
@@ -223,7 +222,6 @@ class GripEvent:
         self.op = op
         self.coordinate = coordinate
         self.loaded = loaded
-        self.stage_extension_mm = stage_extension_mm
         self.enabled = motion_log.ENABLED
         self.hold = hold and self.enabled
         self.baseline = baseline
@@ -441,17 +439,14 @@ class GripEvent:
             offset = getattr(self.coordinate, "z_offset", 0.0)
             if _num(base) is not None and _num(offset) is not None:
                 z_target = base + offset
-            if self.stage_extension_mm is not None:
-                stage_target = self.stage_extension_mm
-            else:
-                side = getattr(self.coordinate, "s", 0)
-                stage_target = getattr(
-                    parameters,
-                    "STAGE_EXTENSION_SHELF_FRONT"
-                    if side == 0
-                    else "STAGE_EXTENSION_SHELF_BACK",
-                    stage_target,
-                )
+            side = getattr(self.coordinate, "s", 0)
+            stage_target = getattr(
+                parameters,
+                "STAGE_EXTENSION_SHELF_FRONT"
+                if side == 0
+                else "STAGE_EXTENSION_SHELF_BACK",
+                stage_target,
+            )
         return _num(z_target), _num(stage_target)
 
     @property

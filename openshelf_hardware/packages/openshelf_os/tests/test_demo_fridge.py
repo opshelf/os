@@ -57,7 +57,7 @@ def config_dict() -> dict[str, object]:
                     "STAGE_EXTENSION_IO_BOX": 0,
                     "STAGE_NUDGE": 0,
                     "STAGE_EXTENSION_SHELF_FRONT": 0,
-                    "STAGE_EXTENSION_SHELF_BACK": 0,
+                    "STAGE_EXTENSION_SHELF_BACK": 95,
                     "Z_EXTENSION_PICK": 0,
                     "Z_EXTENSION_PLACE": 0,
                     "Z_EXTENSION_IO": 0,
@@ -81,16 +81,6 @@ def config_dict() -> dict[str, object]:
                     "closed": 100,
                     "open_right": 200,
                 },
-                "cells": [
-                    {
-                        "location": {
-                            "side": "right_module",
-                            "shelf_idx": 0,
-                            "cell_idx": 1,
-                        },
-                        "stage_extension_mm": 95,
-                    }
-                ],
             }
         },
     }
@@ -106,7 +96,6 @@ def calibration_fridge_settings() -> DemoFridgeSettings:
     fridge["enabled"] = False
     fridge["motor"] = motor_config("fridge_door", 20, limit=814)
     fridge.pop("door_positions_mm")
-    fridge["cells"] = []
     return RootConfig.model_validate(data).demo.fridge
 
 
@@ -118,14 +107,13 @@ def fridge_location() -> StorageModuleCellLocation:
     )
 
 
-def test_demo_fridge_config_accepts_explicit_positions_and_cell() -> None:
+def test_demo_fridge_config_accepts_explicit_positions() -> None:
     fridge = fridge_settings()
 
     assert fridge.motor is not None
     assert fridge.motor.motor_id == 20
     assert fridge.door_positions_mm is not None
     assert fridge.door_positions_mm.closed == pytest.approx(100)
-    assert fridge.cells[0].stage_extension_mm == pytest.approx(95)
 
 
 def test_demo_fridge_config_accepts_calibration_only_motor() -> None:
@@ -136,14 +124,12 @@ def test_demo_fridge_config_accepts_calibration_only_motor() -> None:
     assert fridge.motor.motor_id == 20
     assert fridge.motor.lim == pytest.approx(814)
     assert fridge.door_positions_mm is None
-    assert fridge.cells == []
 
 
 def test_calibration_only_fridge_validates_saved_door_positions() -> None:
     data = copy.deepcopy(config_dict())
     fridge = data["demo"]["fridge"]
     fridge["enabled"] = False
-    fridge["cells"] = []
     fridge["door_positions_mm"]["closed"] = 200
 
     with pytest.raises(ValueError, match="positions must be distinct"):
@@ -178,10 +164,10 @@ def test_calibration_only_fridge_validates_saved_door_positions() -> None:
             "closed must be between",
         ),
         (
-            lambda data: data["demo"]["fridge"]["cells"][0].update(
-                stage_extension_mm=121
+            lambda data: data["robot"]["tool"]["parameters"].update(
+                STAGE_EXTENSION_SHELF_BACK=121
             ),
-            "stage extension",
+            "STAGE_EXTENSION_SHELF_BACK",
         ),
     ],
 )
@@ -553,9 +539,8 @@ async def test_isolated_fridge_configure_reports_guard_failure_without_door_moti
 
 def robot_with_fridge_access(*, retracted: bool = True):
     location = fridge_location()
-    cell = SimpleNamespace(stage_extension_mm=95)
     fridge = SimpleNamespace(
-        cell_settings=lambda candidate: cell if candidate == location else None,
+        is_fridge_cell=lambda candidate: candidate.side == StorageModuleSide.BACK,
         direction_for_cell_x=lambda _x: "left",
         open_for_cell=AsyncMock(),
         close_door=AsyncMock(),
@@ -583,7 +568,7 @@ async def test_fridge_access_opens_before_approach_and_closes_after_retraction()
     async def pick(_coord, **kwargs) -> None:
         events.append("approach")
         await kwargs["before_approach"]()
-        events.append(f"extend:{kwargs['stage_extension_mm']}")
+        events.append("extend")
         events.append("retract")
         await kwargs["after_retract"]()
 
@@ -595,7 +580,7 @@ async def test_fridge_access_opens_before_approach_and_closes_after_retraction()
         "pick", AxisCoordinate(10, 20, 1), location, loaded=False
     )
 
-    assert events == ["approach", "open", "extend:95", "retract", "close"]
+    assert events == ["approach", "open", "extend", "retract", "close"]
     fridge.open_for_cell.assert_awaited_once_with(location, cell_x_mm=10)
 
 
@@ -685,7 +670,6 @@ async def test_tool_pick_runs_access_callbacks_around_extension_and_retraction()
 
     await tool.pick(
         AxisCoordinate(10, 20, 1),
-        stage_extension_mm=95,
         before_approach=before_approach,
         after_retract=after_retract,
     )
@@ -700,10 +684,7 @@ async def test_tool_pick_runs_access_callbacks_around_extension_and_retraction()
         "retract",
         "close_door",
     ]
-    tool.extend_empty.assert_awaited_once_with(
-        AxisCoordinate(10, 20, 1),
-        stage_extension_mm=95,
-    )
+    tool.extend_empty.assert_awaited_once_with(AxisCoordinate(10, 20, 1))
 
 
 @pytest.mark.asyncio
@@ -735,7 +716,6 @@ async def test_tool_place_opens_door_before_rotation_and_extension() -> None:
 
     await tool.place(
         AxisCoordinate(10, 20, 1),
-        stage_extension_mm=95,
         before_approach=before_approach,
         after_retract=after_retract,
     )
@@ -1121,13 +1101,3 @@ async def test_startup_safety_trip_stops_fridge_door_without_homing_it() -> None
     assert reason == "Startup homing stopped because the emergency stop was pressed"
     assert "fridge_stop" in events
     assert "fridge_home" not in events
-
-
-def test_demo_fridge_config_renames_legacy_cell_sides() -> None:
-    # lb2-3's demo config predates the front/back rename and still says right_module.
-    data = copy.deepcopy(config_dict())
-    data["demo"]["fridge"]["cells"][0]["location"]["side"] = "right_module"
-
-    fridge = RootConfig.model_validate(data).demo.fridge
-
-    assert fridge.cells[0].location.side == "back_module"

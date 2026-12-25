@@ -122,6 +122,7 @@ DEFAULT_STATUS_CODES: dict[int, str] = {
 # to be server-side detail with nothing operator-usable left in it.
 CODE_MESSAGES: dict[str, str] = {
     "fridge_not_calibrated": "Calibrate the fridge door positions first.",
+    "fridge_not_homed": "Home the fridge door first.",
     "fridge_not_configured": "The demo fridge is not enabled on this machine.",
     "tool_not_retracted": "Retract the tool before moving the fridge door.",
     "access_level_invalid": "Choose an access level and try again.",

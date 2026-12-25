@@ -7,6 +7,7 @@ from collections.abc import Callable, Set
 from pathlib import Path
 
 from openshelf_os.common import AxisCoordinate
+from openshelf_os.fridge import fridge_door_session, side_fridge
 from openshelf_os.storage import CellStatus, StorageModuleCellLocation
 
 from openshelf_os_server.core.cell_states import ungrippable_cell_locations
@@ -50,10 +51,10 @@ async def calibrate_gripper_open_position(
     tool = worker._robot._tool
     grid = worker._robot._grid
     async with AsyncSessionLocal() as session:
-        excluded = await ungrippable_cell_locations(session)
+        excluded = await ungrippable_cell_locations(session) | door_blocked_cell_locations(worker._robot)
     previous = int(tool._gs.open_position)
     result = LaserAutoCalibrationGripperResult(previous_open_position=previous)
-    measured = await _measure_sides(tool, grid, sides, result, should_abort, excluded)
+    measured = await _measure_sides(worker._robot, sides, result, should_abort, excluded)
     open_position = None
 
     if len(measured) > 0:
@@ -89,7 +90,12 @@ async def calibrate_gripper_open_position(
                 if should_abort is not None and should_abort():
                     raise asyncio.CancelledError()
 
-                state = await laser_module.probe_cell(tool, coordinate)
+                async with fridge_door_session(side_fridge(worker._robot, sample.side)) as door:
+                    if door is not None:
+                        await door.open_for_x(coordinate.x)
+
+                    state = await laser_module.probe_cell(tool, coordinate)
+
                 sample.verify_state = str(state)
                 sample.verified = bool(state.gripped and not state.dropped)
 
@@ -148,14 +154,30 @@ def gripper_probe_cell(
     return shelf_idx, cell
 
 
+def door_blocked_cell_locations(robot: Any) -> set[tuple[str, int, int]]:
+    """Fridge cells too close to the centre for the tool body to pass the open door."""
+    fridge = side_fridge(robot, StorageModuleSide.BACK)
+
+    if fridge is None or robot._grid is None:
+        return set()
+
+    return {
+        (StorageModuleSide.BACK.value, int(shelf.shelf_idx), int(cell.cell_idx))
+        for shelf in robot._grid.get_side(StorageModuleSide.BACK)
+        for cell in shelf.cells
+        if cell.calibration_point is not None and fridge.is_blocked_x(cell.calibration_point.x)
+    }
+
+
 async def _measure_sides(
-    tool,
-    grid,
+    robot,
     sides: list[StorageModuleSide],
     result: LaserAutoCalibrationGripperResult,
     should_abort: Callable[[], bool] | None,
     excluded: Set[tuple[str, int, int]] = frozenset(),
 ) -> list[tuple[LaserAutoCalibrationGripperSample, AxisCoordinate]]:
+    tool = robot._tool
+    grid = robot._grid
     measured: list[tuple[LaserAutoCalibrationGripperSample, AxisCoordinate]] = []
 
     for side in sides:
@@ -172,7 +194,13 @@ async def _measure_sides(
         coordinate = AxisCoordinate(
             x=point.x, y=point.y, s=0 if side == StorageModuleSide.FRONT else 1, z_offset=point.z_offset
         )
-        measurement = await laser_module.measure_hole_stop(tool, coordinate, should_abort=should_abort)
+
+        async with fridge_door_session(side_fridge(robot, side)) as door:
+            if door is not None:
+                await door.open_for_x(coordinate.x)
+
+            measurement = await laser_module.measure_hole_stop(tool, coordinate, should_abort=should_abort)
+
         sample = LaserAutoCalibrationGripperSample(
             side=side,
             shelf_idx=location.shelf_idx,

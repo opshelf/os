@@ -12,6 +12,7 @@ from openshelf_os.config.settings import DemoFridgeSettings
 import openshelf_os.fridge as fridge_module
 from openshelf_os.exceptions import MovementError
 from openshelf_os.fridge import DemoFridge, FridgeSafetyError
+from openshelf_os.storage import StorageModuleSide
 from openshelf_os_server import settings
 from openshelf_os_server.routers import calibration, demo
 
@@ -44,7 +45,6 @@ def _config(*, enabled: bool = True) -> RootConfig:
         enabled=True,
         motor=_fridge_motor(),
         door_positions_mm={"open_left": 2.5, "closed": 407.0, "open_right": 811.5},
-        cells=[{"location": {"side": "back_module", "shelf_idx": 0, "cell_idx": 0}, "stage_extension_mm": 46.0}],
     )
     return config
 
@@ -325,3 +325,39 @@ async def test_demo_fridge_center_shortcut_uses_configured_speed(monkeypatch) ->
 
     assert response.message == "fridge door moved to center"
     door.move_to_position.assert_awaited_once_with(407, rpm=200)
+
+
+@pytest.mark.parametrize(
+    ("enabled", "has_positions", "fridge", "code"),
+    [
+        (False, False, None, None),
+        (False, True, None, "fridge_off"),
+        (True, True, None, "fridge_runtime_unavailable"),
+        (True, True, (False, True), "fridge_not_homed"),
+        (True, True, (True, False), "fridge_not_calibrated"),
+        (True, True, (True, True), None),
+    ],
+)
+def test_back_side_calibration_needs_a_fridge_that_can_open(monkeypatch, enabled, has_positions, fridge, code) -> None:
+    config = _config()
+    config.demo.fridge.enabled = enabled
+    if has_positions is False:
+        config.demo.fridge.door_positions_mm = None
+    monkeypatch.setattr(calibration, "get_root_config", lambda: config)
+    runtime = (
+        None
+        if fridge is None
+        else SimpleNamespace(is_homed=lambda: fridge[0], opens_fully=lambda: fridge[1])
+    )
+    worker = _worker(runtime)
+
+    calibration._ensure_fridge_ready(worker, StorageModuleSide.FRONT)
+
+    if code is None:
+        calibration._ensure_fridge_ready(worker, StorageModuleSide.BACK)
+        return
+
+    with pytest.raises(HTTPException) as raised:
+        calibration._ensure_fridge_ready(worker, StorageModuleSide.BACK)
+
+    assert raised.value.detail["code"] == code

@@ -75,7 +75,8 @@ class _Machine:
                     path=str(self.grid_path),
                     scan=laser_replay.build_scan_config(MACHINE, "before_dec10"),
                 ),
-            )
+            ),
+            demo=SimpleNamespace(fridge=SimpleNamespace(enabled=False)),
         )
         self.saved_versions: list[str | None] = []
         # Raised by the next versioned save, the one a commit makes; rollbacks save unversioned.

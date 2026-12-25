@@ -12,6 +12,7 @@ from openshelf_os.config.laser_scan import (
     LaserScanXYOffsetConfig,
     LaserScanZOffsetModelConfig,
 )
+from openshelf_os.fridge import side_fridge
 from openshelf_os_server.core.cell_states import cell_states, mark_positions_current
 from openshelf_os_server.core.storage import StorageService
 from openshelf_os_server.database.models import (
@@ -249,12 +250,19 @@ async def _live_side_geometry(
     if z_axis_limit_mm is not None:
         names.append("Z_EXTENSION_PICK")
 
+    fridge = side_fridge(worker._robot, side)
+
+    if fridge is not None:
+        names.append("STAGE_EXTENSION_SHELF_FRONT")
+
     return laser_module.resolve_side_tool_geometry(
         scan_config=scan_config,
         side=side,
         tool_parameters={name: await tool.get_param(name) for name in names},
         z_axis_limit_mm=z_axis_limit_mm,
         x_axis_limit_mm=_get_x_axis_limit_mm(worker) if with_limits else None,
+        is_fridge=fridge is not None,
+        blocked_x_range_mm=None if fridge is None else fridge.blocked_x_range_mm(),
     )
 
 
@@ -576,6 +584,7 @@ class ApplyRunnerMixin:
             excluded_cells=disabled_cells,
             x_axis_limit_mm=_get_x_axis_limit_mm(worker),
             x_axis_lower_limit_mm=_get_x_axis_lower_limit_mm(worker),
+            fridge=side_fridge(worker._robot, side),
             should_abort=self._should_abort_work,
         )
 
@@ -925,6 +934,13 @@ class ApplyRunnerMixin:
             z_offset_max_mm=None if z_delta_model is None else reach_geometry.z_offset_max_mm,
             z_captured_stage_mm=None if z_delta_model is None else reach_geometry.stage_extension_mm,
         )
+
+        if reach_geometry.blocked_x_range_mm is not None:
+            laser_module.disable_unreachable_cells(
+                scanned_shelves=[shelf for shelf in rescanned.get_side(side) if int(shelf.shelf_idx) == int(shelf_idx)],
+                x_axis_limit_mm=None,
+                blocked_x_range_mm=reach_geometry.blocked_x_range_mm,
+            )
 
         cells_after = _shelf_cells(rescanned, side, shelf_idx)
         max_shift_mm = _max_shift_mm(cells_before, cells_after)

@@ -32,6 +32,7 @@ from openshelf_os.storage import (
 	StorageModuleCellLocation,
 	StorageModuleSide,
 )
+from openshelf_os.fridge import fridge_door_session, side_fridge
 from openshelf_os.laser_calibration.grip_edge import probe_grip_at
 from openshelf_os.exceptions import (
 	ConfigError,
@@ -54,7 +55,11 @@ from openshelf_os_server.core.laser_auto_calibration import (
 	LaserAutoCalibrationSnapshot,
 	get_laser_auto_calibration_manager,
 )
-from openshelf_os_server.core.laser_auto_calibration.gripper_runner import calibrate_gripper_open_position, gripper_probe_cell
+from openshelf_os_server.core.laser_auto_calibration.gripper_runner import (
+	calibrate_gripper_open_position,
+	door_blocked_cell_locations,
+	gripper_probe_cell,
+)
 from openshelf_os_server.core.manual_motion import manual_motion_guard
 from openshelf_os_server.core import tray_clear as tray_clear_check
 from openshelf_os_server.core.bin_storage import is_reserved_bin_location, reserved_bin_locations, sync_robot_cell_locations
@@ -399,6 +404,31 @@ def _ensure_ready(worker) -> None:
 				reason=worker.needs_home_reason(),
 			),
 		)
+
+
+def _ensure_fridge_ready(worker, side: StorageModuleSide) -> None:
+	"""Refuse motion into the back side unless its fridge, when there is one, can open for it."""
+	if side != StorageModuleSide.BACK:
+		return
+
+	settings = get_root_config().demo.fridge
+
+	if settings.enabled is not True:
+		# Door positions on file mean a fridge is installed: turned off, its door stays closed.
+		if settings.door_positions_mm is not None:
+			raise api_error(status.HTTP_409_CONFLICT, "fridge_off", "")
+		return
+
+	fridge = side_fridge(worker._robot, side)
+
+	if fridge is None:
+		raise api_error(status.HTTP_503_SERVICE_UNAVAILABLE, "fridge_runtime_unavailable", "")
+
+	if fridge.is_homed() is not True:
+		raise api_error(status.HTTP_409_CONFLICT, "fridge_not_homed", "")
+
+	if fridge.opens_fully() is not True:
+		raise api_error(status.HTTP_409_CONFLICT, "fridge_not_calibrated", "")
 
 
 def _clamp_value(value: float, limit: float, label: str, warnings: list[str]) -> float:
@@ -1153,6 +1183,9 @@ async def stream_laser_auto_calibration(
 		if getattr(worker, "_current_command", None) is not None:
 			raise api_error(status.HTTP_409_CONFLICT, "robot_busy", "")
 
+		if requested_scope.mode in ("all", "both") or requested_scope.side == StorageModuleSide.BACK:
+			_ensure_fridge_ready(worker, StorageModuleSide.BACK)
+
 		async with AsyncSessionLocal() as session:
 			await ensure_calibration_allowed(session, worker, requested_scope)
 
@@ -1419,6 +1452,7 @@ async def _perform_quick_test(worker, location: StorageModuleCellLocation) -> No
 	await _ensure_cell_is_testable(grid, location, allow_tray_home=True)
 
 	coordinate = _coordinate_or_400(grid, location)
+	_ensure_fridge_ready(worker, location.side)
 
 	tool = worker._robot._tool
 
@@ -1438,8 +1472,15 @@ async def _perform_quick_test(worker, location: StorageModuleCellLocation) -> No
 		)
 
 		try:
-			await tool.pick(coord)
-			await tool.place(coord)
+			if side_fridge(worker._robot, location.side) is None:
+				await tool.pick(coord)
+				await tool.place(coord)
+			else:
+				await worker._robot._access_storage_cell("pick", coord, location, loaded=True)
+				await worker._robot._access_storage_cell("place", coord, location, loaded=True)
+		except FridgeSafetyError as e:
+			logger.warning("Fridge door move refused", exc_info=e)
+			raise api_error(status.HTTP_409_CONFLICT, "tool_not_retracted", "") from e
 		except (MotorError, HardwareMotorError, ToolError) as e:
 			await _raise_motor_error(worker, "cell_test_failed", e)
 
@@ -1506,6 +1547,8 @@ async def grip_probe(request: GripProbeRequest) -> list[GripProbePoint]:
 			},
 		)
 
+	_ensure_fridge_ready(worker, location.side)
+
 	tool = worker._robot._tool
 	target_position = RotatePosition.FRONT if coordinate.s == 0 else RotatePosition.BACK
 	points: list[GripProbePoint] = []
@@ -1515,20 +1558,28 @@ async def grip_probe(request: GripProbeRequest) -> list[GripProbePoint]:
 			await _clear_motors_for_move(tool, gantry=True, gripper=True, stage=True, rotation=True)
 			await tool.retract()
 			await tool._gs.safe_open()
-			await tool.move_facing(coordinate, target_position)
 
-			for z_offset in request.z_offsets:
-				state = await probe_grip_at(tool, coordinate, z_offset)
-				points.append(
-					GripProbePoint(
-						z_offset=float(z_offset),
-						gripped=bool(state.gripped and not state.dropped),
-						object=state.obj.name,
-						position=int(state.position),
-						current=int(state.current),
-						state=str(state),
+			async with fridge_door_session(side_fridge(worker._robot, location.side)) as door:
+				if door is not None:
+					await door.open_for_x(coordinate.x)
+
+				await tool.move_facing(coordinate, target_position)
+
+				for z_offset in request.z_offsets:
+					state = await probe_grip_at(tool, coordinate, z_offset)
+					points.append(
+						GripProbePoint(
+							z_offset=float(z_offset),
+							gripped=bool(state.gripped and not state.dropped),
+							object=state.obj.name,
+							position=int(state.position),
+							current=int(state.current),
+							state=str(state),
+						)
 					)
-				)
+		except FridgeSafetyError as e:
+			logger.warning("Fridge door move refused", exc_info=e)
+			raise api_error(status.HTTP_409_CONFLICT, "tool_not_retracted", "") from e
 		except (MotorError, HardwareMotorError, ToolError) as e:
 			await _raise_motor_error(worker, "grip_probe_failed", e, params={"count": len(points)})
 
@@ -1574,8 +1625,11 @@ async def calibrate_gripper_open_position_route(request: GripperOpenPositionRequ
 	grid = worker._robot._grid
 	sides = [StorageModuleSide.FRONT, StorageModuleSide.BACK] if request.side is None else [request.side]
 
+	for side in sides:
+		_ensure_fridge_ready(worker, side)
+
 	async with AsyncSessionLocal() as session:
-		excluded = await ungrippable_cell_locations(session)
+		excluded = await ungrippable_cell_locations(session) | door_blocked_cell_locations(worker._robot)
 
 	if not any(gripper_probe_cell(grid, side, excluded) is not None for side in sides):
 		raise api_error(status.HTTP_400_BAD_REQUEST, "gripper_probe_cell_missing", "")
@@ -1585,6 +1639,9 @@ async def calibrate_gripper_open_position_route(request: GripperOpenPositionRequ
 			await _clear_motors_for_move(tool, gantry=True, gripper=True, stage=True, rotation=True)
 			await tool.retract()
 			return await calibrate_gripper_open_position(worker, sides)
+		except FridgeSafetyError as e:
+			logger.warning("Fridge door move refused", exc_info=e)
+			raise api_error(status.HTTP_409_CONFLICT, "tool_not_retracted", "") from e
 		except (MotorError, HardwareMotorError, ToolError) as e:
 			await _raise_motor_error(worker, "gripper_open_position_failed", e)
 			raise

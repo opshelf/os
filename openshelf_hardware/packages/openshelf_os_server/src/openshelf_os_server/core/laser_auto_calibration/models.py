@@ -289,7 +289,7 @@ def _has_taught_marker(scan_config: Any, side: StorageModuleSide) -> bool:
 
 
 def _configured_taught_status(
-    scan_config: Any, side: StorageModuleSide, tool_parameters: Any
+    scan_config: Any, side: StorageModuleSide, tool_parameters: Any, *, is_fridge: bool = False
 ) -> laser_module.TaughtStatus:
     """Whether the side's constants are taught and valid for the configured tool geometry.
 
@@ -303,7 +303,7 @@ def _configured_taught_status(
 
     try:
         geometry = laser_module.resolve_side_tool_geometry(
-            scan_config=scan_config, side=side, tool_parameters=tool_parameters
+            scan_config=scan_config, side=side, tool_parameters=tool_parameters, is_fridge=is_fridge
         )
     except ValueError:
         return untaught

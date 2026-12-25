@@ -67,6 +67,7 @@ def resolve_lower_boundary_shelf_edge(
 	return ShelfSurfaceEdge(
 		x_mm=edge_x_mm,
 		y_mm=seed_y_mm,
+		is_seeded=True,
 	)
 
 
@@ -163,15 +164,32 @@ async def capture_shelf_candidates(
 	shelf_scout_only: bool,
 	known_shelf_edge_y: Optional[list[float]],
 	should_abort: Callable[[], bool] | None = None,
+	window: ScanBounds | None = None,
+	scout_x_mm: float | None = None,
+	previous_pass: tuple[GridScanResult, list[ShelfSurfaceEdge]] | None = None,
 ) -> tuple[GridScanResult, float, list[GapCandidateRegion], list[ShelfSurfaceEdge]]:
-	coarse_scan = create_sparse_shelf_scan(bounds=bounds)
+	"""The shelves inside `bounds` and the openings their hole sweeps show.
+
+	`window` limits the sweeps to the part of the bounds the laser can see now. A scan in several
+	passes hands each one the previous pass's coarse scan and shelf edges to add to: the shelves
+	span every window, so they are scouted once.
+	"""
+	coarse_scan = create_sparse_shelf_scan(bounds=bounds) if previous_pass is None else previous_pass[0]
 	coarse_scan_rpm = get_coarse_scan_rpm(scan_config)
 	coarse_scan_bin_mode = get_coarse_scan_bin_mode(scan_config)
 	capture_latency_s = get_flying_capture_latency_s(scan_config)
 	coarse_scan_alternate_direction = get_coarse_scan_alternate_direction(scan_config)
-	scout_x_positions = build_shelf_scout_x_positions(bounds=bounds, side=side, scan_config=scan_config)
+	scout_x_positions = (
+		build_shelf_scout_x_positions(bounds=bounds, side=side, scan_config=scan_config)
+		if scout_x_mm is None
+		else [scout_x_mm]
+	)
 	scout_y_positions = list(reversed(build_axis_positions(bounds.y_min, bounds.y_max, SHELF_SCOUT_STEP_MM)))
-	hole_sweep_x_positions = build_axis_positions(bounds.x_min, bounds.x_max, SHELF_SWEEP_X_STEP_MM)
+	hole_sweep_x_positions = [
+		x_mm
+		for x_mm in build_axis_positions(bounds.x_min, bounds.x_max, SHELF_SWEEP_X_STEP_MM)
+		if window is None or window.x_min <= x_mm <= window.x_max
+	]
 	hole_probe_y_offsets_mm = get_shelf_hole_probe_y_offsets_mm(scan_config)
 	post_edge_skip_mm = get_shelf_scout_post_edge_skip_mm(scan_config)
 	shelf_edges: list[ShelfSurfaceEdge] = []
@@ -196,7 +214,9 @@ async def capture_shelf_candidates(
 		"(settle and sample count apply only to resampled bins)"
 	)
 
-	if known_shelf_edge_y is not None:
+	if previous_pass is not None:
+		pass
+	elif known_shelf_edge_y is not None:
 		shelf_edges = build_known_shelf_edges(bounds=bounds, side=side, known_shelf_edge_y=known_shelf_edge_y)
 	else:
 		is_y_brake_disabled = False
@@ -249,14 +269,16 @@ async def capture_shelf_candidates(
 			if is_y_brake_disabled is True:
 				await set_y_brake_for_scan_motion(tool, is_enabled=True)
 
-	filtered_shelf_edges = filter_shared_shelf_edges(
-		edges=shelf_edges,
-		y_max_mm=bounds.y_max,
+	filtered_shelf_edges = (
+		filter_shared_shelf_edges(
+			edges=shelf_edges,
+			y_max_mm=bounds.y_max,
+		)
+		if previous_pass is None
+		else previous_pass[1]
 	)
 
-	lower_boundary_edge: ShelfSurfaceEdge | None = None
-
-	if known_shelf_edge_y is None:
+	if previous_pass is None and known_shelf_edge_y is None:
 		lower_boundary_edge = resolve_lower_boundary_shelf_edge(
 			bounds=bounds,
 			side=side,
@@ -284,7 +306,7 @@ async def capture_shelf_candidates(
 		raise_if_cancelled(should_abort)
 		shelf_probe_y_offsets_mm = hole_probe_y_offsets_mm
 
-		if shelf_edge is lower_boundary_edge:
+		if shelf_edge.is_seeded is True:
 			shelf_probe_y_offsets_mm = build_seeded_edge_probe_y_offsets_mm(hole_probe_y_offsets_mm)
 
 		shelf_candidate_start_idx = len(candidates)
@@ -383,13 +405,13 @@ async def capture_shelf_candidates(
 
 		# A shelf edge whose probe rows found nothing loses its whole shelf in the fine pass;
 		# report it instead of dropping it silently.
-		shelf_edge.candidate_count = len(candidates) - shelf_candidate_start_idx
+		shelf_edge.candidate_count = (shelf_edge.candidate_count or 0) + len(candidates) - shelf_candidate_start_idx
 
 		if shelf_edge.candidate_count == 0:
 			print_status(
 				f"shelf_without_candidates shelf={shelf_idx}/{len(filtered_shelf_edges)} "
 				f"y={shelf_edge.y_mm:.2f}"
-				+ (" seeded" if shelf_edge is lower_boundary_edge else "")
+				+ (" seeded" if shelf_edge.is_seeded is True else "")
 			)
 
 	if len(horizontal_wall_depth_values) == 0:

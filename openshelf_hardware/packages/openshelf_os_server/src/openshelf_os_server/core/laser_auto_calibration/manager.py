@@ -264,13 +264,18 @@ class LaserAutoCalibrationManager(
             is_retracted = False
         if is_retracted is False:
             axes = sorted(set(axes) | {MotorName.Z_AXIS, MotorName.STAGE})
+        fridge = getattr(robot, "_fridge", None)
+        is_fridge_open = fridge is not None and fridge.is_closed is False
+        if is_fridge_open is True:
+            axes = sorted(set(axes) | {MotorName.FRIDGE_DOOR})
         if not axes:
             return
-        reason = (
-            "Laser auto calibration failed with the tool not retracted"
-            if is_retracted is False
-            else "Laser auto calibration failed with unhomed axes"
-        )
+        if is_retracted is False:
+            reason = "Laser auto calibration failed with the tool not retracted"
+        elif is_fridge_open is True:
+            reason = "Laser auto calibration failed with the fridge left open"
+        else:
+            reason = "Laser auto calibration failed with unhomed axes"
         # Recovery parses motor names out of the reason, so it stays plain text.
         worker.set_needs_home(reason, axes=axes)
         try:

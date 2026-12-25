@@ -10,6 +10,7 @@ _MODULE_NAMES = (
     "motion",
     "shelf_scan",
     "fine_scan",
+    "fridge_scan",
     "staged_scan",
     "reference_offsets",
     "z_stall",

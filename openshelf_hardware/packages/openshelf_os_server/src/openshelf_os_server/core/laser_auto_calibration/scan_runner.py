@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 
 from .models import *
+from openshelf_os.fridge import side_fridge
 from openshelf_os.common import CONFIG_PATH
 from openshelf_os_server.core.logging_config import get_correlation_id
 
@@ -65,6 +66,12 @@ class ScanRunnerMixin:
         bounds = _clamp_bounds_to_axis_travel(bounds, worker._robot._tool)
         config = get_root_config()
         scan_config = scan_config_override or config.robot.grid.scan
+        # Recorded, while the scan itself derives it again from the tool.
+        pose_config = (
+            scan_config
+            if side_fridge(worker._robot, side) is None
+            else await laser_module.tool_fridge_scan_config(worker._robot._tool, scan_config)
+        )
         base_settle_ms = int(laser_module.get_laser_sample_settle_ms())
         base_samples_per_point = int(laser_module.get_laser_samples_per_point())
         # Settling and sample count apply only to standstill probes that fill bins a flying
@@ -106,7 +113,7 @@ class ScanRunnerMixin:
             samples_per_point=samples_per_point,
             coarse_settle_ms=coarse_settle_ms,
             coarse_samples_per_point=coarse_samples_per_point,
-            scan_config=scan_config,
+            scan_config=pose_config,
         )
 
         if run_scope is not None:

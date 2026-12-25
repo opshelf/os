@@ -24,6 +24,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable
 
 from openshelf_os.config.motor_models import RotatePosition
+from openshelf_os.fridge import DemoFridge, fridge_door_session
 from openshelf_os.storage import StorageModuleSide
 
 from .core import print_status, raise_if_cancelled
@@ -74,6 +75,17 @@ class GripEdgeSample:
 	edge_z_mm: float
 	target_z_mm: float
 	window_end_z_mm: float | None = None
+
+
+@dataclass
+class _ShelfSweep:
+	shelf_idx: int
+	cells: list[Any]
+	# The shelf's own edge intercept once one cell has shown it: the laser's prediction misses it
+	# by up to ~4mm, a neighbouring tray by ~1mm.
+	intercept_mm: float | None = None
+	misses: int = 0
+	is_skipped: bool = False
 
 
 @dataclass
@@ -277,9 +289,11 @@ async def run_grip_edge_sweep(
 	excluded_cells: set[tuple[int, int]],
 	x_axis_limit_mm: float | None = None,
 	x_axis_lower_limit_mm: float | None = None,
+	fridge: DemoFridge | None = None,
 	should_abort: Callable[[], bool] | None = None,
 ) -> GripEdgeResult:
-	"""Every cell's grip edge, shelf by shelf, from the middle outwards."""
+	"""Every cell's grip edge, shelf by shelf, from the middle outwards. In a fridge the cells one
+	door position uncovers come first on every shelf, so the door moves once per side."""
 	from openshelf_os.common import AxisCoordinate  # noqa: PLC0415
 
 	offset_x_mm, offset_y_mm = (0.0, 0.0) if xy_offset is None else (float(xy_offset[0]), float(xy_offset[1]))
@@ -295,11 +309,13 @@ async def run_grip_edge_sweep(
 
 		if (x_axis_limit_mm is not None and grab_x_mm > float(x_axis_limit_mm)) or (
 			x_axis_lower_limit_mm is not None and grab_x_mm < float(x_axis_lower_limit_mm)
-		):
+		) or (fridge is not None and fridge.is_blocked_x(grab_x_mm)):
 			print_status(f"grip_edge=skip cell={cell.shelf_idx}:{cell.cell_idx} reason=unreachable x_mm={grab_x_mm:.1f}")
 			return False
 
 		return True
+
+	shelves: list[_ShelfSweep] = []
 
 	for shelf in sorted(analysis.shelves, key=lambda current: float(current.center_y_mm)):
 		cells = [
@@ -311,81 +327,97 @@ async def run_grip_edge_sweep(
 		]
 		middle = len(cells) // 2
 		ordered = sorted(cells, key=lambda cell: abs(cells.index(cell) - middle))
-		# The shelf's own edge intercept once one cell has shown it: the laser's prediction misses it
-		# by up to ~4mm, a neighbouring tray by ~1mm.
-		shelf_intercept_mm: float | None = None
-		misses = 0
+		shelves.append(_ShelfSweep(shelf_idx=int(shelf.shelf_idx), cells=ordered))
 
-		for cell in ordered:
-			if shelf_intercept_mm is None and misses >= GRIP_EDGE_BIN_SHELF_MISSES:
-				result.skipped.append(f"shelf {int(shelf.shelf_idx)} (no cell grips; multi-item bins)")
-				print_status(f"grip_edge=skip shelf={int(shelf.shelf_idx)} reason=no_cell_grips")
-				break
+	def grab_x(cell: Any) -> float:
+		return float(cell.tool_x_mm) + offset_x_mm
 
-			key = (int(cell.shelf_idx), int(cell.cell_idx))
-			wall_mm = float(wall_depths[key])
-			# The model's z per laser mm (see LaserScanZOffsetModelConfig); wall_depth_mm stays the reading.
-			wall_z_mm = float(wall_depth_gain) * wall_mm
-			grab_x_mm = float(cell.tool_x_mm) + offset_x_mm
-			grab_y_mm = float(cell.tool_y_mm) + offset_y_mm
-			coordinate = AxisCoordinate(x=grab_x_mm, y=grab_y_mm, s=s_value, z_offset=0.0)
-			laser_z_mm = wall_z_mm + float(intercept_mm) + float(slope_per_mm) * grab_x_mm
-			await tool.move_facing(coordinate, target_position)
-			edge_mm = None
+	async with fridge_door_session(fridge) as door:
+		for direction in (None,) if fridge is None else ("right", "left"):
+			for shelf in shelves:
+				cells = [
+					cell
+					for cell in shelf.cells
+					if fridge is None or fridge.direction_for_cell_x(grab_x(cell)) == direction
+				]
 
-			if shelf_intercept_mm is not None:
-				shelf_z_mm = wall_z_mm + shelf_intercept_mm + float(slope_per_mm) * grab_x_mm
-				edge_mm = await find_grip_edge(
-					tool,
-					coordinate=coordinate,
-					start_z_mm=shelf_z_mm - GRIP_EDGE_SHELF_SEARCH_BELOW_MM,
-					max_z_mm=laser_z_mm + GRIP_EDGE_SEARCH_ABOVE_MM,
-					label=f"{key[0]}:{key[1]}",
-					should_abort=should_abort,
-				)
+				if shelf.is_skipped is True or len(cells) == 0:
+					continue
 
-			if edge_mm is None:
-				edge_mm = await find_grip_edge(
-					tool,
-					coordinate=coordinate,
-					start_z_mm=laser_z_mm - GRIP_EDGE_SEARCH_BELOW_MM,
-					max_z_mm=laser_z_mm + GRIP_EDGE_SEARCH_ABOVE_MM,
-					label=f"{key[0]}:{key[1]}",
-					should_abort=should_abort,
-				)
+				if door is not None:
+					await door.open(direction)
 
-			sample = (
-				None
-				if edge_mm is None
-				else GripEdgeSample(
-					shelf_idx=key[0],
-					cell_idx=key[1],
-					grab_x_mm=grab_x_mm,
-					grab_y_mm=grab_y_mm,
-					wall_depth_mm=wall_mm,
-					edge_z_mm=edge_mm,
-					target_z_mm=edge_mm + GRIP_EDGE_TARGET_MARGIN_MM,
-				)
-			)
+				for cell in cells:
+					if shelf.intercept_mm is None and shelf.misses >= GRIP_EDGE_BIN_SHELF_MISSES:
+						shelf.is_skipped = True
+						result.skipped.append(f"shelf {shelf.shelf_idx} (no cell grips; multi-item bins)")
+						print_status(f"grip_edge=skip shelf={shelf.shelf_idx} reason=no_cell_grips")
+						break
 
-			if sample is not None:
-				sample.window_end_z_mm = await find_last_grip(
-					tool, coordinate=coordinate, edge_mm=sample.edge_z_mm, label=f"{key[0]}:{key[1]}", should_abort=should_abort
-				)
-				sample.target_z_mm = grip_target_mm(sample.edge_z_mm, sample.window_end_z_mm)
+					key = (int(cell.shelf_idx), int(cell.cell_idx))
+					wall_mm = float(wall_depths[key])
+					# The model's z per laser mm (see LaserScanZOffsetModelConfig); wall_depth_mm stays the reading.
+					wall_z_mm = float(wall_depth_gain) * wall_mm
+					grab_x_mm = float(cell.tool_x_mm) + offset_x_mm
+					grab_y_mm = float(cell.tool_y_mm) + offset_y_mm
+					coordinate = AxisCoordinate(x=grab_x_mm, y=grab_y_mm, s=s_value, z_offset=0.0)
+					laser_z_mm = wall_z_mm + float(intercept_mm) + float(slope_per_mm) * grab_x_mm
+					await tool.move_facing(coordinate, target_position)
+					edge_mm = None
 
-			if sample is None:
-				misses += 1
-				result.skipped.append(f"{key[0]}:{key[1]} (no steady grip)")
-				print_status(f"grip_edge=skip cell={key[0]}:{key[1]} reason=no_steady_grip")
-				continue
+					if shelf.intercept_mm is not None:
+						shelf_z_mm = wall_z_mm + shelf.intercept_mm + float(slope_per_mm) * grab_x_mm
+						edge_mm = await find_grip_edge(
+							tool,
+							coordinate=coordinate,
+							start_z_mm=shelf_z_mm - GRIP_EDGE_SHELF_SEARCH_BELOW_MM,
+							max_z_mm=laser_z_mm + GRIP_EDGE_SEARCH_ABOVE_MM,
+							label=f"{key[0]}:{key[1]}",
+							should_abort=should_abort,
+						)
 
-			result.samples.append(sample)
-			shelf_intercept_mm = sample.edge_z_mm - wall_z_mm - float(slope_per_mm) * grab_x_mm
-			last_grip = "none" if sample.window_end_z_mm is None else f"{sample.window_end_z_mm:.2f}"
-			print_status(
-				f"grip_edge=sample cell={key[0]}:{key[1]} wall_mm={wall_mm:.3f} edge_z_mm={sample.edge_z_mm:.2f} "
-				f"last_grip_z_mm={last_grip} target_z_mm={sample.target_z_mm:.2f}"
-			)
+					if edge_mm is None:
+						edge_mm = await find_grip_edge(
+							tool,
+							coordinate=coordinate,
+							start_z_mm=laser_z_mm - GRIP_EDGE_SEARCH_BELOW_MM,
+							max_z_mm=laser_z_mm + GRIP_EDGE_SEARCH_ABOVE_MM,
+							label=f"{key[0]}:{key[1]}",
+							should_abort=should_abort,
+						)
+
+					sample = (
+						None
+						if edge_mm is None
+						else GripEdgeSample(
+							shelf_idx=key[0],
+							cell_idx=key[1],
+							grab_x_mm=grab_x_mm,
+							grab_y_mm=grab_y_mm,
+							wall_depth_mm=wall_mm,
+							edge_z_mm=edge_mm,
+							target_z_mm=edge_mm + GRIP_EDGE_TARGET_MARGIN_MM,
+						)
+					)
+
+					if sample is not None:
+						sample.window_end_z_mm = await find_last_grip(
+							tool, coordinate=coordinate, edge_mm=sample.edge_z_mm, label=f"{key[0]}:{key[1]}", should_abort=should_abort
+						)
+						sample.target_z_mm = grip_target_mm(sample.edge_z_mm, sample.window_end_z_mm)
+
+					if sample is None:
+						shelf.misses += 1
+						result.skipped.append(f"{key[0]}:{key[1]} (no steady grip)")
+						print_status(f"grip_edge=skip cell={key[0]}:{key[1]} reason=no_steady_grip")
+						continue
+
+					result.samples.append(sample)
+					shelf.intercept_mm = sample.edge_z_mm - wall_z_mm - float(slope_per_mm) * grab_x_mm
+					last_grip = "none" if sample.window_end_z_mm is None else f"{sample.window_end_z_mm:.2f}"
+					print_status(
+						f"grip_edge=sample cell={key[0]}:{key[1]} wall_mm={wall_mm:.3f} edge_z_mm={sample.edge_z_mm:.2f} "
+						f"last_grip_z_mm={last_grip} target_z_mm={sample.target_z_mm:.2f}"
+					)
 
 	return result

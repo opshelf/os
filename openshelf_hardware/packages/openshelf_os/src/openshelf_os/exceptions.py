@@ -37,6 +37,11 @@ class FridgeSafetyError(OpenshelfError):
     """Door motion rejected because the tool position is not known to be safe."""
     pass
 
+
+class FridgeDoorNotOpenError(OpenshelfError):
+    """The laser did not find the opened fridge door where it should be."""
+
+
 class GripperError(ToolError):
     """Exception raised for gripper-related errors."""
     pass

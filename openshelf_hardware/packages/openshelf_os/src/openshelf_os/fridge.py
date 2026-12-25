@@ -1,21 +1,48 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
-from typing import Awaitable, Callable, Literal, Optional
+from typing import AsyncIterator, Awaitable, Callable, Literal, Optional
 
 from hardware.controller import SharedModbusController as Controller
 from hardware.motor import Motor
-from openshelf_os.config.settings import DemoFridgeCellSettings, DemoFridgeSettings
+from openshelf_os.config.settings import DemoFridgeSettings
 from openshelf_os.config.motor_models import MotorName
 from openshelf_os.exceptions import ConfigError, FridgeSafetyError, MotorError
-from openshelf_os.storage import StorageModuleCellLocation
+from openshelf_os.storage import StorageModuleCellLocation, StorageModuleSide
 
 FRIDGE_HOME_LIMIT_PIN = "fridge_lim_min"
 
+DoorDirection = Literal["left", "right"]
+# Half widths of the door leaf (LB5 fridge cabinet CAD) and of the toolhead body (LB4a CAD).
+DOOR_HALF_WIDTH_MM = 390.0
+TOOL_HALF_WIDTH_MM = 110.0
+TOOL_DOOR_CLEARANCE_MM = 10.0
+# An open door may stop this far short of clearing its half of the fridge.
+DOOR_MAX_SHORT_OF_CENTRE_MM = 25.0
+
+
+class FridgeDoorSession:
+    """The door while a calibration works in the fridge; it moves only to change sides."""
+
+    def __init__(self, fridge: DemoFridge) -> None:
+        self._fridge = fridge
+        self._direction: DoorDirection | None = None
+
+    async def open(self, direction: DoorDirection) -> None:
+        if direction == self._direction:
+            return
+        self._direction = None
+        await self._fridge.open_door(direction)
+        self._direction = direction
+
+    async def open_for_x(self, x_mm: float) -> None:
+        await self.open(self._fridge.direction_for_cell_x(x_mm))
+
 
 class DemoFridge:
-    """Demo-only sliding fridge door and per-cell access configuration."""
+    """Sliding fridge door in front of the whole back side."""
 
     def __init__(
         self,
@@ -47,13 +74,11 @@ class DemoFridge:
         self._x_axis_middle_mm = x_axis_middle_mm
         self._logger = logging.getLogger(__name__).getChild("DemoFridge")
         self._motion_lock = asyncio.Lock()
+        self._is_closed = False
+        self._measured_edges_mm: dict[DoorDirection, float] = {}
         self._init_reporter: Optional[
             Callable[[str, str, str, Optional[str], Optional[str], Optional[dict[str, object]]], None]
         ] = None
-        self._cells = {
-            self._location_key_from_config(cell): cell
-            for cell in params.cells
-        }
 
     def update_settings(self, params: DemoFridgeSettings) -> None:
         """Apply saved door calibration without reconstructing the hardware object."""
@@ -62,28 +87,79 @@ class DemoFridge:
 
         self._params = params
         self._door._params = params.motor
-        self._cells = {
-            self._location_key_from_config(cell): cell
-            for cell in params.cells
-        }
-
-    @staticmethod
-    def _location_key_from_config(cell: DemoFridgeCellSettings) -> tuple[str, int, int]:
-        location = cell.location
-        return location.side, location.shelf_idx, location.cell_idx
-
-    @staticmethod
-    def _location_key(location: StorageModuleCellLocation) -> tuple[str, int, int]:
-        return location.side.value, location.shelf_idx, location.cell_idx
-
-    def cell_settings(
-        self,
-        location: StorageModuleCellLocation,
-    ) -> DemoFridgeCellSettings | None:
-        return self._cells.get(self._location_key(location))
+        self._measured_edges_mm.clear()
 
     def is_fridge_cell(self, location: StorageModuleCellLocation) -> bool:
-        return self.cell_settings(location) is not None
+        return location.side == StorageModuleSide.BACK
+
+    def is_homed(self) -> bool:
+        return self._door.is_homed()
+
+    @property
+    def is_closed(self) -> bool:
+        """Whether the last door move ended at the closed position."""
+        return self._is_closed
+
+    def expected_edge_x_mm(self, direction: DoorDirection) -> float:
+        """Tool X where the open door's leading edge should be, from its calibrated travel."""
+        travel_mm = abs(self.position_for_name(direction) - self.position_for_name("center"))
+        past_centre_mm = travel_mm - DOOR_HALF_WIDTH_MM
+        middle_mm = self.x_axis_middle_mm()
+        return middle_mm + past_centre_mm if direction == "right" else middle_mm - past_centre_mm
+
+    def opens_fully(self) -> bool:
+        """Whether both calibrated open positions clear their half of the fridge."""
+        middle_mm = self.x_axis_middle_mm()
+        return (
+            self.expected_edge_x_mm("right") >= middle_mm - DOOR_MAX_SHORT_OF_CENTRE_MM
+            and self.expected_edge_x_mm("left") <= middle_mm + DOOR_MAX_SHORT_OF_CENTRE_MM
+        )
+
+    def record_measured_edge(self, direction: DoorDirection, x_mm: float) -> None:
+        self._measured_edges_mm[direction] = float(x_mm)
+
+    def blocked_x_range_mm(self) -> tuple[float, float]:
+        """Tool X range around the centre where the body would hit the open door's edge.
+
+        Picking a fridge cell takes the body past the door's face, so the door has to clear the
+        body's half width beside the cell, whichever way it opens.
+        """
+        reach_mm = TOOL_HALF_WIDTH_MM + TOOL_DOOR_CLEARANCE_MM
+        edges = {
+            direction: self._measured_edges_mm.get(direction, self.expected_edge_x_mm(direction))
+            for direction in ("right", "left")
+        }
+        return edges["right"] - reach_mm, edges["left"] + reach_mm
+
+    def is_blocked_x(self, x_mm: float) -> bool:
+        low_mm, high_mm = self.blocked_x_range_mm()
+        return low_mm < float(x_mm) < high_mm
+
+    @contextlib.asynccontextmanager
+    async def door_session(self) -> AsyncIterator[FridgeDoorSession]:
+        """Work inside the fridge for as long as the block runs, then close the door.
+
+        After an error the door closes only over a tool confirmed retracted; otherwise it stays
+        open for the caller to require a home. A cancellation moves nothing: it is an abort, which
+        homes the door itself, or an emergency stop.
+        """
+        try:
+            yield FridgeDoorSession(self)
+        except Exception:
+            await self._close_after_failure()
+            raise
+        await self.close_door()
+
+    async def _close_after_failure(self) -> None:
+        if self._is_closed is True:
+            return
+        try:
+            if await self._is_fully_retracted() is True:
+                await self.close_door()
+                return
+        except Exception as exc:
+            self._logger.warning("Failed to close the fridge door after an error", exc_info=exc)
+        self._logger.error("Fridge door remains open after an error")
 
     def _emit_init(
         self,
@@ -183,6 +259,7 @@ class DemoFridge:
         try:
             await self._prepare_tool_for_door_motion()
             async with self._motion_lock:
+                self._is_closed = False
                 await self._door.home()
                 await self._move_door_to_locked(self.position_for_name("center"))
             self._emit_init("ready")
@@ -199,29 +276,31 @@ class DemoFridge:
         *,
         cell_x_mm: float,
     ) -> None:
-        if self.cell_settings(location) is None:
+        if self.is_fridge_cell(location) is False:
             raise ConfigError(
-                "Location is not configured as a demo fridge cell: "
+                "Location is not in the fridge: "
                 f"{location.side.value}:{location.shelf_idx}:{location.cell_idx}"
             )
         await self.open_door(self.direction_for_cell_x(cell_x_mm))
 
-    def direction_for_cell_x(self, cell_x_mm: float) -> Literal["left", "right"]:
+    def x_axis_middle_mm(self) -> float:
+        if self._x_axis_middle_mm is None:
+            raise ConfigError(
+                "Cannot select fridge door direction without the X-axis travel limits"
+            )
+        return float(self._x_axis_middle_mm())
+
+    def direction_for_cell_x(self, cell_x_mm: float) -> DoorDirection:
         """Return the door direction that exposes a cell at the given X coordinate.
 
         The door slides past the cell: cells left of the X-axis travel midpoint
         open the door to the right and cells right of it open it to the left.
         """
-        if self._x_axis_middle_mm is None:
-            raise ConfigError(
-                "Cannot select fridge door direction without the X-axis travel limits"
-            )
-
-        if float(cell_x_mm) < float(self._x_axis_middle_mm()):
+        if float(cell_x_mm) < self.x_axis_middle_mm():
             return "right"
         return "left"
 
-    async def open_door(self, direction: Literal["left", "right"]) -> None:
+    async def open_door(self, direction: DoorDirection) -> None:
         await self.move_door_to_named(direction)
 
     def position_for_name(self, position: Literal["left", "center", "right"]) -> float:
@@ -251,7 +330,9 @@ class DemoFridge:
         motor = self._params.motor
         if motor is None:
             raise ConfigError("Fridge door motor has not been configured")
+        self._is_closed = False
         await self._door.move_to_position(target, rpm=motor.rpm)
+        self._is_closed = target == self.position_for_name("center")
 
     async def move_door_to(self, target: float) -> None:
         await self._prepare_tool_for_door_motion()
@@ -269,3 +350,15 @@ class DemoFridge:
             raise
         except Exception as exc:
             raise MotorError(f"Failed to close fridge door: {exc}") from exc
+
+
+def side_fridge(robot: object, side: StorageModuleSide) -> DemoFridge | None:
+    """The fridge the side's cells sit in, when the machine runs one."""
+    return getattr(robot, "_fridge", None) if side == StorageModuleSide.BACK else None
+
+
+def fridge_door_session(
+    fridge: DemoFridge | None,
+) -> contextlib.AbstractAsyncContextManager[FridgeDoorSession | None]:
+    """`fridge.door_session()`, or a session of None for a side with no fridge."""
+    return contextlib.nullcontext() if fridge is None else fridge.door_session()

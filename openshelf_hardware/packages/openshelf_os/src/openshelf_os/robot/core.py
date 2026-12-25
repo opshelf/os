@@ -1421,15 +1421,14 @@ class Robot:
     def _blocked_fridge_cell_error(
         self, command_name: str, location: StorageModuleCellLocation
     ) -> RobotCommandError | None:
-        """Refuse a configured fridge cell while the fridge is off: its door stays closed."""
+        """Refuse a fridge cell while the fridge is off: its door stays closed. Door positions
+        on file mean a fridge is installed."""
         config = getattr(self, "_config", None)
         if getattr(self, "_fridge", None) is not None or config is None:
             return None
-        cells = config.demo.fridge.cells
-        key = (location.side.value, location.shelf_idx, location.cell_idx)
-        if any(
-            (c.location.side, c.location.shelf_idx, c.location.cell_idx) == key
-            for c in cells
+        if (
+            location.side == StorageModuleSide.BACK
+            and config.demo.fridge.door_positions_mm is not None
         ):
             return RobotCommandError(
                 command=command_name,
@@ -1626,14 +1625,9 @@ class Robot:
         loaded: bool,
     ) -> None:
         fridge = getattr(self, "_fridge", None)
-        cell_settings = (
-            fridge.cell_settings(location)
-            if fridge is not None and location is not None
-            else None
-        )
         tool_operation = self._tool.pick if operation == "pick" else self._tool.place
 
-        if fridge is None or cell_settings is None or location is None:
+        if fridge is None or location is None or fridge.is_fridge_cell(location) is False:
             await tool_operation(coord, loaded=loaded)
             return
 
@@ -1662,7 +1656,6 @@ class Robot:
             await tool_operation(
                 coord,
                 loaded=loaded,
-                stage_extension_mm=cell_settings.stage_extension_mm,
                 before_approach=open_door,
                 after_retract=close_door,
             )

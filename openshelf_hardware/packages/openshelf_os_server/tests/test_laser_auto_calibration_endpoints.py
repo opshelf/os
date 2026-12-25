@@ -247,6 +247,42 @@ async def test_home_after_abort_retracts_tool_before_moving_x() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("does_home", [True, False])
+async def test_an_abort_homes_a_fridge_door_left_open_and_owes_the_home_when_it_fails(does_home) -> None:
+    manager = LaserAutoCalibrationManager()
+    calls = MagicMock()
+    home_fridge = AsyncMock(side_effect=lambda: calls.fridge_home())
+    if does_home is False:
+        home_fridge.side_effect = RuntimeError("no reply")
+    worker = SimpleNamespace(
+        _robot=SimpleNamespace(
+            _tool=SimpleNamespace(
+                _mx=SimpleNamespace(move_to_position=AsyncMock()),
+                release=AsyncMock(),
+                retract_empty=AsyncMock(),
+                home=AsyncMock(side_effect=lambda: calls.tool_home()),
+            ),
+            _io=SimpleNamespace(home_door=AsyncMock()),
+            _fridge=SimpleNamespace(is_closed=False, home_door=home_fridge),
+        ),
+        set_needs_home=MagicMock(),
+        clear_needs_home_after_homing=MagicMock(),
+        get_status_snapshot=AsyncMock(),
+    )
+
+    await manager._home_after_abort(worker)
+
+    cleared = worker.clear_needs_home_after_homing.call_args.args[0]
+    if does_home is True:
+        assert [c[0] for c in calls.mock_calls] == ["tool_home", "fridge_home"]
+        assert "fridge_door" in cleared
+        worker.set_needs_home.assert_not_called()
+    else:
+        assert "fridge_door" not in cleared
+        assert worker.set_needs_home.call_args.kwargs["axes"] == ["fridge_door"]
+
+
+@pytest.mark.asyncio
 async def test_robot_commands_are_blocked_while_laser_auto_calibration_is_running() -> None:
     with patch(
         "openshelf_os_server.routers.robot.is_laser_auto_calibration_running",

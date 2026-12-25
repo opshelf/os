@@ -19,6 +19,7 @@ from openshelf_os.config_migrations import (
     v009_fold_legacy_enabled_keys as v009,
     v011_remove_weight_guard_keys as v011,
     v013_rotate_loc as v013,
+    v014_fridge_back_side as v014,
 )
 from openshelf_os.config_migrations.v002_laser_parameter_names import (
     SCAN_KEY_RENAMES,
@@ -131,7 +132,7 @@ def test_migration_preserves_pose_geometry_and_unrelated_values(legacy_config):
     original = copy.deepcopy(legacy_config)
     migrated, changes = runner.migrate_config(legacy_config)
     assert legacy_config == original
-    assert migrated["schema_version"] == 13
+    assert migrated["schema_version"] == 14
     assert migrated["version"] == original["version"]
     assert migrated["auth"] == original["auth"]
     assert migrated["unknown_root_setting"] == original["unknown_root_setting"]
@@ -143,7 +144,7 @@ def test_migration_preserves_pose_geometry_and_unrelated_values(legacy_config):
     assert not set(SCAN_STYLE_KEYS) & migrated["robot"]["grid"]["scan"].keys()
     assert not set(ANGLE_CALIBRATION_SCAN_KEYS) & migrated["robot"]["grid"]["scan"].keys()
     assert migrated["robot"]["io"]["scale"] == {"enabled": True}
-    assert changes[-1] == "schema_version: 12 -> 13"
+    assert changes[-1] == "schema_version: 13 -> 14"
     config = RootConfig.model_validate(migrated)
     scan = config.robot.grid.scan
 
@@ -292,7 +293,7 @@ def v4_side_config():
 
 def test_v5_renames_module_side_scan_keys_and_bin_sides(v4_side_config):
     migrated, changes = runner.migrate_config(v4_side_config)
-    assert migrated["schema_version"] == 13
+    assert migrated["schema_version"] == 14
     scan = migrated["robot"]["grid"]["scan"]
     assert scan["front_shelf_scout_x_mm"] == 120.0
     assert scan["back_shelf_scout_x_mm"] == 45.0
@@ -360,7 +361,7 @@ def test_startup_rejects_unmigrated_config_without_writing(tmp_path, legacy_conf
     path = tmp_path / "config.json"
     raw = json.dumps(legacy_config).encode()
     path.write_bytes(raw)
-    with pytest.raises(ConfigValidationError, match="requires migration to 13"):
+    with pytest.raises(ConfigValidationError, match="requires migration to 14"):
         load_config_file(path)
     assert path.read_bytes() == raw
     assert list(tmp_path.iterdir()) == [path]
@@ -536,3 +537,29 @@ def test_v13_sets_rotate_loc_only_where_the_rotate_motor_lacks_it():
 
     after, changes = v013.migrate(config({"rotate_loc": "far"}))
     assert after == config({"rotate_loc": "far"}) and changes == []
+
+
+@pytest.mark.parametrize(
+    ("enabled", "extensions", "expected_stage"),
+    [(True, [46, 46], 46.0), (True, [52, 46], 46.0), (True, [], 100), (False, [46], 100)],
+)
+def test_v14_an_enabled_fridge_keeps_the_reach_its_picks_used(enabled, extensions, expected_stage):
+    before = {
+        "robot": {"tool": {"parameters": {"STAGE_EXTENSION_SHELF_BACK": 100}}},
+        "demo": {
+            "fridge": {
+                "enabled": enabled,
+                "cells": [
+                    {"location": {"side": "right_module", "shelf_idx": 0, "cell_idx": idx}, "stage_extension_mm": mm}
+                    for idx, mm in enumerate(extensions)
+                ],
+            }
+        },
+    }
+    snapshot = copy.deepcopy(before)
+    after, changes = v014.migrate(before)
+    assert before == snapshot
+    assert after["demo"]["fridge"] == {"enabled": enabled}
+    assert after["robot"]["tool"]["parameters"]["STAGE_EXTENSION_SHELF_BACK"] == expected_stage
+    assert len(changes) == (1 if expected_stage == 100 else 2)
+    assert v014.migrate(after) == (after, [])

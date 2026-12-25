@@ -20,6 +20,7 @@ from openshelf_os.exceptions import (
     GRIP_RELEASE_FAILED_CODE,
     TRAY_LEFT_ON_TOOL_CODE,
     ConfigError as RobotConfigError,
+    FridgeDoorNotOpenError,
     GripVerificationError,
     IOBoxNotClearError,
     IOBoxUnreadableError,
@@ -35,10 +36,12 @@ STORE_FAILED_CODE = "store_failed"
 WORKER_ERROR_CODE = "worker_error"
 CELL_NEEDS_RECALIBRATION_CODE = "cell_needs_recalibration"
 FRIDGE_OFF_CODE = "fridge_off"
+FRIDGE_DOOR_NOT_OPEN_CODE = "fridge_door_not_open"
 
 FAULT_MESSAGES: dict[str, str] = {
     CELL_NEEDS_RECALIBRATION_CODE: "Recalibrate this shelf before the robot can use the cell.",
     FRIDGE_OFF_CODE: "This cell is in the fridge, and the fridge is turned off. Contact support.",
+    FRIDGE_DOOR_NOT_OPEN_CODE: "The fridge door did not open as far as it should. Check its path and its calibrated positions.",
     "config_error": "The machine's settings are not valid. Check the settings.",
     EXECUTION_ERROR_CODE: "The robot could not finish the command. Check the robot before continuing.",
     GRIP_DROPPED_CODE: "The gripper lost the bin. Check where it fell, then recover the tool.",
@@ -101,6 +104,8 @@ def fault_code(exc: BaseException) -> Optional[str]:
             return "io_box_unreadable"
         if isinstance(current, IOBoxNotClearError):
             return "io_box_not_clear"
+        if isinstance(current, FridgeDoorNotOpenError):
+            return FRIDGE_DOOR_NOT_OPEN_CODE
         if isinstance(current, RotationClearanceError):
             return "rotation_blocked"
         if isinstance(current, YAxisClearanceError):
