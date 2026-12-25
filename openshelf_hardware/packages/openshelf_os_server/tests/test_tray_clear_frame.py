@@ -7,7 +7,7 @@ import av
 import numpy as np
 import pytest
 
-from openshelf_os_server.core.camera import ToolCameraStreamManager
+from openshelf_os_server.core.camera import ToolCameraStreamManager, _view_backlog
 
 
 def h264_encoder(width: int, height: int, gop: int):
@@ -97,12 +97,16 @@ async def test_the_wait_runs_from_the_target_time_not_from_the_call():
     manager.nalu_extradata = extradata or None
     target = time.monotonic() + 0.5
 
+    # A live stream up to just before the target.
+    manager.nalu_view_ring.extend(
+        (index / 10, unit, target - 0.81 + index / 10)
+        for index, unit in enumerate(units[:9])
+    )
+
     async def feed() -> None:
         # Arrives well after `timeout` from the call, but within `timeout` of the target.
         await asyncio.sleep(0.6)
-        manager.nalu_view_ring.extend(
-            (index / 10, unit, time.monotonic()) for index, unit in enumerate(units)
-        )
+        manager.nalu_view_ring.append((0.9, units[9], time.monotonic()))
 
     feeder = asyncio.create_task(feed())
     frame = await manager.decode_gray_after(target, timeout=0.3)
@@ -122,6 +126,7 @@ def queued_manager(
     extradata: bytes,
     skip: set[int] = frozenset(),
     pts_step=lambda index: index / 10,
+    arrival=lambda index: index / 10,
 ) -> ToolCameraStreamManager:
     """A manager fed through the worker queue, as on the robot; `skip` are units the drop-oldest
     queue lost after the worker numbered them."""
@@ -137,7 +142,7 @@ def queued_manager(
     for index, unit in enumerate(units):
         if index not in skip:
             manager.nalu_queue.put(
-                ("view", "au", pts_step(index), base + index / 10, (unit, index + 1))
+                ("view", "au", pts_step(index), base + arrival(index), (unit, index + 1))
             )
     manager._drain_nalu_queue()
     assert len(manager.nalu_view_ring) == len(units) - len(skip)
@@ -184,6 +189,49 @@ async def test_a_camera_changing_frame_rate_is_not_a_loss():
     frame = await manager.decode_gray_after(manager.base + 1.45, timeout=0.1)
     assert frame is not None
     assert frame.access_units == 6
+
+
+@pytest.mark.asyncio
+async def test_the_backlog_of_a_stalled_stream_is_not_a_picture_taken_after_the_retract():
+    units, extradata = encoded_ramp(frames=30, gop=10)
+
+    # Nothing arrives from 1.2 s to 2.1 s, then units 12-20 at once (lb4a-9, 13 of 370 places).
+    manager = queued_manager(
+        units,
+        extradata,
+        arrival=lambda index: 2.1 + index / 1000 if 12 <= index <= 20 else index / 10,
+    )
+
+    frame = await manager.decode_gray_after(manager.base + 1.95, timeout=0.1)
+
+    assert frame is not None
+    # Unit 20, taken at 2.0 s; unit 12, the first to arrive after 1.95 s, was taken at 1.2 s.
+    expected = av.VideoFrame.from_ndarray(
+        np.full((48, 64, 3), 8 * 20, np.uint8), format="rgb24"
+    ).reformat(format="gray")
+    assert abs(float(frame.gray.mean()) - float(expected.to_ndarray().mean())) < 3
+
+
+def view_entries(arrivals, interval: float) -> list[tuple[float, bytes, float]]:
+    return [(index * interval, b"", arrival) for index, arrival in enumerate(arrivals)]
+
+
+def test_a_camera_filming_slower_than_its_timestamps_say_is_not_a_growing_backlog():
+    # lb4a-6: pts steps 1/15 s, frames come at 14.6 fps, in network steps of 40 ms.
+    arrivals = [np.ceil(index / 14.6 / 0.04) * 0.04 for index in range(300)]
+
+    assert max(_view_backlog(view_entries(arrivals, 1 / 15))[10:]) < 0.05
+
+
+def test_a_backlog_the_ring_starts_in_is_not_live_until_the_stream_is():
+    # The stall outlasted the ring, so the gap before these units is not in it.
+    burst = [index / 1000 for index in range(100)]
+    live = [0.1 + index / 15 for index in range(1, 20)]
+
+    backlog = _view_backlog(view_entries(burst + live, 1 / 15))
+
+    assert min(backlog[:100]) > 1.0
+    assert backlog[-1] == 0.0
 
 
 @pytest.mark.asyncio

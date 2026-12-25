@@ -57,6 +57,11 @@ NaluQueueItem = tuple[str, str, float, float, Any]
 _DECODE_EXECUTOR = concurrent.futures.ThreadPoolExecutor(max_workers=1, thread_name_prefix="nalu-decode")
 # A longer run back to the last key frame means a broken GOP or a misconfigured camera.
 _MAX_DECODE_AUS = 150
+# A stream is live again, whatever backlog was counted, once this many frames in a row came neither
+# after a gap (in frame intervals) nor faster than this share of the camera's pace; see _view_backlog.
+_LIVE_FRAMES = 6
+_LIVE_MAX_GAP = 3.0
+_LIVE_MIN_PACE = 0.5
 
 
 @dataclass(frozen=True)
@@ -102,6 +107,38 @@ def _decode_last_gray(codec_name: str, extradata: Optional[bytes], access_units:
 	if last is None or decoded != len(access_units):
 		return None
 	return last.to_ndarray(format="gray")
+
+
+def _view_backlog(entries: list[tuple[float, bytes, float]]) -> list[float]:
+	"""How many seconds late each (pts, data, arrival) entry was received.
+
+	After a stall the units held up on the way arrive in a burst, seconds old, with fresh arrival
+	times. A gap adds to the delay and each unit then takes its own frame interval off it. pts alone
+	cannot date a picture: lb4a-6's camera steps it by a nominal 1/15 s while filming at 14.6 fps,
+	so it falls 30 ms behind every second. Counting starts over whenever the stream runs live. Until
+	it has been seen to (a new session, a stall longer than the ring), the delay is unknown: inf.
+	"""
+	backlog: list[float] = []
+	late = float("inf")
+	recent: deque = deque(maxlen=_LIVE_FRAMES)
+	for index, (pts, _data, arrival) in enumerate(entries):
+		if index > 0:
+			step, interval = arrival - entries[index - 1][2], pts - entries[index - 1][0]
+			if interval <= 0:
+				# pts restarts with the camera session.
+				late = float("inf")
+				recent.clear()
+			else:
+				late = max(0.0, late + step - interval)
+				recent.append((step, interval))
+				if (
+					len(recent) == _LIVE_FRAMES
+					and all(waited <= _LIVE_MAX_GAP * own for waited, own in recent)
+					and sum(waited for waited, _ in recent) >= _LIVE_MIN_PACE * sum(own for _, own in recent)
+				):
+					late = 0.0
+		backlog.append(late)
+	return backlog
 
 
 def _annexb_au_is_key(unit: bytes, is_hevc: bool) -> bool:
@@ -1062,7 +1099,8 @@ class ToolCameraStreamManager:
 				pass
 
 	async def decode_gray_after(self, after: float, timeout: float) -> Optional[DecodedFrame]:
-		"""The first view-stream picture received at or after monotonic time `after`, as luma.
+		"""The first view-stream picture taken at or after monotonic time `after`, as luma: received
+		since then, and not from the backlog of a stalled stream.
 
 		Decodes on demand from the newest key frame before it through that access unit: the
 		24/7 pipe never decodes, and one GOP (15 frames of D1 H.264 on lb4a-3) costs 15-30 ms
@@ -1070,16 +1108,24 @@ class ToolCameraStreamManager:
 		when `after` has passed) or the ring holds no key frame.
 		"""
 		deadline = max(time.monotonic(), after) + timeout
-		while len(self.nalu_view_ring) == 0 or self.nalu_view_ring[-1][2] < after:
+		while True:
+			entries = list(self.nalu_view_ring)
+			target_entry: Optional[int] = None
+			if len(entries) > 0 and entries[-1][2] >= after:
+				backlog = _view_backlog(entries)
+				target_entry = next((i for i, entry in enumerate(entries) if entry[2] - backlog[i] >= after), None)
+			if target_entry is not None:
+				break
 			if time.monotonic() >= deadline or self.is_running is False:
 				return None
 			await asyncio.sleep(0.02)
+		skipped = sum(1 for entry in entries[:target_entry] if entry[2] >= after)
+		if skipped > 1:
+			logger.info("nalu_stale_frames_skipped", frames=skipped)
 
 		codec_name = self.nalu_view_codec or "h264"
 		is_hevc = codec_name == "hevc"
 		au_is_avcc = is_hevc is False and self._nalu_au_is_annexb() is False
-		entries = list(self.nalu_view_ring)
-		target_entry = next(i for i, entry in enumerate(entries) if entry[2] >= after)
 		key: Optional[int] = None
 		for index in range(target_entry, max(-1, target_entry - _MAX_DECODE_AUS), -1):
 			data = entries[index][1]
