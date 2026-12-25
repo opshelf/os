@@ -234,6 +234,30 @@ def test_a_backlog_the_ring_starts_in_is_not_live_until_the_stream_is():
     assert backlog[-1] == 0.0
 
 
+def test_a_backlog_that_drains_slowly_is_not_live_before_it_has_drained():
+    # A 5 s stall, then the backlog comes at twice the camera's pace: caught up after 10 s.
+    interval, stall_end = 1 / 15, 10.0
+    arrivals, free = [], 0.0
+    for index in range(400):
+        filmed = index * interval
+        ready = stall_end if 5.0 <= filmed < stall_end else filmed
+        free = max(ready, free + interval / 2)
+        arrivals.append(free)
+
+    backlog = _view_backlog(view_entries(arrivals, interval))
+
+    age = [arrival - index * interval for index, arrival in enumerate(arrivals)]
+    assert max(age) > 4.9
+    assert max(a - late for a, late in zip(age[10:], backlog[10:])) < 0.1
+
+
+def test_a_live_stream_delivered_in_clumps_is_live():
+    # Three frames at a time: 200 ms pauses that are no stall.
+    arrivals = [(index // 3) * 3 / 14.6 for index in range(300)]
+
+    assert max(_view_backlog(view_entries(arrivals, 1 / 15))[10:]) < 0.25
+
+
 @pytest.mark.asyncio
 async def test_a_concealed_damaged_picture_is_no_frame_not_a_plausible_one():
     units, extradata = encoded_texture(frames=12, gop=15)

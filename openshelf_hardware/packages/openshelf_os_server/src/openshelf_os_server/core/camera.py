@@ -59,9 +59,10 @@ _DECODE_EXECUTOR = concurrent.futures.ThreadPoolExecutor(max_workers=1, thread_n
 _MAX_DECODE_AUS = 150
 # A stream is live again, whatever backlog was counted, once this many frames in a row came neither
 # after a gap (in frame intervals) nor faster than this share of the camera's pace; see _view_backlog.
+# One longest gap in a burst must not pass for that pace: _LIVE_MAX_GAP / _LIVE_FRAMES < _LIVE_MIN_PACE.
 _LIVE_FRAMES = 6
-_LIVE_MAX_GAP = 3.0
-_LIVE_MIN_PACE = 0.5
+_LIVE_MAX_GAP = 4.0
+_LIVE_MIN_PACE = 0.7
 
 
 @dataclass(frozen=True)
