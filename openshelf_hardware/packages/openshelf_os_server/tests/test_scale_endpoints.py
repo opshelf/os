@@ -58,6 +58,8 @@ async def test_retrieve_command_uses_cached_occupied_scale_status() -> None:
 	worker = _mock_worker()
 	worker.get_safety_status.return_value = {"bypassed": False}
 	worker.get_cached_scale_status.return_value = SimpleNamespace(occupied=True)
+	# An idle robot would start the retrieve at once: refuse it now, so the operator empties the box.
+	worker.has_pending_retrieve.return_value = False
 	db = AsyncMock()
 
 	with patch("openshelf_os_server.routers.robot.is_laser_auto_calibration_running", AsyncMock(return_value=False)):
@@ -71,6 +73,17 @@ async def test_retrieve_command_uses_cached_occupied_scale_status() -> None:
 
 	assert exc_info.value.status_code == 409
 	worker.get_scale_data.assert_not_awaited()
+
+
+@pytest.mark.anyio
+async def test_a_retrieve_queued_behind_another_retrieve_is_admitted_with_the_box_full() -> None:
+	"""The worker holds it until the box is emptied, so an integration can queue the next one."""
+	worker = _mock_worker()
+	worker.get_cached_scale_status.return_value = SimpleNamespace(occupied=True)
+	worker.has_pending_retrieve.return_value = True
+
+	# No io_box_occupied refusal: the request goes on to be queued.
+	await robot_router._ensure_io_box_clear(worker, request_id=None)
 
 
 @pytest.mark.anyio

@@ -16,8 +16,10 @@ from sse_starlette.sse import AppStatus
 
 from openshelf_os_server.documentation import response_docs, stream_docs
 from openshelf_os_server.core.camera import (
+	MJPEG_PRIME_TIMEOUT_SECONDS,
 	CameraManager,
 	ToolCameraStreamManager,
+	capture_snapshot_jpeg,
 	get_all_cameras_status,
 	get_camera_manager_by_id,
 	start_camera_stream_by_id,
@@ -152,6 +154,37 @@ async def list_cameras() -> dict:
 
 
 @router.get(
+    "/{camera_id}/snapshot",
+    dependencies=[Depends(get_current_user_for_stream)],
+    response_class=Response,
+    summary="Capture one camera frame",
+    responses=response_docs(
+        errors=(401, 404, 503),
+        existing=stream_docs("image/jpeg", "One current camera frame as JPEG.", None),
+    ),
+)
+async def camera_snapshot(camera_id: str) -> Response:
+	"""Capture one camera frame.
+
+	Returns a single JPEG taken after the request arrived, at the stream's resolution. Use this
+	instead of opening the MJPEG stream for one picture: a robot camera answers from its running
+	feed in well under a second. Unknown IDs return `404`; a camera that delivers no picture
+	returns `503`. A user token may be sent through `?token=` for image clients.
+	"""
+	try:
+		jpeg = await capture_snapshot_jpeg(camera_id)
+	except ValueError as e:
+		logger.info("camera_not_found", camera_id=camera_id)
+		raise api_error(status.HTTP_404_NOT_FOUND, "camera_not_found", "") from e
+
+	if jpeg is None:
+		logger.warning("camera_snapshot_unavailable", camera_id=camera_id)
+		raise api_error(status.HTTP_503_SERVICE_UNAVAILABLE, "camera_unavailable", "")
+
+	return Response(content=jpeg, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
+
+
+@router.get(
     "/{camera_id}",
     dependencies=[Depends(get_current_user_for_stream)],
     summary="Stream camera frames",
@@ -197,6 +230,9 @@ async def stream_camera(
 		) from e
 
 	try:
+		if isinstance(manager, ToolCameraStreamManager):
+			# The first frame comes from the running feed instead of waiting for the worker.
+			await manager.prime_mjpeg_frame(MJPEG_PRIME_TIMEOUT_SECONDS)
 		is_delivering_frames = await manager.wait_for_fresh_frame(manager.first_frame_timeout)
 	except BaseException:
 		await stop_camera_stream_by_id(camera_id)
