@@ -2,12 +2,12 @@
 
 import json
 from types import MethodType, SimpleNamespace
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from fastapi import HTTPException
 from openshelf_os.common import OperatingMode
-from openshelf_os.robot.commands import RetrieveItemCommand
+from openshelf_os.robot.commands import RetrieveItemCommand, StoreItemCommand
 from openshelf_os.robot.core import Robot
 from openshelf_os.storage import (
     CalibrationCoordinate,
@@ -17,13 +17,14 @@ from openshelf_os.storage import (
     Dimensions,
     Shelf,
     StorageGrid,
+    StorageModuleCellLocation,
     StorageModuleSide,
 )
 from openshelf_os_server import settings
 from openshelf_os_server.core import robot as robot_core
 from openshelf_os_server.core import robot_events, storage_layout
 from openshelf_os_server.core.bin_storage import BinStorageService, unavailable_cell_locations
-from openshelf_os_server.core.cell_states import ensure_cell_state
+from openshelf_os_server.core.cell_states import ensure_cell_state, mark_positions_current
 from openshelf_os_server.core.import_jobs import ImportJobService
 from openshelf_os_server.core.laser_auto_calibration import LaserAutoCalibrationScope
 from openshelf_os_server.core.mock_robot import MockRobotRuntime
@@ -63,6 +64,8 @@ class FakeWorker:
         self.commands: list = []
         self.events: list = []
         self.is_io_box_occupied = False
+        self.is_scale_readable = True
+        self.is_tray_in_io_box = False
         self._robot = SimpleNamespace(
             _grid=grid, _demo_cell_map=None, _logger=MagicMock(), _reserved_cell_locations=set()
         )
@@ -81,7 +84,16 @@ class FakeWorker:
         return False
 
     def get_cached_scale_status(self):
-        return SimpleNamespace(occupied=self.is_io_box_occupied)
+        return SimpleNamespace(occupied=self.is_io_box_occupied) if self.is_scale_readable else None
+
+    async def get_scale_data(self):
+        raise RuntimeError("Could not read the scale")
+
+    def io_box_holds_tray(self) -> bool:
+        return self.is_tray_in_io_box
+
+    def get_scanner_status(self) -> dict:
+        return {"connected": True, "enabled": True}
 
     def get_cached_scale_status_age_s(self) -> float:
         return 0.1
@@ -125,6 +137,9 @@ def grid_path(tmp_path, monkeypatch):
     config_path.write_text(json.dumps(config))
     monkeypatch.setattr(settings, "CONFIG_PATH", config_path)
     settings.clear_config_cache()
+    monkeypatch.setattr(
+        storage_layout, "_configured_taught_status", lambda *_: SimpleNamespace(xy_taught=True)
+    )
     yield path
     settings.clear_config_cache()
 
@@ -152,7 +167,6 @@ async def convert(client, cell_idx: int, **changes):
         "location": at(cell_idx),
         "target": "single",
         "dimensions": SIZE,
-        "same_outer_size": True,
         "new_tray": "home",
         **changes,
     }
@@ -187,28 +201,34 @@ async def finish(worker: FakeWorker, message: str = "success", **extra) -> None:
     )
 
 
-async def test_a_cell_marked_occupied_takes_no_item_until_it_is_available_again(client, worker) -> None:
-    for cell_idx, status in ((0, "occupied"), (1, "maintenance")):
+async def test_a_cell_out_of_service_takes_no_item_until_it_is_available_again(client, worker) -> None:
+    for cell_idx, status in ((0, "disabled"), (1, "maintenance")):
         response = await client.put(
             "/api/storage-layout/cells", json={"location": at(cell_idx), "status": status, "note": " Broken "}
         )
         assert response.status_code == 200, response.text
 
     cell = await layout_cell(client, 0)
-    assert (cell["status"], cell["block"], cell["note"]) == ("occupied", "manual", "Broken")
+    assert (cell["status"], cell["note"]) == ("disabled", "Broken")
     item = CellItem(dimensions=Dimensions(width=10, height=10, length=10))
     robot = worker._robot
     slot = robot._grid.find_best_slot_for_item(item, excluded_locations=robot._reserved_cell_locations)
     assert (slot.shelf_idx, slot.cell_idx) not in {(0, 0), (0, 1)}
-    async with AsyncSessionLocal() as session:
-        assert key(0) in await unavailable_cell_locations(session)
 
     response = await client.put("/api/storage-layout/cells", json={"location": at(0), "status": "available"})
     assert response.status_code == 200
     cell = await layout_cell(client, 0)
     # The request named no note, so the note stays.
-    assert (cell["status"], cell["block"], cell["note"]) == ("available", None, "Broken")
-    assert key(0) not in robot._reserved_cell_locations
+    assert (cell["status"], cell["note"]) == ("available", "Broken")
+
+    # Only an item makes a cell occupied; without one it would be out of service under another name.
+    occupied = {"location": at(0), "status": "occupied"}
+    assert code(await client.put("/api/storage-layout/cells", json=occupied)) == "cell_holds_no_item"
+    await add_item("ITEM-1", 0)
+    for status in ("maintenance", "occupied"):
+        response = await client.put("/api/storage-layout/cells", json={**occupied, "status": status})
+        assert response.status_code == 200, response.text
+        assert (await layout_cell(client, 0))["status"] == status
 
 
 async def test_an_item_taken_out_by_hand_is_outside_and_its_record_stays(client, worker) -> None:
@@ -246,7 +266,10 @@ async def test_a_tray_goes_out_and_back_without_becoming_inventory(client, worke
     assert (await layout_cell(client, 0))["block"] == "tray_out"
 
     assert code(await client.post("/api/storage-layout/tray-moves", json=back)) == "io_box_empty"
-    worker.is_io_box_occupied = True
+    # With the scale offline the operator's word counts, but only when it was given.
+    worker.is_scale_readable = False
+    unconfirmed = {**back, "placement_confirmed": False}
+    assert code(await client.post("/api/storage-layout/tray-moves", json=unconfirmed)) == "io_box_empty"
     assert (await client.post("/api/storage-layout/tray-moves", json=back)).status_code == 200
     await finish(worker)
     assert (await layout_cell(client, 0))["block"] is None
@@ -256,7 +279,7 @@ async def test_a_tray_goes_out_and_back_without_becoming_inventory(client, worke
 
 
 @pytest.mark.parametrize(
-    ("fault", "block"), [("io_box_occupied", None), ("motor_timeout", "tray_out")]
+    ("fault", "block"), [("io_box_occupied", None), ("fridge_off", None), ("motor_timeout", "tray_out")]
 )
 async def test_a_failed_delivery_frees_the_cell_only_when_the_tray_never_left(
     client, worker, fault: str, block: str | None
@@ -269,6 +292,82 @@ async def test_a_failed_delivery_frees_the_cell_only_when_the_tray_never_left(
     assert (await layout_cell(client, 0))["block"] == block
 
 
+async def test_a_tray_is_delivered_with_its_item_which_is_then_outside(client, worker) -> None:
+    item_id = await add_item("ITEM-1", 0)
+    worker._robot._grid.store_item(
+        StorageModuleCellLocation(**at(0)), CellItem(dimensions=Dimensions(width=10, height=10, length=10))
+    )
+    body = {"location": at(0), "direction": "deliver"}
+
+    async def deliver(message: str, **extra) -> dict:
+        assert (await client.post("/api/storage-layout/tray-moves", json=body)).status_code == 200
+        await finish(worker, message, **extra)
+        return await layout_cell(client, 0)
+
+    # A tray that did not arrive may still be on its shelf, and its item with it.
+    cell = await deliver("failed", fault_code="io_box_occupied")
+    assert (cell["block"], cell["item"]["barcode"]) == (None, "ITEM-1")
+    cell = await deliver("failed", fault_code="motor_timeout")
+    assert (cell["block"], cell["item"]["barcode"]) == ("tray_out", "ITEM-1")
+    worker.get_safety_status = lambda: {"bypassed": True}
+    async with AsyncSessionLocal() as session:
+        with pytest.raises(HTTPException) as refused:
+            await robot_router._check_retrieve_admission(
+                RetrieveItemCommand(barcode="ITEM-1", location=at(0)),
+                worker,
+                SimpleNamespace(id=1, role=SimpleNamespace(name="admin")),
+                session,
+            )
+        assert refused.value.detail["code"] == "cell_tray_out"
+    await storage_layout.record_trays_found(FRONT, 0, 0)
+
+    cell = await deliver("success", weight=512.0)
+    assert (cell["block"], cell["item"], cell["status"]) == ("tray_out", None, "available")
+    async with AsyncSessionLocal() as session:
+        item = await session.get(Item, item_id)
+        # The scale read the tray and the item together.
+        assert item is not None and item.weight is None
+        assert await session.scalar(select(func.count()).select_from(Item)) == 1
+
+
+async def test_an_item_is_not_stored_while_its_old_tray_is_still_in_the_io_box(client, worker) -> None:
+    await add_item("ITEM-1")
+    command = StoreItemCommand(item={"barcode": "ITEM-1"})
+    admin = SimpleNamespace(id=1)
+    worker.is_tray_in_io_box = True
+    async with AsyncSessionLocal() as session:
+        with pytest.raises(HTTPException) as refused:
+            await robot_router._prepare_store_command(command, worker, admin, session)
+        assert refused.value.detail["code"] == "io_box_holds_tray"
+        worker.is_tray_in_io_box = False
+        await robot_router._prepare_store_command(command, worker, admin, session)
+
+
+async def test_a_move_whose_result_cannot_be_recorded_ends_as_failed(client, worker, monkeypatch) -> None:
+    body = {"location": at(0), "direction": "deliver"}
+    started = (await client.post("/api/storage-layout/tray-moves", json=body)).json()
+    with monkeypatch.context() as patched:
+        patched.setattr(storage_layout, "sync_robot_cell_locations", AsyncMock(side_effect=RuntimeError("disk full")))
+        with pytest.raises(RuntimeError, match="disk full"):
+            await finish(worker)
+    followed = (await client.get(f"/api/storage-layout/tray-moves/{started['request_id']}")).json()
+    assert (followed["state"], followed["error"]) == ("failed", "tray_move_interrupted")
+
+
+async def test_a_tray_stored_after_a_failed_delivery_goes_in_empty(client, worker) -> None:
+    await add_item("ITEM-1", 0)
+    body = {"location": at(0), "direction": "deliver"}
+    assert (await client.post("/api/storage-layout/tray-moves", json=body)).status_code == 200
+    await finish(worker, "failed", fault_code="motor_timeout")
+    worker.is_io_box_occupied = True
+    assert (
+        await client.post("/api/storage-layout/tray-moves", json={**body, "direction": "return"})
+    ).status_code == 200
+    await finish(worker)
+    cell = await layout_cell(client, 0)
+    assert (cell["block"], cell["item"]) == (None, None)
+
+
 async def test_a_tray_move_lost_to_a_restart_leaves_the_cell_blocked(client, worker) -> None:
     body = {"location": at(0), "direction": "deliver"}
     started = (await client.post("/api/storage-layout/tray-moves", json=body)).json()
@@ -278,6 +377,41 @@ async def test_a_tray_move_lost_to_a_restart_leaves_the_cell_blocked(client, wor
     followed = await client.get(f"/api/storage-layout/tray-moves/{started['request_id']}")
     assert followed.status_code == 404
     assert (await layout_cell(client, 0))["block"] == "tray_out"
+    assert await interrupted_cells(client) == [at(0)]
+    # The robot starts stopped and without homing, so that the operator is asked about the tray.
+    assert await robot_core._has_active_bin_workflow() is True
+    assert await robot_core._interrupted_bin_crash_reason() is not None
+    assert await robot_core._is_any_tray_out() is True
+
+    assert (await client.post("/api/storage/bin-workflows/interrupted/recover")).status_code == 200
+    assert await robot_core._has_active_bin_workflow() is False
+    assert await robot_core._interrupted_bin_crash_reason() is None
+    assert await robot_core._is_any_tray_out() is False
+
+
+async def interrupted_cells(client) -> list[dict]:
+    response = await client.get("/api/storage/bin-workflows/interrupted")
+    assert response.status_code == 200, response.text
+    return response.json()["empty_tray_cells"]
+
+
+async def test_a_tray_put_back_after_a_crash_is_home_once_the_operator_confirms_it(client, worker) -> None:
+    for cell_idx, fault in ((0, "motor_timeout"), (1, "execution_error")):
+        body = {"location": at(cell_idx), "direction": "deliver"}
+        assert (await client.post("/api/storage-layout/tray-moves", json=body)).status_code == 200
+        # The stop is on screen before the move has its result; until then nothing is put back.
+        assert await interrupted_cells(client) == [at(cell_idx)]
+        assert (await client.post("/api/storage/bin-workflows/interrupted/recover")).status_code == 200
+        assert (await layout_cell(client, cell_idx))["block"] == "tray_out"
+        await finish(worker, "failed", code=fault)
+    # Only the crash asks the operator to put the tray on its shelf.
+    assert await interrupted_cells(client) == [at(1)]
+
+    recovered = await client.post("/api/storage/bin-workflows/interrupted/recover")
+    assert recovered.status_code == 200, recovered.text
+    assert [(await layout_cell(client, index))["block"] for index in (0, 1)] == ["tray_out", None]
+    assert key(1) not in worker._robot._reserved_cell_locations
+    assert await interrupted_cells(client) == []
 
 
 async def test_a_layout_change_waits_for_the_robot(client, worker) -> None:
@@ -322,8 +456,8 @@ async def test_a_new_bin_and_its_end_release_the_items_and_free_barcode_and_cell
         assert [row.active for row in rows] == [False, True]
 
 
-async def test_another_outside_size_keeps_the_robot_off_the_whole_shelf(client, worker, grid_path) -> None:
-    response = await convert(client, 1, dimensions={**SIZE, "width": 110.0}, same_outer_size=False)
+async def test_another_width_keeps_the_robot_off_the_whole_shelf(client, worker, grid_path) -> None:
+    response = await convert(client, 1, dimensions={**SIZE, "width": 110.0})
     assert response.status_code == 200, response.text
     saved = StorageGrid.load_from_file(str(grid_path)).front_module[0].cells[1]
     assert saved.dimensions.width == 110.0
@@ -386,9 +520,11 @@ async def test_a_corrected_size_keeps_the_contents_and_stales_the_shelf(client, 
         session.add(StorageBinItem(bin_id=bin_id, item_id=item_id))
         await session.commit()
 
-    # The size it already has changes nothing.
-    assert (await resize(client, 0)).status_code == 200
-    assert worker._robot._stale_cell_locations == set()
+    # Neither the size it already has nor another height or length moves the holes the robot grips.
+    for change in ({}, {"height": 90.0, "length": 90.0}):
+        assert (await resize(client, 0, **change)).status_code == 200
+        assert worker._robot._stale_cell_locations == set()
+    assert (await layout_cell(client, 0))["dimensions"] == {"width": 80.0, "height": 90.0, "length": 90.0}
 
     for cell_idx in (0, 1):
         response = await resize(client, cell_idx, width=90.0)
@@ -405,6 +541,46 @@ async def test_a_corrected_size_keeps_the_contents_and_stales_the_shelf(client, 
         # The startup sync finds nothing to change in a loaded bin.
         await BinStorageService(session).sync_config()
         assert (await ensure_cell_state(session, key(2))).expected_shift_mm == 20.0
+
+
+async def test_a_size_that_could_never_be_recalibrated_is_refused(client, worker, monkeypatch) -> None:
+    async def refusals() -> set[str]:
+        wide = {**SIZE, "width": 90.0}
+        both = {"location": at(0), "status": "disabled", "dimensions": wide}
+        return {
+            code(await client.put("/api/storage-layout/cells", json=both)),
+            code(await convert(client, 0, dimensions=wide)),
+            code(await convert(client, 0, dimensions=wide, dry_run=True)),
+        }
+
+    with monkeypatch.context() as patch:
+        patch.setattr(storage_layout, "_configured_taught_status", lambda *_: SimpleNamespace(xy_taught=False))
+        assert await refusals() == {"side_not_calibrated"}
+        # Another tray of the same width moves nothing.
+        assert (await convert(client, 0, dimensions={**SIZE, "height": 90.0})).status_code == 200
+
+    # A neighbour that was never taught would fail every scan of the shelf.
+    untaught = worker._robot._grid.front_module[0].cells[2]
+    untaught.calibration_point = CalibrationCoordinate(x=0.0, y=0.0, z_offset=0.0)
+    assert await refusals() == {"shelf_not_set_up"}
+    cell = await layout_cell(client, 0)
+    assert (cell["status"], cell["dimensions"]["width"], cell["position_stale"]) == ("available", 80.0, False)
+
+
+async def test_a_change_the_robot_or_the_items_could_not_use_is_refused(client, worker) -> None:
+    narrow = {**SIZE, "width": 2.0}
+    assert code(await convert(client, 0, target="bin", **BIN, dimensions=narrow)) == "bin_compartments_too_small"
+    assert (await convert(client, 0, target="bin", **BIN)).status_code == 200
+    assert code(await resize(client, 0, width=2.0)) == "bin_compartments_too_small"
+    assert (await layout_cell(client, 0))["dimensions"] == SIZE
+
+    label = {**BIN, "barcode": storage_layout.EMPTY_TRAY_BARCODE}
+    assert code(await convert(client, 1, target="bin", **label)) == "bin_barcode_in_use"
+
+    untaught = worker._robot._grid.front_module[0].cells[1]
+    untaught.calibration_point = CalibrationCoordinate(x=0.0, y=0.0, z_offset=0.0)
+    never_taught = await convert(client, 1, target="bin", **{**BIN, "barcode": "BIN-2"})
+    assert code(never_taught) == "shelf_not_set_up"
 
 
 async def test_a_resize_cut_short_or_refused_leaves_one_size_everywhere(
@@ -464,7 +640,7 @@ async def test_bins_and_imports_leave_cells_out_of_service_alone(client, worker)
         for shelf_idx in range(2):
             for cell_idx in range(3):
                 state = await ensure_cell_state(session, key(cell_idx, shelf_idx))
-                state.block, state.position_stale = (None, True) if shelf_idx else ("manual", False)
+                state.block, state.position_stale = (None, True) if shelf_idx else ("tray_out", False)
         await session.commit()
         assert await ImportJobService(session).free_cell_fits(small) is False
 
@@ -487,12 +663,17 @@ async def test_mock_mode_shows_the_machines_own_grid(client, grid_path, monkeypa
     monkeypatch.setattr(storage_layout, "get_mock_robot_runtime", lambda: runtime)
     body = (await client.get("/api/storage-layout/cells")).json()
     assert len(body["cells"]) == 6
-    status = {"location": at(0), "status": "occupied"}
-    assert (await client.put("/api/storage-layout/cells", json=status)).status_code == 200
+    tray_out = {"location": at(0), "object": "tray", "direction": "out"}
+    assert (await client.post("/api/storage-layout/cells/hand-move", json=tray_out)).status_code == 200
     async with AsyncSessionLocal() as session:
         blocked = await unavailable_cell_locations(session)
     item = CellItem(dimensions=Dimensions(width=10, height=10, length=10))
     assert MockRobotRuntime._store_location(None, blocked, item) != key(0)
+    await add_item("ITEM-1", 1)
+    body = {"location": at(1), "direction": "deliver"}
+    assert (await client.post("/api/storage-layout/tray-moves", json=body)).status_code == 200
+    cell = await layout_cell(client, 1)
+    assert (cell["block"], cell["item"]) == ("tray_out", None)
 
 
 async def test_calibration_waits_until_the_layout_allows_it(client, worker, monkeypatch) -> None:
@@ -516,17 +697,38 @@ async def test_calibration_waits_until_the_layout_allows_it(client, worker, monk
         assert await refusal(**scope) is None
 
     assert (
-        await convert(client, 1, target="bin", same_outer_size=False, new_tray="outside", **BIN)
+        await convert(client, 1, target="bin", dimensions={**SIZE, "width": 90.0}, new_tray="outside", **BIN)
     ).status_code == 200
     assert await refusal(**shelf) == "shelf_incomplete"
     assert await refusal(**cell) == "cell_needs_recalibration"
     assert await refusal("side") == await refusal("all") == "side_layout_unfinished"
+    # Trays the operator put back count only once the scan found them.
+    tray_out = {"location": at(2), "object": "tray", "direction": "out"}
+    assert (await client.post("/api/storage-layout/cells/hand-move", json=tray_out)).status_code == 200
+    assert await refusal(**shelf, trays_returned=True) is None
+    assert (await layout_cell(client, 1))["bin"]["status"] == "outside"
+    await storage_layout.record_trays_found(FRONT, 0)
+    assert (await layout_cell(client, 1))["bin"]["status"] == "at_home"
+    assert (await layout_cell(client, 2))["block"] is None
     # The other shelf of that side is unaffected.
     assert await refusal(**{**shelf, "shelf_idx": 1}) is None
 
-    back = {"location": at(1), "object": "tray", "direction": "in"}
-    assert (await client.post("/api/storage-layout/cells/hand-move", json=back)).status_code == 200
     assert await refusal(**shelf) is None
+
+    # One cell: only its own tray has to be there, and only that one is recorded as back.
+    for tray in (at(1), at(2)):
+        moved = await client.post("/api/storage-layout/cells/hand-move", json={**tray_out, "location": tray})
+        assert moved.status_code == 200, moved.text
+    async with AsyncSessionLocal() as session:
+        await mark_positions_current(session, [key(index) for index in range(3)])
+    assert await refusal(**cell) == "cell_tray_out"
+    assert await refusal(**{**cell, "cell_idx": 0}) is None
+    assert await refusal(**cell, trays_returned=True) is None
+    await storage_layout.record_trays_found(FRONT, 0, 1)
+    assert (await layout_cell(client, 1))["bin"]["status"] == "at_home"
+    assert (await layout_cell(client, 2))["block"] == "tray_out"
+    await storage_layout.record_trays_found(FRONT, 0, 2)
+
     worker.is_io_box_occupied = True
     assert await refusal(**shelf) == "io_box_occupied"
     worker.is_io_box_occupied = False

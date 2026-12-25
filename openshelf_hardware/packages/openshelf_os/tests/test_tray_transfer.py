@@ -13,6 +13,7 @@ from openshelf_os.common import AxisCoordinate
 from openshelf_os.config.models import MotionInvariants
 from openshelf_os.exceptions import GripperError, GripVerificationError
 from openshelf_os.robot.core import Robot
+from openshelf_os.scale_manager import ScaleManager
 from openshelf_os.tool import Tool, require_grip, require_release
 
 
@@ -44,6 +45,7 @@ def build_robot():
     operations.attach_mock(tool._gs.open, 'grip')
     robot._tool = tool
     robot._io = io
+    io.scale = ScaleManager(Mock())
     return robot, operations
 
 
@@ -84,6 +86,16 @@ async def test_tray_cycle_homes_a_pending_door_before_any_motion(cycle):
     await getattr(robot, cycle)(AxisCoordinate(10, 20))
     hardware_calls = [c for c in ops.mock_calls if c[0] != 'get_param']
     assert hardware_calls[0] == call.ensure_door_homed()
+
+
+@pytest.mark.asyncio
+async def test_the_io_box_holds_a_delivered_tray_until_the_robot_collects_it():
+    robot, _ = build_robot()
+    robot._tool._gs.close.return_value = GripState(0xF1, 0, 0xFD, 0)
+    await robot.deliver_tray(AxisCoordinate(10, 20))
+    assert robot.scale_manager.holds_tray is True
+    await robot.return_tray(AxisCoordinate(10, 20))
+    assert robot.scale_manager.holds_tray is False
 
 
 TOUCHING = GripState(0x71, 0, 0x90, 0x40)
@@ -141,6 +153,7 @@ async def test_deliver_tray_stops_in_the_io_box_when_the_release_leaves_contact(
     assert raised.value.failure_code == GRIP_RELEASE_FAILED_CODE
     robot._tool.retract_empty.assert_not_awaited()
     assert call.close_door() not in ops.mock_calls
+    assert robot.scale_manager.holds_tray is True
 
 
 @pytest.mark.asyncio

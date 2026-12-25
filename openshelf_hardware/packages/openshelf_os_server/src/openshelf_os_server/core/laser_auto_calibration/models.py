@@ -103,6 +103,8 @@ class LaserAutoCalibrationScope(BaseModel):
     hold_y_enabled: bool = True
     # Shelf and cell runs only: save the result only when every tray was found near its place.
     expect_all: bool = False
+    # Such a run also takes the trays recorded as out for returned once it found every tray.
+    trays_returned: bool = False
 
 
 class LaserAutoCalibrationError(BaseModel):

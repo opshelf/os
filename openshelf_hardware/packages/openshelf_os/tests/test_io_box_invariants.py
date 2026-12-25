@@ -240,16 +240,16 @@ async def test_dequeue_refuses_a_retrieve_it_cannot_weigh_where_the_io_box_check
             admission_generation=0,
             command_id=None,
         )
-        assert await worker._io_box_refusal_before_retrieve(operation) == (
+        assert await worker._io_box_refusal_before_move(operation) == (
             "scale_unreadable",
             "Could not read the scale. Check its cable.",
         )
         robot._tool.motion_invariants = MotionInvariants(io_box_clear_before_extend="shadow")
-        assert await worker._io_box_refusal_before_retrieve(operation) is None
+        assert await worker._io_box_refusal_before_move(operation) is None
 
         robot._tool.motion_invariants = MotionInvariants(io_box_clear_before_extend="enforce")
         robot.scale_manager = DisabledScaleManager()
-        assert await worker._io_box_refusal_before_retrieve(operation) is None
+        assert await worker._io_box_refusal_before_move(operation) is None
     finally:
         RobotWorker._instance = None
 

@@ -252,3 +252,23 @@ async def test_zero_if_empty_never_zeroes_during_a_calibration():
 
     finish.set()
     await calibration
+
+
+# ---------------------------------------------------------------- #
+#  Whole trays
+# ---------------------------------------------------------------- #
+
+
+@pytest.mark.asyncio
+async def test_a_left_tray_is_gone_once_the_scale_reads_empty(clock):
+    manager, _ = _manager(
+        [_reading(900.0), _reading(0.0, stable=False), _reading(20.0), RuntimeError("down"), _reading(0.0), _reading(20.0)]
+    )
+    manager.set_tray_left(True)
+    held = []
+    for _ in range(6):
+        await manager._refresh_status()
+        held.append((manager.holds_tray, manager.status.holds_tray))
+
+    # The tray swapped for an item between two readings still counts; an unread box is for the operator.
+    assert held == [(True, True), (True, True), (True, True), (False, False), (False, False), (False, False)]

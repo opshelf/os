@@ -833,6 +833,36 @@ async def test_an_ordinary_return_refuses_a_tray_the_import_still_returns(mock_m
     assert refused.json()["detail"]["message"] == "This bin is in use by an import. Finish it on the import screen."
 
 
+@pytest.mark.anyio
+async def test_the_operator_can_confirm_the_tray_while_the_scale_does_not_answer(mock_mode, trays, client, monkeypatch):
+    job_id = await create([row("Vial", small=True)])
+    async with AsyncSessionLocal() as db:
+        service = ImportJobService(db)
+        job = await service.get(job_id)
+        workflow = await service.start_tray(job, None)
+        await BinStorageService(db).transition(workflow, "awaiting_operator")
+        await service.place_in_tray(job, (await units(job_id))[0].id, 30)
+    worker = MagicMock(
+        enqueue_command=AsyncMock(),
+        publish_event=AsyncMock(),
+        refresh_tray_on_tool=AsyncMock(return_value=False),
+        get_scale_data=AsyncMock(side_effect=RuntimeError("Could not read the scale")),
+        scale_enabled=True,
+        _current_command=None,
+        _queued_commands=[],
+    )
+    worker.get_cached_scale_status.return_value = None
+    worker.needs_reset.return_value = False
+    monkeypatch.setattr(robot_module, "robot_worker", worker)
+    monkeypatch.setattr(import_jobs_router, "is_mock_mode", lambda: False)
+
+    refused = await client.post(f"/api/import-jobs/{job_id}/tray/return")
+    assert refused.status_code == 409 and refused.json()["detail"]["code"] == "bin_place_for_return"
+    confirmed = await client.post(f"/api/import-jobs/{job_id}/tray/return", json={"placement_confirmed": True})
+    assert confirmed.status_code == 200, confirmed.text
+    worker.enqueue_command.assert_awaited_once()
+
+
 async def start_robot_worker(monkeypatch):
     """Run the real startup against the real database with the hardware stubbed; returns the worker."""
     robot = MagicMock()

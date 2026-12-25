@@ -30,6 +30,7 @@ from openshelf_os.exceptions import (
     GRIP_RELEASE_FAILED_CODE,
     TRAY_LEFT_ON_TOOL_CODE,
 )
+from openshelf_os.faults import CELL_NEEDS_RECALIBRATION_CODE, FRIDGE_OFF_CODE
 from openshelf_os.robot.commands import DeliverTrayCommand, ReturnTrayCommand
 
 
@@ -113,8 +114,10 @@ RESTART_INTERRUPTED_CODE = "command_interrupted"
 # never started either; a return refused the same way still has its tray in the IO box, so it is
 # not in this class. The same holds for a command discarded behind a failed scheduled home.
 HOME_REQUIRED_CODE = "home_required"
-TRAY_NEVER_LEFT_CODES = {GRIP_PICK_FAILED_CODE, TRAY_ON_TOOL_CODE, EMERGENCY_STOP_CODE, HOME_REQUIRED_CODE}
-REFUSED_BEFORE_START_CODES = {TRAY_ON_TOOL_CODE, EMERGENCY_STOP_CODE, HOME_REQUIRED_CODE}
+# The robot's own refusals of a cell. They arrive as the cause (`fault_code`) of a failed command.
+CELL_REFUSED_CODES = {CELL_NEEDS_RECALIBRATION_CODE, FRIDGE_OFF_CODE}
+REFUSED_BEFORE_START_CODES = {TRAY_ON_TOOL_CODE, EMERGENCY_STOP_CODE, HOME_REQUIRED_CODE} | CELL_REFUSED_CODES
+TRAY_NEVER_LEFT_CODES = {GRIP_PICK_FAILED_CODE} | REFUSED_BEFORE_START_CODES
 
 logger = logging.getLogger(__name__)
 
@@ -145,8 +148,8 @@ async def ensure_worker_queue_empty_for_bin_start(worker: RobotWorker) -> None:
 async def is_io_box_occupied(worker: RobotWorker) -> bool | None:
     """Read IO-box occupancy using the cached scale status when available.
 
-    None when the machine has no scale: nothing can read the box, so the operator confirms
-    the bin is in it in the UI. A scale that exists but fails to read counts as empty.
+    None when nothing can read the box, because the machine has no scale or its scale does not
+    answer: only the operator can say what is in it.
     """
     cached = worker.get_cached_scale_status()
     if cached is None and worker.scale_enabled is False:
@@ -166,12 +169,23 @@ async def is_io_box_occupied(worker: RobotWorker) -> bool | None:
     try:
         weight = (await worker.get_scale_data()).absolute_weight
     except Exception as exc:
-        logger.warning("Scale read failed during IO box check; treating as empty: %s", exc, exc_info=exc)
+        logger.warning("Scale read failed during IO box check: %s", exc, exc_info=exc)
         log_io_box_guard(logger, "bin", "read_failed")
-        return False
+        return None
     occupied = weight > SCALE_OCCUPIED_THRESHOLD_GRAMS
     log_io_box_guard(logger, "bin", "occupied" if occupied else "empty", weight_grams=weight)
     return occupied
+
+
+async def ensure_bin_in_io_box(worker: RobotWorker, placement_confirmed: bool = False) -> None:
+    """Refuse a return with no bin in the IO box.
+
+    On a machine without a scale the UI asks the operator before it sends the request. A scale that
+    does not answer needs that confirmation in the request.
+    """
+    occupied = await is_io_box_occupied(worker)
+    if occupied is False or (occupied is None and worker.scale_enabled and placement_confirmed is False):
+        raise BinWorkflowConflict("bin_place_for_return")
 
 
 def ensure_worker_homed_for_bin_motion(worker: RobotWorker) -> None:
@@ -710,6 +724,14 @@ class BinStorageService:
     @staticmethod
     def _compartment_span(inside: float, count: int) -> float:
         return max(0.0, (inside - (count - 1) * TRAY_DIVIDER_THICKNESS_MM) / count)
+
+    @classmethod
+    def has_usable_compartments(cls, inside: dict[str, float], layout: Optional[dict[str, int]]) -> bool:
+        """Whether the dividers leave room for an item."""
+        return layout is None or (
+            cls._compartment_span(inside["width"], layout["columns"]) > 0
+            and cls._compartment_span(inside["length"], layout["rows"]) > 0
+        )
 
     @classmethod
     def _compartment_dimensions(cls, bin_row: StorageBin) -> dict[str, float]:
@@ -1999,7 +2021,8 @@ class BinStorageService:
         if payload.get("command") != expected:
             return False
         if payload.get("message") != "success":
-            code = payload.get("code")
+            cause = payload.get("fault_code")
+            code = cause if cause in CELL_REFUSED_CODES else payload.get("code")
             error = str(payload.get("error") or "Bin motion failed")
             if code in TRAY_NEVER_LEFT_CODES and (
                 code not in REFUSED_BEFORE_START_CODES or workflow.state == "retrieving_bin"

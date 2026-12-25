@@ -876,6 +876,7 @@ class ApplyRunnerMixin:
         shelf_idx: int,
         *,
         expect_all: bool = False,
+        trays_returned: bool = False,
     ) -> None:
         await self._update_snapshot(
             state="applying",
@@ -944,8 +945,14 @@ class ApplyRunnerMixin:
             layout_kept = _keep_rescanned_sizes(cells_before, cells_after, hidden)
 
         rescanned.save()
+        # First, so that a failure leaves the shelf blocked rather than in use at its old positions.
+        await _install_applied_grid(worker, grid_path)
 
         if found == expected:
+            if trays_returned is True:
+                from openshelf_os_server.core.storage_layout import record_trays_found  # noqa: PLC0415 (imports this package)
+
+                await record_trays_found(side.value, int(shelf_idx))
             async with AsyncSessionLocal() as session:
                 await mark_positions_current(
                     session, [(side.value, int(shelf_idx), int(cell.cell_idx)) for cell in cells_after]
@@ -964,7 +971,6 @@ class ApplyRunnerMixin:
             before=points_before,
             after=_shelf_cell_points(rescanned, side, shelf_idx),
         )
-        await _install_applied_grid(worker, grid_path)
 
     async def _persist_single_cell_result(
         self,
@@ -975,6 +981,7 @@ class ApplyRunnerMixin:
         candidate: laser_module.GapCandidateRegion,
         *,
         expect_all: bool = False,
+        trays_returned: bool = False,
     ) -> None:
         await self._update_snapshot(
             state="applying",
@@ -1021,6 +1028,13 @@ class ApplyRunnerMixin:
         # One cell that stayed within the margin keeps its size.
         _keep_rescanned_sizes(cells_before, rescanned, set())
         grid.save()
+        # First, so that a failure leaves the cell blocked rather than in use at its old position.
+        await _install_applied_grid(worker, grid_path)
+        if trays_returned is True:
+            from openshelf_os_server.core.storage_layout import record_trays_found  # noqa: PLC0415 (imports this package)
+
+            await record_trays_found(side.value, int(target.shelf_idx), int(target.cell_idx))
+            await _sync_reserved_bin_homes(worker)
         await self._update_snapshot(
             rescan=LaserAutoCalibrationRescan(accepted=True, found=1, expected=1, max_shift_mm=max_shift_mm)
         )
@@ -1031,4 +1045,3 @@ class ApplyRunnerMixin:
             before=points_before,
             after=_shelf_cell_points(grid, side, target.shelf_idx),
         )
-        await _install_applied_grid(worker, grid_path)

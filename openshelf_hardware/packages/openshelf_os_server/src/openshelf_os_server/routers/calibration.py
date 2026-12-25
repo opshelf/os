@@ -1092,6 +1092,7 @@ async def stream_laser_auto_calibration(
 	include_gripper_calibration: bool | None = None,
 	hold_y_enabled: bool | None = None,
 	expect_all: bool = False,
+	trays_returned: bool = False,
 	subscribe_only: bool = False,
 ) -> EventSourceResponse:
 	"""Start or observe automatic laser calibration.
@@ -1123,10 +1124,11 @@ async def stream_laser_auto_calibration(
 	when the side has none.
 
 	`expect_all=true` (shelf and cell runs) saves the result only when every stored tray was found
-	near its place, and keeps their sizes; the snapshot's `rescan` says what was found. A shelf
-	run then needs every tray and bin of the shelf in place. Returns `409` when the layout does
+	near its place, and keeps their sizes; the snapshot's `rescan` says what was found. The
+	run then needs every tray and bin in its scope in place; `trays_returned=true` says that those
+	recorded as out were put back, which is recorded once the scan found them. Returns `409` when the layout does
 	not allow the run: a side run while one of its shelves needs recalibration or a tray is out, a
-	cell run on such a cell.
+	cell run on a cell that needs recalibration.
 	"""
 	requested_scope = _build_laser_auto_calibration_scope(
 		side,
@@ -1138,6 +1140,7 @@ async def stream_laser_auto_calibration(
 	).model_copy(
 		update={
 			"hold_y_enabled": hold_y_enabled is not False,
+			"trays_returned": trays_returned and expect_all,
 		}
 	)
 	manager = get_laser_auto_calibration_manager()
@@ -1169,7 +1172,7 @@ async def stream_laser_auto_calibration(
 		snapshot = await manager.get_snapshot()
 
 		# Watching does not care how strictly the run judges its result.
-		ignored = {"expect_all"} if subscribe_only is True else set()
+		ignored = {"expect_all", "trays_returned"} if subscribe_only is True else set()
 		if snapshot.requested_scope.model_dump(exclude=ignored) != requested_scope.model_dump(exclude=ignored):
 			raise api_error(status.HTTP_409_CONFLICT, "laser_calibration_scope_conflict")
 

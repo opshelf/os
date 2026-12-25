@@ -394,6 +394,52 @@ async def test_a_cell_rescan_applies_the_stored_constants_to_a_hand_set_cell_and
     assert machine.config is config and len(machine.saved_versions) == 2
 
 
+async def test_a_cell_scan_that_finds_a_returned_tray_records_it_as_back(
+    machine: _Machine, seeded_db
+) -> None:
+    await _taught(machine)
+    front = laser_replay.SIDES["front"]
+    async with AsyncSessionLocal() as session:
+        await session.execute(delete(StorageCellState))
+        session.add(StorageCellState(side="front_module", shelf_idx=0, cell_idx=0, block="tray_out"))
+        await session.commit()
+    analysis = laser_replay.build_analysis(MACHINE, "front_dec10", machine.tmp_path)
+    _sync_patch_targets()
+
+    async def scan(shift_mm: float) -> None:
+        def move(*, grid, **_kwargs) -> None:
+            grid.front_module[0].cells[0].calibration_point.x += shift_mm
+
+        with (
+            patch(
+                f"{PACKAGE}.laser_module.find_detected_cell_for_candidate",
+                return_value=analysis.shelves[0].cells[0],
+            ),
+            patch(f"{PACKAGE}.laser_module.apply_single_cell_rescan", side_effect=move),
+        ):
+            await machine.manager._persist_single_cell_result(
+                machine.worker,
+                front,
+                analysis,
+                SimpleNamespace(shelf_idx=0, cell_idx=0),
+                MagicMock(),
+                expect_all=True,
+                trays_returned=True,
+            )
+
+    try:
+        # The hole of a neighbour is not this cell's tray.
+        with pytest.raises(ValueError, match="does not match the stored cells"):
+            await scan(60.0)
+        assert await _is_tray_out() is True
+        await scan(1.0)
+        assert await _is_tray_out() is False
+    finally:
+        async with AsyncSessionLocal() as session:
+            await session.execute(delete(StorageCellState))
+            await session.commit()
+
+
 async def test_a_shelf_rescan_stores_z_past_reach_at_the_limit_and_keeps_sizes(
     machine: _Machine,
 ) -> None:
@@ -432,7 +478,7 @@ async def test_a_shelf_rescan_stores_z_past_reach_at_the_limit_and_keeps_sizes(
 
 @pytest.fixture
 async def stale_shelf(seeded_db):
-    """Front shelf 0 after a tray 60mm wider went in at cell 1."""
+    """Front shelf 0 after a tray 60mm wider went in at cell 1 by hand, still recorded as out."""
     async with AsyncSessionLocal() as session:
         await session.execute(delete(StorageCellState))
         session.add_all(
@@ -442,6 +488,7 @@ async def stale_shelf(seeded_db):
                 cell_idx=cell_idx,
                 position_stale=True,
                 expected_shift_mm=60.0,
+                block="tray_out" if cell_idx == 1 else None,
             )
             for cell_idx in range(12)
         )
@@ -463,6 +510,12 @@ async def _stale_count() -> int:
         )
 
 
+async def _is_tray_out() -> bool:
+    async with AsyncSessionLocal() as session:
+        blocks = await session.scalars(select(StorageCellState.block))
+        return "tray_out" in blocks.all()
+
+
 async def _rescan_front_shelf(machine: _Machine, change) -> None:
     """An all-or-nothing run over the recorded shelf 0, its detected cells changed first."""
     analysis = laser_replay.build_analysis(MACHINE, "front_dec10", machine.tmp_path)
@@ -478,7 +531,21 @@ async def _rescan_front_shelf(machine: _Machine, change) -> None:
         analysis.model_copy(update={"shelves": [lowest]}),
         0,
         expect_all=True,
+        trays_returned=True,
     )
+
+
+async def test_a_shelf_stays_blocked_when_the_robot_does_not_get_its_new_positions(
+    machine: _Machine, stale_shelf
+) -> None:
+    await _taught(machine)
+    with (
+        patch.object(apply_runner, "_install_applied_grid", AsyncMock(side_effect=RuntimeError("read failed"))),
+        pytest.raises(RuntimeError, match="read failed"),
+    ):
+        await _rescan_front_shelf(machine, lambda cells: cells)
+    assert await _stale_count() == 12
+    assert await _is_tray_out() is True
 
 
 async def test_a_shelf_with_a_wider_tray_keeps_every_size_and_is_usable_again(
@@ -502,6 +569,7 @@ async def test_a_shelf_with_a_wider_tray_keeps_every_size_and_is_usable_again(
     assert rescan.accepted and rescan.found == rescan.expected == len(before)
     # Only the cells this shelf has were taught again.
     assert await _stale_count() == 12 - len(before)
+    assert await _is_tray_out() is False
 
 
 @pytest.mark.parametrize(
@@ -533,6 +601,7 @@ async def test_a_shelf_scan_that_misses_a_tray_changes_nothing(
     rescan = machine.manager._snapshot.rescan
     assert (rescan.accepted, rescan.reason) == (False, reason)
     assert await _stale_count() == 12
+    assert await _is_tray_out() is True
 
 
 def test_the_preflight_refuses_only_a_side_with_no_way_to_set_depth(

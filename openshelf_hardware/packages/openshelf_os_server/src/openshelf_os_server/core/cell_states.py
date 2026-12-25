@@ -18,7 +18,6 @@ logger = logging.getLogger(__name__)
 
 CellKey = tuple[str, int, int]
 
-BLOCK_MANUAL = "manual"
 BLOCK_TRAY_OUT = "tray_out"
 
 OUT_OF_SERVICE = (CellStatus.MAINTENANCE, CellStatus.DISABLED)
@@ -133,6 +132,15 @@ async def ensure_cell_position_current(session: AsyncSession, key: CellKey) -> N
         from openshelf_os_server.errors import api_error  # noqa: PLC0415
 
         raise api_error(409, "cell_needs_recalibration", "")
+
+
+async def ensure_cell_tray_home(session: AsyncSession, key: CellKey) -> None:
+    """Refuse to fetch an item whose tray is not on its shelf."""
+    state = await cell_state(session, key)
+    if state is not None and state.block == BLOCK_TRAY_OUT:
+        from openshelf_os_server.errors import api_error  # noqa: PLC0415
+
+        raise api_error(409, "cell_tray_out", "")
 
 
 async def mark_positions_current(session: AsyncSession, keys: Iterable[CellKey]) -> bool:

@@ -51,6 +51,7 @@ from openshelf_os.robot.commands import (
     InitializeCommand,
     RecoverCommand,
     RetrieveItemCommand,
+    ReturnTrayCommand,
     RobotCommands,
     StopCommand,
     StoreItemCommand,
@@ -147,6 +148,7 @@ CRASH_INCIDENT_ERROR_TYPES = frozenset({"HardwareFault", "GripVerification"})
 
 SCALE_PRE_RETRIEVE_READ_TIMEOUT_SECONDS = 2.0
 IO_BOX_OCCUPIED_ERROR = "The IO box is not empty. Take the item off the scale and wait for it to read empty."
+IO_BOX_HOLDS_TRAY_ERROR = "Empty the IO box first, then place only the item in it."
 SCALE_UNREADABLE_ERROR = "Could not read the scale. Check its cable."
 ESTOP_POLL_INTERVAL_SECONDS = 0.05
 ESTOP_UNAVAILABLE_REASON = "The emergency stop could not be read. Check the robot before continuing."
@@ -632,6 +634,10 @@ class RobotWorker:
         """The polled status if usable for an occupancy check; see `ScaleManager.cached_status`."""
         return self._robot.scale_manager.cached_status(max_age_s)
 
+    def io_box_holds_tray(self) -> bool:
+        """Whether a whole tray may still be in the IO box; see `ScaleManager.holds_tray`."""
+        return self._robot.scale_manager.holds_tray is True
+
     def get_cached_scale_status_age_s(self) -> Optional[float]:
         """Seconds since the cached scale status was sampled, for guard logs."""
         return self._robot.scale_manager.cached_status_age_s()
@@ -665,14 +671,19 @@ class RobotWorker:
     async def scale_tare(self) -> bool:
         return await self._robot.scale_tare()
 
-    async def _io_box_refusal_before_retrieve(self, operation: QueuedOperation) -> Optional[tuple[str, str]]:
-        """Re-read the IO box when a queued retrieval is about to move; return the (code, message)
-        that refuses it, or None. An unread box is refused as scale_unreadable, not as occupied.
+    async def _io_box_refusal_before_move(self, operation: QueuedOperation) -> Optional[tuple[str, str]]:
+        """Check the IO box when a queued command is about to move; return the (code, message)
+        that refuses it, or None.
+
+        A store brings an empty tray for the item, so a whole tray left there refuses it. A
+        retrieval needs the box empty. An unread box is refused as scale_unreadable, not as occupied.
 
         Admission only saw the box at submit time; an earlier queued retrieval may have
         filled it since. The cached poll can predate that delivery, so read directly.
         """
         command = operation.command
+        if isinstance(command, StoreItemCommand) and not isinstance(command, ReturnTrayCommand):
+            return ("io_box_holds_tray", IO_BOX_HOLDS_TRAY_ERROR) if self.io_box_holds_tray() else None
         if isinstance(command, RetrieveItemCommand) is False:
             return None
         if isinstance(command, DeliverTrayCommand) and command.requires_empty_io_box is not True:
@@ -2065,7 +2076,7 @@ class RobotWorker:
                 )
                 self._drop_queued_operation(queued_operation)
                 is_rejected_before_start = True
-            elif (io_box_refusal := await self._io_box_refusal_before_retrieve(queued_operation)) is not None:
+            elif (io_box_refusal := await self._io_box_refusal_before_move(queued_operation)) is not None:
                 await self._publish_command_failure(
                     command,
                     io_box_refusal[1],

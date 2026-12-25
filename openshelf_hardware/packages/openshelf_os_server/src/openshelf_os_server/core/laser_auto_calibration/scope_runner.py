@@ -375,7 +375,11 @@ class ScopeRunnerMixin:
                 raise ValueError("Single-shelf auto calibration requires a shelf index")
 
             await self._run_single_shelf(
-                worker, side, int(requested_scope.shelf_idx), expect_all=requested_scope.expect_all
+                worker,
+                side,
+                int(requested_scope.shelf_idx),
+                expect_all=requested_scope.expect_all,
+                trays_returned=requested_scope.trays_returned,
             )
 
             return
@@ -392,6 +396,7 @@ class ScopeRunnerMixin:
                     cell_idx=int(requested_scope.cell_idx),
                 ),
                 expect_all=requested_scope.expect_all,
+                trays_returned=requested_scope.trays_returned,
             )
 
             return
@@ -477,6 +482,7 @@ class ScopeRunnerMixin:
         shelf_idx: int,
         *,
         expect_all: bool = False,
+        trays_returned: bool = False,
     ) -> None:
         config = get_root_config()
         scan_config = config.robot.grid.scan
@@ -533,6 +539,7 @@ class ScopeRunnerMixin:
             analysis,
             shelf_idx,
             expect_all=expect_all,
+            trays_returned=trays_returned,
         )
 
     async def _run_single_cell(
@@ -542,6 +549,7 @@ class ScopeRunnerMixin:
         target: laser_module.SingleCellRescanTarget,
         *,
         expect_all: bool = False,
+        trays_returned: bool = False,
     ) -> None:
         analysis, candidate, _ = await self._run_single_cell_scan(
             worker,
@@ -555,6 +563,7 @@ class ScopeRunnerMixin:
             target,
             candidate,
             expect_all=expect_all,
+            trays_returned=trays_returned,
         )
 
     async def _home_after_abort(self, worker: RobotWorker) -> None:

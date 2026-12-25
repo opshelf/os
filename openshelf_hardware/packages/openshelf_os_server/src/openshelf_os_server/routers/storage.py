@@ -35,11 +35,12 @@ from ..database.models import (
     StorageCellState,
     User,
 )
-from ..core.bin_storage import ACTIVE_STATES, BATCH_OPERATION, BinStorageService, BinWorkflowConflict, NoCompatibleBinError, ensure_worker_homed_for_bin_motion, ensure_worker_queue_empty_for_bin_start, is_io_box_occupied, is_reserved_bin_barcode, sync_robot_cell_locations
+from ..core.bin_storage import ACTIVE_STATES, BATCH_OPERATION, BinStorageService, BinWorkflowConflict, NoCompatibleBinError, ensure_bin_in_io_box, ensure_worker_homed_for_bin_motion, ensure_worker_queue_empty_for_bin_start, is_io_box_occupied, is_reserved_bin_barcode, sync_robot_cell_locations
 from ..core.cell_states import CellKey, cell_item, cell_state, cell_states, mark_positions_current
 from ..core.import_jobs import ImportJobService, import_holds_bin, mutation_lock
 from ..core.mock_robot import get_mock_robot_runtime
 from ..core.storage import StorageService
+from ..core.storage_layout import interrupted_tray_cells, publish_layout_status, recover_interrupted_trays
 from ..core.validation import CellOccupiedError, ValidationError
 from .auth_deps import (
     can_user_retrieve_item,
@@ -222,6 +223,9 @@ class BinWorkflowCreate(BaseModel):
 
 class BinWorkflowReturn(BaseModel):
     confirmed_item_ids: List[int]
+    placement_confirmed: bool = Field(
+        default=False, description="The operator confirmed the bin is in the IO box; needed while the scale does not answer."
+    )
 
 
 class TrayBarcode(BaseModel):
@@ -326,6 +330,12 @@ class UnresolvedTrayRecovery(BaseModel):
     workflow: BinWorkflowResponse
     error: str = Field(description="Why the tray stays outside; return it by scanning its barcode")
     error_code: Optional[str] = Field(None, description="Stable code of the error sentence")
+
+
+class InterruptedTraysResponse(BinWorkflowsResponse):
+    empty_tray_cells: list[StorageBinLocationSettings] = Field(
+        description="Cells whose single-item tray was on its way"
+    )
 
 
 class TrayCrashRecoveryResponse(BaseModel):
@@ -1060,7 +1070,13 @@ async def _start_worker_bin_workflow(
 async def get_crash_interrupted_bin_workflows(session: AsyncSession = Depends(get_db)) -> Dict[str, Any]:
     """List tray motions a crash or emergency stop interrupted whose tray is still marked outside. The crash dialog names these trays and their home cells so the operator can put them back."""
     service = BinStorageService(session)
-    return {"workflows": [await service.serialize_workflow(w) for w in await service.crash_interrupted_workflows()]}
+    return {
+        "workflows": [await service.serialize_workflow(w) for w in await service.crash_interrupted_workflows()],
+        "empty_tray_cells": [
+            {"side": side, "shelf_idx": shelf_idx, "cell_idx": cell_idx}
+            for side, shelf_idx, cell_idx in await interrupted_tray_cells(session)
+        ],
+    }
 
 
 @router.post("/bin-workflows/interrupted/recover", responses=response_docs(model=TrayCrashRecoveryResponse, errors=(401, 403)), dependencies=[Depends(require_permissions("storage:write"))])
@@ -1079,6 +1095,8 @@ async def recover_crash_interrupted_bin_workflows(session: AsyncSession = Depend
             )
         if robot_core.robot_worker is not None:
             await service.publish_workflow(robot_core.robot_worker, workflow)
+    if await recover_interrupted_trays(session):
+        await publish_layout_status()
     if recovered:
         # An import waiting to return a recovered tray moves on now that the tray is home.
         async with mutation_lock():
@@ -1159,9 +1177,7 @@ async def store_returned_tray(workflow_id: str, request: BinWorkflowReturn,
                         raise BinWorkflowConflict("robot_not_running")
                     ensure_worker_homed_for_bin_motion(worker)
                     await ensure_worker_queue_empty_for_bin_start(worker)
-                    # A machine without a scale (None) leaves it to the operator's confirmation in the UI.
-                    if await is_io_box_occupied(worker) is False:
-                        raise BinWorkflowConflict("bin_place_for_return")
+                    await ensure_bin_in_io_box(worker, request.placement_confirmed)
             if await service.prepare_return(workflow, request.confirmed_item_ids):
                 if mocking:
                     await service.complete_return(workflow)

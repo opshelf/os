@@ -34,9 +34,11 @@ RETRIEVE_FAILED_CODE = "retrieve_failed"
 STORE_FAILED_CODE = "store_failed"
 WORKER_ERROR_CODE = "worker_error"
 CELL_NEEDS_RECALIBRATION_CODE = "cell_needs_recalibration"
+FRIDGE_OFF_CODE = "fridge_off"
 
 FAULT_MESSAGES: dict[str, str] = {
     CELL_NEEDS_RECALIBRATION_CODE: "Recalibrate this shelf before the robot can use the cell.",
+    FRIDGE_OFF_CODE: "This cell is in the fridge, and the fridge is turned off. Contact support.",
     "config_error": "The machine's settings are not valid. Check the settings.",
     EXECUTION_ERROR_CODE: "The robot could not finish the command. Check the robot before continuing.",
     GRIP_DROPPED_CODE: "The gripper lost the bin. Check where it fell, then recover the tool.",

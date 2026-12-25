@@ -103,7 +103,12 @@ from openshelf_os_server.core.command_lifecycle import (
     serialize_command,
 )
 from openshelf_os_server.core import occupancy_cache
-from openshelf_os_server.core.cell_states import OUT_OF_SERVICE, ensure_cell_position_current, grid_cells
+from openshelf_os_server.core.cell_states import (
+    OUT_OF_SERVICE,
+    ensure_cell_position_current,
+    ensure_cell_tray_home,
+    grid_cells,
+)
 from openshelf_os_server.core.bin_storage import (
     DirectStoreReservationError,
     unavailable_cell_locations,
@@ -851,6 +856,7 @@ async def _validate_mock_retrieve(
         raise api_error(status.HTTP_404_NOT_FOUND, "item_not_found", "")
     if can_user_retrieve_item(current_user, item) is False:
         raise api_error(status.HTTP_403_FORBIDDEN, "item_access_denied", "")
+    await ensure_cell_tray_home(db, (side, shelf_idx, cell_idx))
 
 
 async def _submit_mock_command(
@@ -996,6 +1002,8 @@ async def _prepare_store_command(
     logger.info("Final StoreItemCommand: item=%s", command.item)
     final_item_data = command.item or {}
     _validate_requested_store_location(final_item_data, worker)
+    if worker.io_box_holds_tray():
+        raise api_error(409, "io_box_holds_tray", "")
     try:
         await capture_store_observer_measurement(
             barcode=final_item_data.get("barcode"),
@@ -1096,6 +1104,7 @@ async def _check_retrieve_admission(
 
     if can_user_retrieve_item(current_user, item) is False:
         raise api_error(status.HTTP_403_FORBIDDEN, "item_access_denied", "")
+    await ensure_cell_tray_home(db, (side, shelf_idx, cell_idx))
 
 
 async def _admit_command(

@@ -28,6 +28,7 @@ from openshelf_os.config.exceptions import ConfigError
 from openshelf_os.exceptions import ConfigError as HardwareConfigError
 from openshelf_os.faults import FAULT_MESSAGES, fault_code
 from openshelf_os.robot.worker import (
+    IO_BOX_HOLDS_TRAY_ERROR,
     IO_BOX_OCCUPIED_ERROR,
     PHYSICAL_ESTOP_REASON,
     REMOTE_STOP_MESSAGE,
@@ -161,6 +162,7 @@ CODE_MESSAGES: dict[str, str] = {
     "cell_not_calibrated": "That cell has no calibration point. Calibrate it first.",
     "cell_not_found": "That cell does not exist.",
     "cell_holds_bin": "This cell belongs to a multi-item bin.",
+    "cell_holds_no_item": "This cell holds no item.",
     "cell_holds_item": "An item is stored in this cell. Retrieve it first.",
     "cell_not_set_up": "This cell has no tray size yet. Set it first.",
     "cell_occupied": "This cell holds a bin or a stored item. Move or remove it first.",
@@ -221,6 +223,7 @@ CODE_MESSAGES: dict[str, str] = {
     "internal_error": "The machine could not complete the action. Check the machine status before trying again.",
     "invalid_location": "That cell is not valid.",
     "io_box_empty": "The IO box is empty. Place the tray in it first.",
+    "io_box_holds_tray": IO_BOX_HOLDS_TRAY_ERROR,
     "io_box_occupied": IO_BOX_OCCUPIED_ERROR,
     "iobox_sizer_unavailable": "The IO box measure tool is not available. Try again.",
     "item_access_denied": "You do not have permission to retrieve this item.",
@@ -283,6 +286,7 @@ CODE_MESSAGES: dict[str, str] = {
     "scale_tare_failed": "The scale could not be zeroed. Check that it is empty and steady, then zero it again.",
     "self_delete_forbidden": "You cannot delete the account you are signed in with.",
     "service_unavailable": "The machine is not ready. Try again in a moment.",
+    "shelf_not_set_up": "A cell on this shelf has no position yet, so the shelf cannot be recalibrated. Contact support.",
     "shelf_not_found": "That shelf does not exist.",
     "shelf_occupied": "This shelf, or one above it, holds a bin or a stored item. Move or remove them first.",
     "target_in_flight": "The robot is already working on this item or cell. Wait for it to finish.",
@@ -293,7 +297,6 @@ CODE_MESSAGES: dict[str, str] = {
     "side_layout_unfinished": "A shelf on this side still needs recalibration, or a tray is out. Finish that in the storage layout first.",
     "side_not_calibrated": "This side of the machine was never fully calibrated. Contact support.",
     "tray_move_interrupted": "The tray move was interrupted. Check where the tray is before continuing.",
-    "tray_move_unsupported": "The robot cannot move this tray. Move it by hand.",
     "tray_fetch_failed": "The bin could not be fetched. Check the robot status before fetching it again.",
     TRAY_ON_TOOL_CODE: TRAY_ON_TOOL_ERROR,
     "tray_return_failed": "The bin could not be returned. Check the robot status before returning it again.",
@@ -385,6 +388,7 @@ CODE_MESSAGES: dict[str, str] = {
     "barcode_scanner_not_detected": "The barcode scanner is not detected. Check its cable.",
     "bin_already_in_machine": "This bin is already in the machine.",
     "bin_contents_confirmed": "The bin's contents were already confirmed.",
+    "bin_compartments_too_small": "The dividers leave no room in the compartments. Check the inside size and the number of columns and rows.",
     "bin_barcode_in_use": "Another bin already uses this code. Scan a different label or print one.",
     "bin_barcode_is_badge": "This code is a sign-in badge. Scan a different label or print one.",
     "bin_barcode_is_item": "This code belongs to an item. Scan a different label or print one.",

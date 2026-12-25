@@ -9,7 +9,7 @@ import pytest
 
 from hardware.scale.scale_configs import ScaleRawRegisters, ScaleReading, ScaleStatusFlags
 from openshelf_os.config.models import MotionInvariants
-from openshelf_os.robot.commands import RetrieveItemCommand
+from openshelf_os.robot.commands import RetrieveItemCommand, ReturnTrayCommand, StoreItemCommand
 from openshelf_os.robot.status import RobotCommandSuccessful
 from openshelf_os.robot.worker import RobotWorker
 
@@ -46,7 +46,7 @@ class ScaleRobot:
 
 	async def handle_command(self, command: object) -> RobotCommandSuccessful:
 		self.handled_commands.append(command)
-		return RobotCommandSuccessful(command="retrieve_item", barcode="880000000001")
+		return RobotCommandSuccessful(command=command.command, barcode="880000000001")
 
 
 async def _run_one(robot: ScaleRobot, command: object, *, bypassed: bool = False) -> dict:
@@ -60,7 +60,7 @@ async def _run_one(robot: ScaleRobot, command: object, *, bypassed: bool = False
 	try:
 		while True:
 			event = json.loads(await asyncio.wait_for(events.get(), timeout=2))
-			if event.get("command") == "retrieve_item":
+			if event.get("command") == command.command and event.get("message") in {"failed", "success"}:
 				return event
 	finally:
 		worker._running = False
@@ -92,3 +92,15 @@ async def test_an_unreadable_io_box_fails_the_retrieve_as_a_scale_fault_where_th
 	assert event["message"] == "failed"
 	assert event["code"] == "scale_unreadable"
 	assert robot.handled_commands == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("command", "is_refused"), [(StoreItemCommand, True), (ReturnTrayCommand, False)])
+async def test_a_tray_left_in_the_io_box_lets_the_robot_collect_it_but_bring_no_second_one(command, is_refused) -> None:
+	robot = ScaleRobot(weight=900.0)
+	robot.scale_manager = SimpleNamespace(enabled=True, holds_tray=True)
+
+	event = await _run_one(robot, command(item={"barcode": "880000000001"}))
+
+	assert (event.get("code") == "io_box_holds_tray") is is_refused
+	assert (robot.handled_commands == []) is is_refused

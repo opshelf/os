@@ -288,6 +288,7 @@ async def test_robot_initialization_checks_recovered_bin_workflows_before_config
     monkeypatch.setattr(
         robot_module, "_interrupted_bin_crash_reason", AsyncMock(return_value=None)
     )
+    monkeypatch.setattr(robot_module, "_is_any_tray_out", AsyncMock(return_value=False))
     monkeypatch.setattr(robot_module, "robot_worker", None)
     monkeypatch.setattr(robot_module, "robot_instance", None)
     monkeypatch.setattr(robot_module, "event_listener", None)
@@ -465,6 +466,7 @@ async def test_robot_initialization_blocks_startup_scans_before_worker_exposure(
     )
     monkeypatch.setattr(robot_module, "RobotEventListener", lambda _worker: listener)
     monkeypatch.setattr(robot_module, "_report_scanner_status", report_scanner_status)
+    monkeypatch.setattr(robot_module, "_is_any_tray_out", AsyncMock(return_value=False))
     monkeypatch.setattr(robot_module, "_barcode_enabled", lambda: True)
     monkeypatch.setattr(robot_module, "_printer_enabled", lambda: False)
     monkeypatch.setattr(robot_module, "_home_on_init_enabled", lambda: True)

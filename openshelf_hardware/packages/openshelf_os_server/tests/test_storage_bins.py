@@ -306,9 +306,9 @@ async def test_return_requires_occupancy_then_enqueues_once(monkeypatch):
 
 @pytest.mark.anyio
 @pytest.mark.parametrize("scale_enabled", [False, True], ids=["no-scale", "scale-unreadable"])
-async def test_return_without_a_reading_proceeds_only_on_a_machine_without_a_scale(monkeypatch, scale_enabled):
-    # Without a scale the operator confirms the bin is in the box in the UI. A scale that
-    # exists but cannot be read still refuses, as a box it cannot read counts as empty.
+async def test_return_without_a_reading_needs_the_operators_word_when_there_is_a_scale(monkeypatch, scale_enabled):
+    # Without a scale the UI asks before it sends the request. A scale that exists but cannot be
+    # read needs the confirmation in the request.
     monkeypatch.setattr(storage_router, "get_operating_mode", lambda: OperatingMode.development)
     worker = FakeWorker()
     worker.scale_enabled = scale_enabled
@@ -328,10 +328,10 @@ async def test_return_without_a_reading_proceeds_only_on_a_machine_without_a_sca
             with pytest.raises(HTTPException, match="Place the bin"):
                 await storage_router.store_returned_tray(returned.id, request, db)
             assert bin_storage.enqueue_internal.await_count == 0
-        else:
-            await storage_router.store_returned_tray(returned.id, request, db)
-            assert bin_storage.enqueue_internal.await_count == 1
-            assert returned.state == "returning_bin"
+            request.placement_confirmed = True
+        await storage_router.store_returned_tray(returned.id, request, db)
+        assert bin_storage.enqueue_internal.await_count == 1
+        assert returned.state == "returning_bin"
 
 
 @pytest.mark.anyio
@@ -620,6 +620,22 @@ async def test_a_retrieve_discarded_behind_a_failed_scheduled_home_leaves_the_tr
         service = BinStorageService(db)
         w = await service.begin("retrieve", items[0], None)
         await service.handle_robot_result(_motion_failure(w, "retrieve_item", "home_required"), FakeWorker())
+
+        assert w.state == "cancelled"
+        await db.refresh(trays[0])
+        assert trays[0].status == "at_home"
+        assert await service.has_unfinished_motion() is False
+
+
+@pytest.mark.anyio
+async def test_a_bin_cell_the_robot_refuses_leaves_the_bin_where_it_is():
+    """The robot reports its refusal as the cause of an ordinary failure, before any motion."""
+    async with AsyncSessionLocal() as db:
+        items, trays = await setup_trays(db)
+        service = BinStorageService(db)
+        w = await service.begin("retrieve", items[0], None)
+        refusal = {**_motion_failure(w, "retrieve_item", "execution_failed"), "fault_code": "fridge_off"}
+        await service.handle_robot_result(refusal, FakeWorker())
 
         assert w.state == "cancelled"
         await db.refresh(trays[0])

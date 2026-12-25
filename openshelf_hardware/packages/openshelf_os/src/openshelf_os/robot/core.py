@@ -57,6 +57,7 @@ from openshelf_os.serial_ports import (
 )
 from openshelf_os.faults import (
     CELL_NEEDS_RECALIBRATION_CODE,
+    FRIDGE_OFF_CODE,
     EXECUTION_ERROR_CODE,
     RETRIEVE_FAILED_CODE,
     FAULT_MESSAGES,
@@ -1400,7 +1401,8 @@ class Robot:
         ):
             return RobotCommandError(
                 command=command_name,
-                error="This cell is behind the demo fridge door, and the fridge is disabled",
+                error=FAULT_MESSAGES[FRIDGE_OFF_CODE],
+                fault_code=FRIDGE_OFF_CODE,
             )
         return None
 
@@ -2102,7 +2104,9 @@ class Robot:
             action = "grip" if engaged else "release"
             raise rewrap_gripper_fault(exc, f"Bin {action} failed") from exc
 
-    async def deliver_tray(self, coord: AxisCoordinate) -> None:
+    async def deliver_tray(
+        self, coord: AxisCoordinate, location: StorageModuleCellLocation | None = None
+    ) -> None:
         """Leave the entire tray supported in the IO box, with the tool clear."""
         position = await self._tool.get_param("PICKUP_POSITION_MULTI_ITEM")
         if position is None:
@@ -2112,7 +2116,7 @@ class Robot:
         self.set_operation_context(
             phase="deliver_tray.pick_from_shelf", target_coordinate=coord
         )
-        await self._tool.pick(coord, loaded=True)
+        await self._access_storage_cell("pick", coord, location, loaded=True)
         self.set_operation_context(phase="deliver_tray.rotate_to_front")
         await self._tool.rotate_to_position(RotatePosition.FRONT, next_x_mm=float(position[0]))
         self.set_operation_context(phase="deliver_tray.move_to_io")
@@ -2121,22 +2125,29 @@ class Robot:
         await self._require_tray_held("bin delivery", GRIP_DROPPED_CODE)
         self.set_operation_context(phase="deliver_tray.open_door")
         await self._io.open_door()
-        async with self._tool_in_io_box():
-            self.set_operation_context(phase="deliver_tray.extend_into_io")
-            # Use the same supported pose for delivery and collection. No item-transfer
-            # Y motion: the tray itself stays here instead of lifting off its contents.
-            await self._tool.extend_IO_multi_item(loaded=True)
-            self.set_operation_context(phase="deliver_tray.release")
-            await self._set_tray_grip(engaged=False)
-            self.set_operation_context(phase="deliver_tray.retract_empty")
-            await self._tool.retract_empty()
+        try:
+            async with self._tool_in_io_box():
+                self.set_operation_context(phase="deliver_tray.extend_into_io")
+                # Use the same supported pose for delivery and collection. No item-transfer
+                # Y motion: the tray itself stays here instead of lifting off its contents.
+                await self._tool.extend_IO_multi_item(loaded=True)
+                self.set_operation_context(phase="deliver_tray.release")
+                await self._set_tray_grip(engaged=False)
+                self.set_operation_context(phase="deliver_tray.retract_empty")
+                await self._tool.retract_empty()
+        finally:
+            # Only now: the scale still reads empty while the tray is on its way in. Also after a
+            # failure, which may have left the tray here.
+            self.scale_manager.set_tray_left(True)
         self.set_operation_context(phase="deliver_tray.close_door")
         await self._io.close_door()
         self.set_operation_context(phase="deliver_tray.home_door")
         await self._io.home_door()
         await self._tool.clear_alarms()
 
-    async def return_tray(self, coord: AxisCoordinate) -> None:
+    async def return_tray(
+        self, coord: AxisCoordinate, location: StorageModuleCellLocation | None = None
+    ) -> None:
         """Collect the released tray at the delivery pose, then replace it at home."""
         position = await self._tool.get_param("PICKUP_POSITION_MULTI_ITEM")
         if position is None:
@@ -2160,12 +2171,13 @@ class Robot:
             self.set_operation_context(phase="return_tray.retract")
             await self._tool.retract(loaded=True)
             await self._require_tray_held("bin retract", GRIP_IO_BOX_FAILED_CODE)
+        self.scale_manager.set_tray_left(False)
         self.set_operation_context(phase="return_tray.close_door")
         await self._io.close_door()
         self.set_operation_context(
             phase="return_tray.place_at_home", target_coordinate=coord
         )
-        await self._tool.place(coord, loaded=True)
+        await self._access_storage_cell("place", coord, location, loaded=True)
         self.set_operation_context(phase="return_tray.home_door")
         await self._io.home_door()
         await self._tool.clear_alarms()
@@ -2228,11 +2240,7 @@ class Robot:
         if (stale := self._stale_cell_error(command_name, location)) is not None:
             return stale
 
-        if (
-            tray is False
-            and (blocked := self._blocked_fridge_cell_error(command_name, location))
-            is not None
-        ):
+        if (blocked := self._blocked_fridge_cell_error(command_name, location)) is not None:
             return blocked
 
         self._state.current_cell = location
@@ -2248,7 +2256,7 @@ class Robot:
             self._logger.info("Store: starting io_pick at %s", location)
             fridge = getattr(self, "_fridge", None)
             if tray:
-                await self.return_tray(coord.to_axis_coordinate())
+                await self.return_tray(coord.to_axis_coordinate(), location)
             elif fridge is not None and fridge.is_fridge_cell(location):
                 await self.io_pick(coord.to_axis_coordinate(), location=location)
             else:
@@ -2515,11 +2523,7 @@ class Robot:
         if (stale := self._stale_cell_error(command_name, location)) is not None:
             return stale
 
-        if (
-            tray is False
-            and (blocked := self._blocked_fridge_cell_error(command_name, location))
-            is not None
-        ):
+        if (blocked := self._blocked_fridge_cell_error(command_name, location)) is not None:
             return blocked
 
         self.set_operation_context(
@@ -2541,7 +2545,7 @@ class Robot:
 
             fridge = getattr(self, "_fridge", None)
             if tray:
-                await self.deliver_tray(coord)
+                await self.deliver_tray(coord, location)
             elif fridge is not None and fridge.is_fridge_cell(location):
                 await self.io_place(
                     coord, nudge_override=nudge_override, location=location

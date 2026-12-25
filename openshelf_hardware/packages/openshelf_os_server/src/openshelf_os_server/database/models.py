@@ -331,13 +331,13 @@ class StorageCellState(Base):
 	shelf_idx: Mapped[int] = mapped_column(Integer, nullable=False)
 	cell_idx: Mapped[int] = mapped_column(Integer, nullable=False)
 	note: Mapped[Optional[str]] = mapped_column(String(200), nullable=True)
-	# Why no item may be stored here: "manual" (an operator marked it occupied) or "tray_out".
+	# "tray_out" while the cell's tray is not on the shelf, so no item may be stored here.
 	block: Mapped[Optional[str]] = mapped_column(String(16), nullable=True)
 	# The taught position no longer matches the trays, so the robot must not move to the cell.
 	position_stale: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="0")
-	# How far the declared size changes may have moved this cell's tray since it was last taught.
+	# How far the declared width changes may have moved this cell's tray since it was last taught.
 	expected_shift_mm: Mapped[float] = mapped_column(Float, nullable=False, default=0.0, server_default="0")
-	# The tray move under way for this cell.
+	# The tray move under way for this cell, or the one a crash or a restart interrupted.
 	pending_request_id: Mapped[Optional[str]] = mapped_column(String(36), nullable=True)
 	updated_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
 

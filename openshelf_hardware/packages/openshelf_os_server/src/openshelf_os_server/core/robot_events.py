@@ -108,7 +108,7 @@ async def _apply_robot_event(
 
 
 async def _apply_tray_move_event(payload: dict[str, Any]) -> bool:
-    """Whether the event ended the move of an empty tray, which is neither a bin nor an item."""
+    """Whether the event ended the move of a whole single-item tray, which is neither a bin nor an item."""
     if payload.get("command") not in {"store_item", "retrieve_item"}:
         return False
     if payload.get("message") not in {"success", "failed"}:
