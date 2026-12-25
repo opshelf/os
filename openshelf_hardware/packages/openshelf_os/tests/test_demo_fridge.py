@@ -502,7 +502,11 @@ async def test_queued_home_safety_rejection_does_not_mark_hardware_fault(
 ) -> None:
     monkeypatch.setattr(RobotWorker, "_instance", None)
     robot = Robot.__new__(Robot)
-    robot._tool = SimpleNamespace(home=AsyncMock(), reteach_gripper_if_owed=AsyncMock())
+    robot._tool = SimpleNamespace(
+        home=AsyncMock(),
+        retract_held_fingers=AsyncMock(),
+        reteach_gripper_if_owed=AsyncMock(),
+    )
     robot._io = SimpleNamespace(home_door=AsyncMock())
     robot._fridge = SimpleNamespace(
         home_door=AsyncMock(
@@ -976,6 +980,7 @@ async def test_home_command_homes_fridge_after_tool_and_io_door() -> None:
     robot = Robot.__new__(Robot)
     robot._tool = SimpleNamespace(
         home=AsyncMock(side_effect=lambda **_kwargs: events.append("tool")),
+        retract_held_fingers=AsyncMock(),
         reteach_gripper_if_owed=AsyncMock(),
     )
     robot._io = SimpleNamespace(
@@ -999,6 +1004,7 @@ async def test_home_command_propagates_fridge_retraction_guard_error(
     monkeypatch.setattr(fridge_module, "Motor", lambda *_args, **_kwargs: door)
     tool = SimpleNamespace(
         home=AsyncMock(),
+        retract_held_fingers=AsyncMock(),
         reteach_gripper_if_owed=AsyncMock(),
         is_fully_retracted=AsyncMock(return_value=False),
     )
@@ -1056,6 +1062,7 @@ def startup_robot(events: list[str], *, hazards: list[str | None]) -> Robot:
         configure=AsyncMock(
             side_effect=lambda **kwargs: events.append(f"tool:{kwargs['home_on_init']}")
         ),
+        startup_gripper=AsyncMock(),
         startup_home=tool_startup_home,
         stop=AsyncMock(side_effect=lambda: events.append("tool_stop")),
         mark_configured_motors_ready=lambda _failed: None,
@@ -1107,7 +1114,7 @@ async def test_startup_homes_fridge_door_only_after_tool_and_io_door() -> None:
 @pytest.mark.asyncio
 async def test_startup_safety_trip_stops_fridge_door_without_homing_it() -> None:
     events: list[str] = []
-    robot = startup_robot(events, hazards=[None, "the emergency stop was pressed"])
+    robot = startup_robot(events, hazards=[None, None, None, "the emergency stop was pressed"])
 
     reason = await robot.configure(home_on_init=True)
 

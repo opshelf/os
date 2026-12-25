@@ -62,6 +62,7 @@ def _mock_worker(motors: dict[str, AsyncMock] | None = None):
 	robot._tool.is_rotation_at_position = AsyncMock(return_value=False)
 	robot._tool.rotate_to_home_orientation = AsyncMock()
 	robot._tool.is_fully_retracted = AsyncMock(return_value=True)
+	robot._tool.retract_held_fingers = AsyncMock()
 	robot._fridge = None
 	worker._robot = robot
 
@@ -426,6 +427,27 @@ async def test_debug_home_of_a_tool_axis_clears_the_trip_latch_before_the_motor_
 
 
 @pytest.mark.anyio
+async def test_debug_home_of_a_tool_axis_retracts_held_fingers_before_the_motor_homes(
+	client: AsyncClient,
+) -> None:
+	"""Robot._home retracts fingers a safety-held activation left splayed; the direct route must too."""
+	z_axis = _mock_motor(150.0)
+	mock_worker = _mock_worker({"z_axis": z_axis})
+	order = MagicMock()
+	order.retract_held_fingers = AsyncMock()
+	order.home = AsyncMock()
+	mock_worker._robot._tool.retract_held_fingers = order.retract_held_fingers
+	z_axis.home = order.home
+
+	with patch("openshelf_os_server.routers.robot.get_settings", return_value=_mock_settings()):
+		with patch("openshelf_os_server.routers.robot.get_robot_worker", return_value=mock_worker):
+			response = await client.post("/api/robot/debug/motors/z_axis/home")
+
+	assert response.status_code == 200
+	assert [c[0] for c in order.mock_calls] == ["retract_held_fingers", "home"]
+
+
+@pytest.mark.anyio
 @pytest.mark.parametrize("action", ["home", "move"])
 async def test_debug_door_motor_home_and_move_refuse_an_extended_tool(
 	client: AsyncClient, action: str
@@ -625,6 +647,7 @@ class _InterlockRobot:
 		self._motion_safety = safety
 		self._motors = {"x_axis": _InterlockMotor(1, safety)}
 		self._tool = MagicMock()
+		self._tool.retract_held_fingers = AsyncMock()
 		self._fridge = None
 		self.curtain_blocked = False
 		self.io_door_open = False

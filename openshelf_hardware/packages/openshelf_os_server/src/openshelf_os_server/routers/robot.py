@@ -2040,6 +2040,8 @@ async def home_motor(
             extended_y_scope = _extended_y_motion_scope(worker, motor_name, allow_extended_tool, "home")
             if motor_name in TOOL_AXES:
                 worker._robot._tool.clear_motion_trip()
+                # Robot._home retracts fingers a safety-held activation left splayed; so must this.
+                await worker._robot._tool.retract_held_fingers()
             if motor_name == MotorName.ROTATE:
                 # The full sequence also recovers an unhomed X: a provisional X home gives the
                 # clearance move coordinates, and X re-homes verified once the tool is straight.

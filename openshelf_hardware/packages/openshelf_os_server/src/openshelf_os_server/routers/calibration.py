@@ -356,11 +356,11 @@ class LaserReadingResponse(BaseModel):
 
 
 _current_position: Optional[PositionResponse] = None
-# Largest single y-axis jog while the stage or Z is extended: the 2 cm jog step. The 5 and 10 cm
-# steps, or a target far from where Y actually stands, have to retract first. The tolerance covers
+# Largest single y-axis jog while the stage or Z is extended: the 10 cm jog step. Larger jumps
+# or a target far from where Y actually stands still have to retract first. The tolerance covers
 # the encoder settling a few hundredths off the last target.
-MAX_EXTENDED_CALIBRATION_Y_JOG_MM = 20.0
-IOBOX_CALIBRATION_Y_MARGIN_MM = 20.0
+MAX_EXTENDED_CALIBRATION_Y_JOG_MM = 100.0
+IOBOX_CALIBRATION_Y_MARGIN_MM = 100.0
 Y_JOG_POSITION_TOLERANCE_MM = 0.5
 IOBOX_SESSION_X_TOLERANCE_MM = 1.0
 
@@ -2012,6 +2012,7 @@ async def home_tool_motors() -> CalibrationStatusResponse:
 			allow_stopped_recovery=True,
 		):
 			tool.clear_motion_trip()
+			await tool.retract_held_fingers()
 			await tool._ms.home()
 			await tool._mg.home()
 	except (MotorError, HardwareMotorError) as e:
@@ -3250,6 +3251,7 @@ async def abort_calibration():
 			allow_tray_on_tool=True,
 			allow_stopped_recovery=True,
 		):
+			await tool.retract_held_fingers()
 			await tool.home()
 		worker.clear_needs_home_after_homing(list(TOOL_AXES))
 		await worker.get_status_snapshot(force_refresh=True)

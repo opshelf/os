@@ -64,6 +64,7 @@ def _tool_with_guarded_y(
 	y.move_to_position = AsyncMock(side_effect=guarded_move)
 	y.home = AsyncMock(side_effect=guarded_home)
 	tool._my = y
+	tool.retract_held_fingers = AsyncMock()
 	return tool
 
 
@@ -195,22 +196,22 @@ def calibration_state():
 async def test_cell_calibration_y_jog_allows_small_steps_with_z_in_the_cell_but_not_jumps(
 	client: AsyncClient, calibration_state
 ) -> None:
-	# The encoder settles a few hundredths off the last target; the full 2 cm step still passes.
+	# The encoder settles a few hundredths off the last target; the full 10 cm step still passes.
 	tool = _tool_with_guarded_y(z_mm=160.0, stage_mm=3.0, y_mm=299.97)
 	worker = _calibration_worker(tool)
 	calibration._current_position = calibration.PositionResponse(x=100.0, y=300.0, z_offset=0.0, slide_extension=3.0)
 
 	with patch("openshelf_os_server.routers.calibration.get_robot_worker", AsyncMock(return_value=worker)), \
 		patch("openshelf_os_server.routers.calibration._clear_motors_for_move", AsyncMock()), patch("openshelf_os_server.routers.calibration._refuse_latched_alarms", AsyncMock()):
-		step = await client.post("/api/calibration/jog", json={"axis": "y", "delta": 20.0})
-		tool._my.get_position.return_value = 319.98
-		jump = await client.post("/api/calibration/jog", json={"axis": "y", "delta": 50.0})
+		step = await client.post("/api/calibration/jog", json={"axis": "y", "delta": 100.0})
+		tool._my.get_position.return_value = 399.98
+		jump = await client.post("/api/calibration/jog", json={"axis": "y", "delta": 150.0})
 
 	assert step.status_code == 200
-	assert step.json()["y"] == pytest.approx(320.0)
+	assert step.json()["y"] == pytest.approx(400.0)
 	assert jump.status_code == 409
 	assert jump.json()["detail"]["code"] == "y_jog_requires_retract"
-	assert [c.args[0] for c in tool._my.move_to_position.await_args_list] == [320.0]
+	assert [c.args[0] for c in tool._my.move_to_position.await_args_list] == [400.0]
 
 
 @pytest.mark.anyio
@@ -312,7 +313,7 @@ async def test_cell_move_waits_for_an_owed_home(client: AsyncClient) -> None:
 async def test_iobox_y_jog_caps_cumulative_extended_drift_outside_pickup_window(
 	client: AsyncClient, calibration_state
 ) -> None:
-	# Configured pickup window is 300..400 mm; extended jogs stay within [280, 420] mm.
+	# Configured pickup window is 300..400 mm; extended jogs stay within [200, 500] mm.
 	tool = _tool_with_guarded_y(z_mm=1.0, stage_mm=120.0, y_mm=400.0, pickup_low=(100, 300), pickup_high=(100, 400))
 	worker = _calibration_worker(tool)
 	calibration._iobox_current = calibration.IOBoxPositionResponse(
@@ -324,22 +325,22 @@ async def test_iobox_y_jog_caps_cumulative_extended_drift_outside_pickup_window(
 
 	with patch("openshelf_os_server.routers.calibration.get_robot_worker", AsyncMock(return_value=worker)), \
 		patch("openshelf_os_server.routers.calibration._clear_motors_for_move", AsyncMock()), patch("openshelf_os_server.routers.calibration._refuse_latched_alarms", AsyncMock()):
-		# Fine-tuning up to the +20 mm margin (420 mm) passes.
-		at_margin = await client.post("/api/calibration/iobox/jog", json={"position": "high", "axis": "y", "delta": 20.0})
-		tool._my.get_position.return_value = 420.0
-		# Another small step (5 mm <= 20 mm) past 420 mm is blocked by the IO-box window.
+		# Fine-tuning up to the +100 mm margin (500 mm) passes.
+		at_margin = await client.post("/api/calibration/iobox/jog", json={"position": "high", "axis": "y", "delta": 100.0})
+		tool._my.get_position.return_value = 500.0
+		# Another small step (5 mm <= 100 mm) past 500 mm is blocked by the IO-box window.
 		past_margin = await client.post("/api/calibration/iobox/jog", json={"position": "high", "axis": "y", "delta": 5.0})
 		# Retracting lets the operator move freely beyond the window.
 		tool._ms.get_position.return_value = 3.0
 		retracted = await client.post("/api/calibration/iobox/jog", json={"position": "high", "axis": "y", "delta": 5.0})
 
 	assert at_margin.status_code == 200
-	assert at_margin.json()["pickup_high_y"] == pytest.approx(420.0)
+	assert at_margin.json()["pickup_high_y"] == pytest.approx(500.0)
 	assert past_margin.status_code == 409
 	assert past_margin.json()["detail"]["code"] == "y_jog_outside_iobox_window"
 	assert retracted.status_code == 200
-	assert retracted.json()["pickup_high_y"] == pytest.approx(425.0)
-	assert [c.args[0] for c in tool._my.move_to_position.await_args_list] == [420.0, 425.0]
+	assert retracted.json()["pickup_high_y"] == pytest.approx(505.0)
+	assert [c.args[0] for c in tool._my.move_to_position.await_args_list] == [500.0, 505.0]
 
 
 @pytest.mark.anyio
@@ -364,15 +365,15 @@ async def test_uncalibrated_iobox_y_jog_anchors_extended_steps_to_last_retracted
 		# Move retracted to the IO box height during first-time setup.
 		setup_move = await client.post("/api/calibration/iobox/jog", json={"position": "low", "axis": "y", "delta": 467.0})
 		tool._my.get_position.return_value = 467.0
-		# Extend into the IO box; fine-tuning within ±20 mm of 467 works, drift past 487 is refused.
+		# Extend into the IO box; fine-tuning within ±100 mm of 467 works, drift past 567 is refused.
 		tool._ms.get_position.return_value = 52.0
-		fine_tune = await client.post("/api/calibration/iobox/jog", json={"position": "low", "axis": "y", "delta": 15.0})
-		tool._my.get_position.return_value = 482.0
+		fine_tune = await client.post("/api/calibration/iobox/jog", json={"position": "low", "axis": "y", "delta": 95.0})
+		tool._my.get_position.return_value = 562.0
 		drift = await client.post("/api/calibration/iobox/jog", json={"position": "low", "axis": "y", "delta": 10.0})
 
 	assert setup_move.status_code == 200
 	assert fine_tune.status_code == 200
-	assert fine_tune.json()["pickup_low_y"] == pytest.approx(482.0)
+	assert fine_tune.json()["pickup_low_y"] == pytest.approx(562.0)
 	assert drift.status_code == 409
 	assert drift.json()["detail"]["code"] == "y_jog_outside_iobox_window"
 
@@ -394,14 +395,14 @@ async def test_half_calibrated_iobox_y_jog_anchors_to_last_retracted_move_not_a_
 
 	with patch("openshelf_os_server.routers.calibration.get_robot_worker", AsyncMock(return_value=worker)), \
 		patch("openshelf_os_server.routers.calibration._clear_motors_for_move", AsyncMock()), patch("openshelf_os_server.routers.calibration._refuse_latched_alarms", AsyncMock()):
-		fine_tune = await client.post("/api/calibration/iobox/jog", json={"position": "high", "axis": "y", "delta": -20.0})
-		tool._my.get_position.return_value = 360.0
+		fine_tune = await client.post("/api/calibration/iobox/jog", json={"position": "high", "axis": "y", "delta": -100.0})
+		tool._my.get_position.return_value = 280.0
 		drift = await client.post("/api/calibration/iobox/jog", json={"position": "high", "axis": "y", "delta": -5.0})
 
 	assert fine_tune.status_code == 200
 	assert drift.status_code == 409
 	assert drift.json()["detail"]["code"] == "y_jog_outside_iobox_window"
-	assert [c.args[0] for c in tool._my.move_to_position.await_args_list] == [360.0]
+	assert [c.args[0] for c in tool._my.move_to_position.await_args_list] == [280.0]
 
 
 @pytest.mark.anyio
@@ -417,7 +418,7 @@ async def test_cell_calibration_y_jog_scope_binds_the_hard_guard_not_an_unbounde
 		nonlocal guard_enforced
 		await tool.assert_y_axis_clearance(position_mm)
 		with pytest.raises(YAxisClearanceError):
-			await tool.assert_y_axis_clearance(position_mm + 50.0)
+			await tool.assert_y_axis_clearance(position_mm + 150.0)
 		with pytest.raises(YAxisClearanceError):
 			await tool.assert_y_axis_clearance(None)
 		guard_enforced = True
