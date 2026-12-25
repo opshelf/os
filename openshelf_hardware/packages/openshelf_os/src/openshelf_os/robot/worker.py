@@ -112,8 +112,9 @@ def log_io_box_guard(
     `check` is admission, dequeue or bin. `outcome` is allowed, blocked, skipped (safety
     bypass) or read_failed. An admission behind other commands logs deferred; a queued retrieve
     holding for the box to empty logs waiting once, then superseded or wait_expired if it is
-    refused. The bin check, whose callers need the box both empty and full, logs occupied or
-    empty. `cached` marks a reading from the scale poll, `scale_age_s` its age.
+    refused; one that finds a delivered tray in the box logs tray_in_box and never waits. The
+    bin check, whose callers need the box both empty and full, logs occupied or empty. `cached`
+    marks a reading from the scale poll, `scale_age_s` its age.
     """
     # Logging must never change the guard's decision, so tolerate odd values instead of raising.
     if isinstance(weight_grams, (int, float)) is False:
@@ -756,10 +757,16 @@ class RobotWorker:
 
     def has_pending_retrieve(self) -> bool:
         """Whether a retrieve runs or waits in the queue: one queued behind it may find the box full
-        only because that retrieve filled it, and waits for the operator to empty it."""
-        if isinstance(self._current_command, RetrieveItemCommand):
-            return True
-        return any(isinstance(queued.command, RetrieveItemCommand) for queued in self._queued_commands)
+        only because that retrieve filled it, and waits for the operator to empty it.
+
+        A tray delivery does not count: it leaves a whole tray that the robot collects, not an
+        item the operator lifts out, so a retrieve behind it would never be released by one.
+        """
+        commands = [self._current_command, *(queued.command for queued in self._queued_commands)]
+        return any(
+            isinstance(command, RetrieveItemCommand) and not isinstance(command, DeliverTrayCommand)
+            for command in commands
+        )
 
     def _end_io_box_wait(self) -> None:
         """Forget the retrieve the IO-box wait was timing."""
@@ -775,9 +782,17 @@ class RobotWorker:
         before, when it times out, or when a command that is not a store or retrieve is queued
         behind it: a home or stop never waits on an operator. While it holds, the dispatch loop
         keeps the retrieve and runs admission again every `poll_s`.
+
+        A whole tray delivered to the box never starts a wait: the robot collects it with a
+        ReturnTrayCommand, a store that would queue behind the waiting retrieve, so the queue
+        would stall until the wait expired.
         """
         now = time.monotonic()
         ids = {"command_id": operation.command_id, "request_id": getattr(operation.command, "request_id", None)}
+        if self.io_box_holds_tray() is True:
+            with _operation_log_context(operation):
+                log_io_box_guard(logger, "dequeue", "tray_in_box", **ids)
+            return False
         if self._io_box_wait_operation is not operation:
             self._io_box_wait_operation = operation
             self._io_box_wait_deadline = now + self._io_box_wait.timeout_s

@@ -18,7 +18,7 @@ LOCATION = {"side": "front_module", "shelf_idx": 0, "cell_idx": 0}
 
 class ScaleRobot:
 	# The worker only asks whether the machine has a scale; the weight comes from get_scale_data.
-	scale_manager = SimpleNamespace(enabled=True)
+	scale_manager = SimpleNamespace(enabled=True, holds_tray=False)
 
 	def __init__(self, weight: float, *, fails: bool = False) -> None:
 		self.weight = weight
@@ -205,6 +205,28 @@ async def test_a_failed_or_unsettled_read_never_releases_a_waiting_retrieve() ->
 		robot.stable = True
 		while robot.handled_commands == []:
 			await asyncio.sleep(0.05)
+	finally:
+		await _stop_loop(worker, task)
+
+
+@pytest.mark.asyncio
+async def test_a_retrieve_behind_a_delivered_tray_is_refused_at_once_so_the_tray_return_never_stalls() -> None:
+	# The robot, not the operator, empties a box holding a whole tray, with a ReturnTrayCommand
+	# that would queue behind a waiting retrieve: waiting would stall the queue for the whole wait.
+	robot = ScaleRobot(weight=900.0)
+	robot.scale_manager = SimpleNamespace(enabled=True, holds_tray=True)
+	worker = _worker(robot)
+	worker._io_box_wait = QueuedRetrieveIoBoxWait(timeout_s=10.0, poll_s=0.05)
+	events = await worker.subscribe_events()
+	await worker.enqueue_command(
+		RetrieveItemCommand(barcode="880000000001", location=LOCATION),
+		command_id="00000000-0000-4000-8000-000000000001",
+	)
+	task = await _start_loop(worker)
+	try:
+		await asyncio.sleep(0.5)
+		assert [event["code"] for event in _retrieve_results(events)] == ["io_box_occupied"]
+		assert robot.handled_commands == []
 	finally:
 		await _stop_loop(worker, task)
 
