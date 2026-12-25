@@ -982,7 +982,7 @@
 							{/each}
 						</tr>
 						{#each [
-							{ label: 'new cells, to be sized', cells: (report: LaserAutoCalibrationSideChangeReport | null) => report?.new_cells },
+							{ label: 'new cells', cells: (report: LaserAutoCalibrationSideChangeReport | null) => report?.new_cells },
 							{ label: 'removed cells', cells: (report: LaserAutoCalibrationSideChangeReport | null) => report?.removed_cells },
 							{ label: 'not found, kept', cells: (report: LaserAutoCalibrationSideChangeReport | null) => report?.kept_cells },
 							{ label: 'stored at the depth limit', cells: (report: LaserAutoCalibrationSideChangeReport | null) => report?.clamped_cells },

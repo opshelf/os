@@ -531,19 +531,25 @@ def measure_side_from_run(
     )
 
 
+def _is_sized(dimensions: Dimensions) -> bool:
+    return min(dimensions.width, dimensions.height, dimensions.length) > 0
+
+
 def apply_measurements(
     *,
     side: StorageModuleSide,
     shelves: list[Shelf],
     measurements: list[ShelfMeasurement],
     shelf_map: Mapping[int, int],
-    write_width_height: bool,
     write_length: bool,
+    skip_unsized: bool,
 ) -> list[TrayDimensionsRow]:
     """Write measured axes into every calibrated cell of each mapped grid shelf; return the rows.
 
     `shelf_map` is analysis shelf -> grid shelf. Axes not measured (or switched off) keep each
     cell's stored value, so a cell stays hidden in the kiosk while any axis is still 0.
+    `skip_unsized` leaves cells without a complete size untouched (a tray may still hold an item
+    the records place elsewhere).
     """
     by_idx = {int(shelf.shelf_idx): shelf for shelf in shelves}
     rows: list[TrayDimensionsRow] = []
@@ -553,11 +559,12 @@ def apply_measurements(
         shelf = by_idx[grid_idx]
         applied: list[Axis] = []
         values: dict[Axis, float | None] = {
-            "width": measurement.width_mm if write_width_height else None,
-            "height": measurement.height_mm if write_width_height else None,
+            "width": measurement.width_mm,
+            "height": measurement.height_mm,
             "length": measurement.length_mm if write_length else None,
         }
-        cells = [cell for cell in shelf.cells if not is_placeholder(cell)]
+        calibrated = [cell for cell in shelf.cells if not is_placeholder(cell)]
+        cells = [cell for cell in calibrated if not skip_unsized or _is_sized(cell.dimensions)]
         for axis, value in values.items():
             if value is not None and cells:
                 applied.append(axis)
@@ -588,6 +595,8 @@ def apply_measurements(
         )
         if write_length is False and measurement.length_mm is not None:
             row.flags.append("length_report_only")
+        if len(cells) < len(calibrated):
+            row.flags.append("unsized_cells_kept")
         rows.append(row)
 
     return rows

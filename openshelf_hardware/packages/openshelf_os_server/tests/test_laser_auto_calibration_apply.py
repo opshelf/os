@@ -1107,11 +1107,40 @@ async def test_a_changed_layout_with_records_lists_the_trays_but_leaves_them_uns
     sized = [key for key, cell in front.items() if cell.dimensions != UNSIZED]
     if recorded:
         assert not any(row.applied for row in rows)
-        assert all("layout_changed_report_only" in row.flags for row in rows)
+        assert all("unsized_cells_kept" in row.flags for row in rows)
         assert sized == []
     else:
         assert any("length" in row.applied for row in rows)
         assert sized
+
+
+async def test_a_new_cell_in_an_unchanged_layout_stays_unsized_on_a_side_with_records(
+    machine: _Machine,
+) -> None:
+    """A tray moved by hand shows up as a new cell; it may still hold the item recorded elsewhere."""
+    await _taught(machine)
+    _sizes_on(machine)
+    front_side = laser_replay.SIDES["front"]
+    grid = machine.grid()
+    shelf = next(shelf for shelf in grid.get_side(front_side) if int(shelf.shelf_idx) == 3)
+    new_idx = int(shelf.cells.pop().cell_idx)
+    grid.save()
+    stored = _cells(machine.grid(), front_side)
+    sized_before = {key: cell.dimensions for key, cell in stored.items() if key[0] == 3}
+    assert sized_before
+    assert all(dimensions != UNSIZED and dimensions.length != 145.0 for dimensions in sized_before.values())
+
+    analysis = laser_replay.build_analysis(MACHINE, "front_dec10", machine.tmp_path)
+    with patch.object(apply_runner, "_occupied_cells", AsyncMock(return_value=frozenset({(1, 1)}))):
+        await _front_only_run(machine, analysis)
+
+    snapshot = machine.manager._snapshot
+    assert snapshot.change_report.sides[0].layout_changed is False
+    (row,) = [row for row in snapshot.tray_dimensions if row.shelf_idx == 3]
+    assert "unsized_cells_kept" in row.flags and "length" in row.applied
+    cells = {key: cell for key, cell in _cells(machine.grid(), front_side).items() if key[0] == 3}
+    assert cells[(3, new_idx)].dimensions == UNSIZED
+    assert all(cell.dimensions.length == 145.0 for key, cell in cells.items() if key[1] != new_idx)
 
 
 async def test_a_failed_commit_puts_the_cleared_item_locations_and_bins_back(

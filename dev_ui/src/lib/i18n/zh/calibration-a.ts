@@ -86,7 +86,7 @@ export const zhCalibrationA: Record<string, string> = {
 	'sizes reset': '尺寸已重置',
 	'item locations cleared: {count}': '已清除物品位置：{count}',
 	'multi-item bins cleared: {count}': '已清除多物品料箱：{count}',
-	'new cells, to be sized': '新仓位（需设置尺寸）',
+	'new cells': '新仓位',
 	'removed cells': '已移除仓位',
 	'not found, kept': '未检测到，已保留',
 	'stored at the depth limit': '按深度极限保存',

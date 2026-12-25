@@ -57,8 +57,8 @@ async def _kept_cells(side: StorageModuleSide) -> frozenset[tuple[int, int]]:
 
 
 async def _side_has_records(side: StorageModuleSide) -> bool:
-    """Whether a changed layout would delete something on the side: an item location, an active
-    bin, or a bin still in the config (its database row may not exist yet)."""
+    """Whether the side records something: an item location, an active bin, or a bin still in
+    the config (its database row may not exist yet)."""
     if await _hidden_cells(side):
         return True
 
@@ -846,7 +846,7 @@ class ApplyRunnerMixin:
             change_report=LaserAutoCalibrationChangeReport(sides=list(self._change_report_sides))
         )
 
-    def _measure_tray_dimensions(
+    async def _measure_tray_dimensions(
         self,
         side: StorageModuleSide,
         analysis: Any,
@@ -854,13 +854,12 @@ class ApplyRunnerMixin:
         shelf_map: dict[int, int],
         *,
         measure_height: bool,
-        write: bool = True,
     ) -> list[tray_dimensions.TrayDimensionsRow]:
         """Write measured tray dims into `shelves` (not yet saved) and return the rows.
 
         Runs before the caller saves, so the dims share that save and its rollback. A failure
-        only costs the dims: the calibration itself goes on. `write=False` lists the rows and
-        writes no axis.
+        only costs the dims: the calibration itself goes on. On a side with records, cells without a
+        complete size are kept as they are.
         """
         scan_config = get_root_config().robot.grid.scan
 
@@ -869,19 +868,18 @@ class ApplyRunnerMixin:
 
         stored = [[cell.dimensions for cell in shelf.cells] for shelf in shelves]
         try:
+            # Decided before the commit deletes the records. A tray may still hold an item the
+            # records place elsewhere, so a side with records sizes only already sized cells.
+            skip_unsized = await _side_has_records(side)
             measurements = tray_dimensions.measure_side_from_run(analysis, measure_height=measure_height)
-            rows = tray_dimensions.apply_measurements(
+            return tray_dimensions.apply_measurements(
                 side=side,
                 shelves=shelves,
                 measurements=measurements,
                 shelf_map=shelf_map,
-                write_width_height=write,
-                write_length=write and scan_config.tray_depth_write_enabled is True,
+                write_length=scan_config.tray_depth_write_enabled is True,
+                skip_unsized=skip_unsized,
             )
-            if write is False:
-                for row in rows:
-                    row.flags.append("layout_changed_report_only")
-            return rows
         except Exception as exc:
             # All or nothing: a half-written side would be committed with the calibration.
             for shelf, dimensions in zip(shelves, stored, strict=True):
@@ -943,17 +941,13 @@ class ApplyRunnerMixin:
                 failures.append((completed_result.side, exc))
                 continue
 
-            # Decided before the commit deletes the records. The commit leaves such a side
-            # unsized so that nobody stores into a tray that still holds a deleted item.
-            keeps_unsized = plan.report.layout_changed is True and await _side_has_records(completed_result.side)
-            rows = self._measure_tray_dimensions(
+            rows = await self._measure_tray_dimensions(
                 completed_result.side,
                 completed_result.analysis,
                 plan.shelves,
                 # Each detected shelf pairs with one grid shelf, so all its cells map to the same one.
                 {analysis_shelf: grid_shelf for (analysis_shelf, _), (grid_shelf, _) in plan.match.key_map.items()},
                 measure_height=True,
-                write=not keeps_unsized,
             )
             await self._commit_side_plan(worker, plan)
             await self._record_tray_dimensions(completed_result.analysis, rows)
@@ -1046,7 +1040,7 @@ class ApplyRunnerMixin:
             layout_kept = _keep_rescanned_sizes(cells_before, cells_after, hidden)
             # A shelf run flies no scout line, so it measures width and length only.
             self._tray_dimension_rows = []
-            rows = self._measure_tray_dimensions(
+            rows = await self._measure_tray_dimensions(
                 side,
                 analysis,
                 list(rescanned.get_side(side)),

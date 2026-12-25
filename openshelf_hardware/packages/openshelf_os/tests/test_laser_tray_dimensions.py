@@ -202,8 +202,8 @@ def test_depth_writes_off_keeps_length_and_placeholders_are_left_alone() -> None
         shelves=[shelf],
         measurements=[measurement],
         shelf_map={0: 4},
-        write_width_height=True,
         write_length=False,
+        skip_unsized=False,
     )
 
     assert shelf.cells[0].dimensions == Dimensions(length=0.0, width=85.0, height=135.0)
