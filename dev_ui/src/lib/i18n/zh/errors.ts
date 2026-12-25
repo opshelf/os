@@ -205,7 +205,6 @@ export const ZH_ERRORS: Record<string, string> = {
 	'account_inactive': '该操作员账户未启用。',
 	'admin_required': '仅管理员可执行该操作。',
 	'axis_jog_failed': '该轴无法点动。',
-	'barcode_bin_taken': '该条码已被其他料箱使用。',
 	'barcode_from_file': '该物品的条码来自导入文件。',
 	'barcode_generation_failed': '无法生成条码。重试。',
 	'barcode_in_import': '本次导入中已有另一物品使用该条码。',

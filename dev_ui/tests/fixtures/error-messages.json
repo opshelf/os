@@ -11,7 +11,6 @@
 	"axis_moved_unexpectedly": "A motor was not where the robot left it. Check what moved it, then reset the robot.",
 	"bad_gateway": "The machine could not reach a part it needs. Try again in a moment.",
 	"bad_request": "The machine could not do what you asked. Reload and try again.",
-	"barcode_bin_taken": "That barcode is already used by another bin.",
 	"barcode_from_file": "This item's barcode comes from the import file.",
 	"barcode_generation_failed": "A barcode could not be generated. Try again.",
 	"barcode_in_import": "Another item in this import already has this barcode.",

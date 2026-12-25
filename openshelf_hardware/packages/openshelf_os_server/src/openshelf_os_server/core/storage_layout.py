@@ -1,4 +1,4 @@
-"""Customer edits of the storage layout: cell status, hand moves, tray moves and conversions.
+"""Customer edits of the storage layout: cell status, items taken out, tray moves and conversions.
 
 Items are recorded per cell, bins in the config, sizes in the grid file. This module keeps the
 three in step; the robot learns the outcome through `sync_robot_cell_locations`.
@@ -10,7 +10,6 @@ import logging
 from collections import OrderedDict
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from datetime import datetime, timezone
 from functools import cached_property
 from typing import Any, AsyncIterator, Literal, Optional
 from uuid import uuid4
@@ -19,7 +18,6 @@ from sqlalchemy import delete, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 import openshelf_os_server.core.robot as robot_core
-from openshelf_os.common import OperatingMode
 from openshelf_os.config.settings import StorageBinSettings
 from openshelf_os.robot.commands import DeliverTrayCommand, ReturnTrayCommand
 from openshelf_os.storage import CellStatus, Dimensions, StorageModuleSide
@@ -30,6 +28,8 @@ from openshelf_os_server.core.bin_storage import (
     BinWorkflowConflict,
     TRAY_NEVER_LEFT_CODES,
     _bin_row_values,
+    _history_entry,
+    _utc_now,
     ensure_worker_homed_for_bin_motion,
     ensure_worker_queue_empty_for_bin_start,
     is_io_box_occupied,
@@ -46,17 +46,23 @@ from openshelf_os_server.core.cell_states import (
     ensure_cell_position_current,
     ensure_cell_state,
     grid_cells,
-    storage_grid,
 )
 from openshelf_os_server.core.command_lifecycle import enqueue_internal
-from openshelf_os_server.core.import_jobs import ImportJobService, import_holds_bin, mutation_lock
+from openshelf_os_server.core.import_jobs import (
+    ImportJobService,
+    import_holds_bin,
+    is_mock_mode,
+    layout_grid,
+    mutation_lock,
+)
+from openshelf_os_server.core.init_progress import OVERALL_INITIALIZING, get_init_tracker
 from openshelf_os_server.core.laser_auto_calibration import (
     LaserAutoCalibrationScope,
     is_laser_auto_calibration_running,
 )
 from openshelf_os_server.core.laser_auto_calibration.models import _configured_taught_status
 from openshelf_os_server.core.manual_motion import ensure_no_tray_on_tool, robot_command_enqueue_guard
-from openshelf_os_server.core.mock_robot import get_mock_robot_runtime, mock_storage_grid
+from openshelf_os_server.core.mock_robot import get_mock_robot_runtime
 from openshelf_os_server.database.models import (
     Item,
     ItemLocation,
@@ -69,7 +75,7 @@ from openshelf_os_server.database.models import (
 )
 from openshelf_os_server.database.session import AsyncSessionLocal
 from openshelf_os_server.errors import CODE_MESSAGES, api_error, failure_detail
-from openshelf_os_server.settings import get_operating_mode, get_root_config, update_root_config
+from openshelf_os_server.settings import get_root_config, update_root_config
 
 logger = logging.getLogger(__name__)
 
@@ -90,8 +96,6 @@ class TrayMove:
     request_id: str
     state: Literal["moving", "completed", "failed"]
     error: Optional[str] = None
-    # Restored when the tray turns out never to have left.
-    previous_block: Optional[str] = None
 
 
 # Only this process knows the move it queued: after a restart the command is gone, and where the
@@ -122,14 +126,6 @@ class Conversion:
     compartments: Optional[dict[str, int]] = None
 
 
-def is_mock_mode() -> bool:
-    return get_operating_mode() == OperatingMode.mock
-
-
-def layout_grid() -> Any:
-    return mock_storage_grid() if is_mock_mode() else storage_grid()
-
-
 def has_size(dimensions: Any) -> bool:
     return min(dimensions.width, dimensions.height, dimensions.length) > 0
 
@@ -148,10 +144,6 @@ def can_calibrate_side(side: StorageModuleSide) -> bool:
 
 def shelf_keys(grid: Any, key: CellKey) -> list[CellKey]:
     return [other for other in grid_cells(grid) if other[:2] == key[:2]]
-
-
-def _utc_now() -> datetime:
-    return datetime.now(timezone.utc)
 
 
 async def publish_layout_status() -> None:
@@ -189,6 +181,9 @@ async def _ensure_machine_idle(session: AsyncSession) -> None:
             raise BinWorkflowConflict("robot_queue_busy")
     elif robot_core.robot_worker is not None:
         await ensure_worker_queue_empty_for_bin_start(robot_core.robot_worker)
+    elif get_init_tracker().snapshot()["phase"] == OVERALL_INITIALIZING:
+        # The starting robot holds its own copy of the grid and would save over the edit.
+        raise BinWorkflowConflict("robot_not_initialized")
     elif await is_laser_auto_calibration_running():
         raise BinWorkflowConflict("calibration_running")
     if await ImportJobService(session).open_job() is not None:
@@ -257,9 +252,10 @@ class StorageLayoutService:
             ).all()
         }
         service = BinStorageService(self.session)
+        rows = (await self.session.scalars(select(StorageBin).where(StorageBin.active.is_(True)))).all()
         bins = {
-            (row.side, row.shelf_idx, row.cell_idx): await service.serialize_bin(row)
-            for row in await self.session.scalars(select(StorageBin).where(StorageBin.active.is_(True)))
+            (row.side, row.shelf_idx, row.cell_idx): payload
+            for row, payload in zip(rows, await service.serialize_bins(rows))
         }
         return [
             self._serialize_cell(key, cell, states.get(key), items.get(key), bins.get(key))
@@ -292,7 +288,7 @@ class StorageLayoutService:
             "bin": bin_payload,
         }
 
-    # -- status, note and hand moves ----------------------------------------
+    # -- status, note and items taken out ----------------------------------------
 
     async def set_note(self, key: CellKey, note: Optional[str]) -> None:
         self._cell(key)
@@ -320,8 +316,14 @@ class StorageLayoutService:
         else:
             grid_status = CellStatus(status)
         if cell.status != grid_status:
+            previous = cell.status
             cell.status = grid_status
-            _save_grid(self.grid)
+            try:
+                _save_grid(self.grid)
+            except Exception:
+                # A retry must still see the difference and write the file.
+                cell.status = previous
+                raise
         await sync_robot_cell_locations(self.session)
 
     async def record_item_out(self, key: CellKey) -> None:
@@ -341,22 +343,6 @@ class StorageLayoutService:
         )
         if (live := _live_cell(key)) is not None:
             live.clear()
-
-    async def record_tray_move(self, key: CellKey, direction: Literal["out", "in"]) -> list[StorageBinWorkflow]:
-        """Record a tray or bin a person moved. Returns the bin tasks this ended."""
-        self._cell(key)
-        await self._refuse_item(key)
-        tray = await home_bin(self.session, key)
-        if tray is not None:
-            return await BinStorageService(self.session).set_status_by_hand(
-                tray, "outside" if direction == "out" else "at_home"
-            )
-        state = await ensure_cell_state(self.session, key)
-        state.block = BLOCK_TRAY_OUT if direction == "out" else None
-        state.pending_request_id = None
-        await self.session.commit()
-        await sync_robot_cell_locations(self.session)
-        return []
 
     # -- robot moves of a single-item tray ----------------------------------
 
@@ -379,9 +365,7 @@ class StorageLayoutService:
         await self._ensure_io_box(direction, placement_confirmed)
 
         state = await ensure_cell_state(self.session, key)
-        move = _remember_move(
-            TrayMove(request_id=str(uuid4()), state="moving", previous_block=state.block)
-        )
+        move = _remember_move(TrayMove(request_id=str(uuid4()), state="moving"))
         if direction == "return":
             # Still recorded here only after a delivery that failed.
             await self._take_item_out(key)
@@ -402,7 +386,8 @@ class StorageLayoutService:
         try:
             await enqueue_internal(robot_core.robot_worker, self._tray_command(key, cell, direction, move.request_id))
         except Exception as exc:
-            state.block = move.previous_block
+            # The tray never left: a delivery started at home, a return from outside.
+            state.block = BLOCK_TRAY_OUT if direction == "return" else None
             state.pending_request_id = None
             await self.session.commit()
             await sync_robot_cell_locations(self.session)
@@ -479,7 +464,7 @@ class StorageLayoutService:
         )
         move = _moves.get(str(request_id))
         if is_home:
-            state.block = None if succeeded or move is None else move.previous_block
+            state.block = None
         else:
             state.block = BLOCK_TRAY_OUT
             if succeeded:
@@ -507,10 +492,11 @@ class StorageLayoutService:
         await self._refuse_item(key)
         tray = await home_bin(self.session, key)
         if request.target == "bin":
+            assert request.barcode is not None  # the route refuses a bin without one
             await self._check_barcode(request.barcode, tray)
             _ensure_usable_compartments(request.dimensions, request.compartments)
         if tray is not None:
-            if any(w.state != "awaiting_operator" for w in await _bin_workflows(self.session, tray.id)):
+            if await BinStorageService(self.session).bin_in_motion(tray.id):
                 raise api_error(409, "bin_moving", "")
             if request.release_items is False and await BinStorageService(self.session)._member_count(tray.id):
                 raise api_error(409, "bin_holds_items", "")
@@ -523,7 +509,9 @@ class StorageLayoutService:
 
     def _width_change_mm(self, key: CellKey, tray: Optional[StorageBin], dimensions: dict[str, float]) -> float:
         """Only the width moves the holes the robot grips, on this tray and its neighbours."""
-        return abs(dimensions["width"] - self._size(key, tray)["width"])
+        present = self._size(key, tray)["width"]
+        # Laser calibration leaves a taught cell at width 0: no size was ever entered, so nothing moves.
+        return abs(dimensions["width"] - present) if present > 0 else 0.0
 
     async def _ensure_shelf_can_change(self, key: CellKey) -> None:
         """A changed width blocks the shelf until it is recalibrated, so that has to be possible."""
@@ -552,9 +540,7 @@ class StorageLayoutService:
         if moving is not None:
             raise api_error(409, "bin_moving", "")
 
-    async def _check_barcode(self, barcode: Optional[str], own_bin: Optional[StorageBin]) -> None:
-        if barcode is None:
-            raise api_error(422, "barcode_required", "")
+    async def _check_barcode(self, barcode: str, own_bin: Optional[StorageBin]) -> None:
         if barcode == EMPTY_TRAY_BARCODE:
             raise api_error(409, "bin_barcode_in_use", "")
         if await self.session.scalar(select(Item.id).where(Item.barcode == barcode)) is not None:
@@ -572,16 +558,9 @@ class StorageLayoutService:
         next startup. Until then a failure undoes it.
         """
         tray = await self.check_conversion(key, request)
-        cell = self._cell(key)
-        state = await ensure_cell_state(self.session, key)
-        previous_block = state.block
-        previous_dimensions = cell.dimensions.model_dump()
-        conversion = StorageCellConversion(
-            id=str(uuid4()),
-            side=key[0],
-            shelf_idx=key[1],
-            cell_idx=key[2],
-            plan={
+        await self._apply_plan(
+            key,
+            {
                 "target": request.target,
                 "dimensions": request.dimensions,
                 "new_tray": request.new_tray,
@@ -591,29 +570,13 @@ class StorageLayoutService:
                 "width_change_mm": self._width_change_mm(key, tray, request.dimensions),
             },
         )
-        self.session.add(conversion)
-        state.block = state.block or BLOCK_TRAY_OUT
-        await self.session.commit()
-        try:
-            _save_conversion_size(key, conversion.plan)
-            _save_conversion_bin(key, conversion.plan)
-        except Exception as exc:
-            logger.error("Storage cell conversion undone: %s", exc, exc_info=exc)
-            _set_cell_size(key, previous_dimensions)
-            state.block = previous_block
-            await self.session.delete(conversion)
-            await self.session.commit()
-            raise api_error(500, "grid_update_failed", "") from exc
-        await finish_conversion(self.session, conversion)
 
     async def check_resize(self, key: CellKey, dimensions: dict[str, float]) -> bool:
         """Refuse a size that cannot be saved; whether it differs from the present one."""
         tray = await home_bin(self.session, key)
         if dimensions == self._size(key, tray):
             return False
-        if tray is not None and any(
-            w.state != "awaiting_operator" for w in await _bin_workflows(self.session, tray.id)
-        ):
+        if tray is not None and await BinStorageService(self.session).bin_in_motion(tray.id):
             raise api_error(409, "bin_moving", "")
         if tray is not None:
             _ensure_usable_compartments(dimensions, tray.compartment_layout)
@@ -629,36 +592,49 @@ class StorageLayoutService:
         """
         if await self.check_resize(key, dimensions) is False:
             return
-        cell = self._cell(key)
         tray = await home_bin(self.session, key)
-        state = await ensure_cell_state(self.session, key)
-        conversion = StorageCellConversion(
-            id=str(uuid4()),
-            side=key[0],
-            shelf_idx=key[1],
-            cell_idx=key[2],
-            plan={
+        await self._apply_plan(
+            key,
+            {
                 "target": "resize",
                 "dimensions": dimensions,
-                "previous_block": state.block,
+                "previous_block": (await ensure_cell_state(self.session, key)).block,
                 "width_change_mm": self._width_change_mm(key, tray, dimensions),
             },
         )
-        previous_grid_dimensions = cell.dimensions.model_dump()
+
+    async def _apply_plan(self, key: CellKey, plan: dict[str, Any]) -> None:
+        """Record a change, save the grid and the config, then complete it.
+
+        Until the config is saved a failure undoes the change. The undo restores the live cell
+        first: a grid file that cannot be written then must not keep the record, or a later layout
+        change would carry out what the operator was told had failed.
+        """
+        cell = self._cell(key)
+        state = await ensure_cell_state(self.session, key)
+        previous_block = state.block
+        previous_cell = (cell.dimensions.model_dump(), cell.status, cell.item)
+        conversion = StorageCellConversion(
+            id=str(uuid4()), side=key[0], shelf_idx=key[1], cell_idx=key[2], plan=plan
+        )
         self.session.add(conversion)
-        state.block = state.block or BLOCK_TRAY_OUT
+        state.block = previous_block or BLOCK_TRAY_OUT
         await self.session.commit()
         try:
-            _save_conversion_size(key, conversion.plan)
-            _save_conversion_bin(key, conversion.plan)
+            _save_conversion_size(key, plan)
+            _save_conversion_bin(key, plan)
         except Exception as exc:
-            logger.error("Storage cell resize undone: %s", exc, exc_info=exc)
-            _set_cell_size(key, previous_grid_dimensions, is_new_tray=False)
-            state.block = conversion.plan["previous_block"]
+            logger.error("Storage cell %s undone: %s", plan["target"], exc, exc_info=exc)
+            _restore_cell(key, *previous_cell)
+            state.block = previous_block
             await self.session.delete(conversion)
             await self.session.commit()
             raise api_error(500, "grid_update_failed", "") from exc
-        await finish_conversion(self.session, conversion)
+        ended = await finish_conversion(self.session, conversion)
+        if robot_core.robot_worker is not None:
+            service = BinStorageService(self.session)
+            for workflow in ended:
+                await service.publish_workflow(robot_core.robot_worker, workflow)
 
 
 def _ensure_usable_compartments(dimensions: dict[str, float], compartments: Optional[dict[str, int]]) -> None:
@@ -667,9 +643,10 @@ def _ensure_usable_compartments(dimensions: dict[str, float], compartments: Opti
 
 
 def _save_grid(grid: Any) -> None:
-    # A simulated layout has no file behind it.
-    if grid.filename:
-        grid.save()
+    if not grid.filename:
+        # Only a simulated grid beside a grid file that cannot be read has none; that file stays.
+        raise OSError("no storage grid file to write")
+    grid.save()
 
 
 def _set_cell_size(key: CellKey, dimensions: dict[str, float], is_new_tray: bool = True) -> None:
@@ -680,6 +657,19 @@ def _set_cell_size(key: CellKey, dimensions: dict[str, float], is_new_tray: bool
         # The live grid still marks a removed bin's cell as occupied.
         cell.clear()
     _save_grid(grid)
+
+
+def _restore_cell(key: CellKey, dimensions: dict[str, float], status: Any, item: Any) -> None:
+    """Put the live cell back as it was; the grid file follows if it can."""
+    grid = layout_grid()
+    cell = grid_cells(grid)[key]
+    cell.dimensions = Dimensions(**dimensions)
+    cell.status = status
+    cell.item = item
+    try:
+        _save_grid(grid)
+    except Exception as exc:
+        logger.error("Storage grid could not be written back: %s", exc, exc_info=exc)
 
 
 def _save_conversion_size(key: CellKey, plan: dict[str, Any]) -> None:
@@ -730,8 +720,13 @@ def _bin_settings(key: CellKey, plan: dict[str, Any]) -> StorageBinSettings:
     )
 
 
-async def finish_conversion(session: AsyncSession, conversion: StorageCellConversion) -> None:
-    """Bring the database in line with the saved grid and config, in one transaction."""
+async def finish_conversion(
+    session: AsyncSession, conversion: StorageCellConversion
+) -> list[StorageBinWorkflow]:
+    """Bring the database in line with the saved grid and config, in one transaction.
+
+    Returns the tasks it ended, for the caller to publish.
+    """
     plan = conversion.plan
     key = (conversion.side, conversion.shelf_idx, conversion.cell_idx)
     if plan["target"] == "resize":
@@ -739,8 +734,9 @@ async def finish_conversion(session: AsyncSession, conversion: StorageCellConver
         block = plan["previous_block"]
     else:
         block = BLOCK_TRAY_OUT if plan["target"] == "single" and plan["new_tray"] == "outside" else None
+    ended: list[StorageBinWorkflow] = []
     if plan.get("old_bin_id") is not None:
-        await _retire_bin(session, plan["old_bin_id"])
+        ended = await _retire_bin(session, plan["old_bin_id"])
     if plan["target"] == "bin":
         session.add(
             StorageBin(
@@ -760,6 +756,7 @@ async def finish_conversion(session: AsyncSession, conversion: StorageCellConver
     await session.delete(conversion)
     await session.commit()
     await sync_robot_cell_locations(session)
+    return ended
 
 
 async def _resize_bin_row(session: AsyncSession, key: CellKey) -> None:
@@ -771,19 +768,20 @@ async def _resize_bin_row(session: AsyncSession, key: CellKey) -> None:
         setattr(row, name, value)
 
 
-async def _retire_bin(session: AsyncSession, bin_id: int) -> None:
-    """Take a bin out of use: its contents are outside storage and its tasks are over."""
+async def _retire_bin(session: AsyncSession, bin_id: int) -> list[StorageBinWorkflow]:
+    """Take a bin out of use: its contents are outside storage and its tasks are over.
+
+    Returns the tasks it cancelled.
+    """
     row = await session.get(StorageBin, bin_id)
     if row is None:
-        return
+        return []
     await session.execute(delete(StorageBinItem).where(StorageBinItem.bin_id == bin_id))
-    for workflow in await _bin_workflows(session, bin_id):
+    cancelled = await _bin_workflows(session, bin_id)
+    for workflow in cancelled:
         workflow.state = "cancelled"
         workflow.completed_at = _utc_now()
-        workflow.history = [
-            *(workflow.history or []),
-            {"state": "cancelled", "at": _utc_now().isoformat(), "detail": "bin removed from its cell"},
-        ]
+        workflow.history = [*(workflow.history or []), _history_entry("cancelled", "bin removed from its cell")]
     for workflow in await session.scalars(
         select(StorageBinWorkflow).where(
             StorageBinWorkflow.bin_id == bin_id, StorageBinWorkflow.state == "failed"
@@ -796,6 +794,7 @@ async def _retire_bin(session: AsyncSession, bin_id: int) -> None:
     row.gross_weight = None
     # The new bin's row takes over the barcode and the cell only once this one let go of them.
     await session.flush()
+    return cancelled
 
 
 async def finish_pending_conversions(session: AsyncSession) -> None:
@@ -838,7 +837,7 @@ async def ensure_calibration_allowed(session: AsyncSession, worker: Any, scope: 
         for tray in bins_out:
             if await import_holds_bin(session, tray.barcode):
                 raise api_error(409, "bin_import_in_progress", "")
-            if any(w.state != "awaiting_operator" for w in await _bin_workflows(session, tray.id)):
+            if await BinStorageService(session).bin_in_motion(tray.id):
                 raise api_error(409, "bin_moving", "")
         away = set()
     else:
@@ -883,7 +882,10 @@ async def record_trays_found(side: str, shelf_idx: int, cell_idx: Optional[int] 
         )
         await session.commit()
         service = BinStorageService(session)
-        for tray in await _bins_out(session, side, shelf_idx, cell_idx):
+        # A refusal rolls the session back, which expires every row loaded before it.
+        bin_ids = [tray.id for tray in await _bins_out(session, side, shelf_idx, cell_idx)]
+        for bin_id in bin_ids:
+            tray = await session.get(StorageBin, bin_id)
             try:
                 ended = await service.set_status_by_hand(tray, "at_home")
             except BinWorkflowConflict as exc:

@@ -16,6 +16,7 @@ from openshelf_os_server.core.bin_storage import BinStorageService, RobotEventPu
 from openshelf_os_server.core.import_jobs import notify_command_result
 from openshelf_os_server.database.models import Telemetry
 from openshelf_os_server.database.session import AsyncSessionLocal
+from openshelf_os_server.middleware.inventory_events import publish_inventory_changed
 
 logger = logging.getLogger(__name__)
 EVENT_DRAIN_TIMEOUT_S = 5.0
@@ -118,6 +119,8 @@ async def _apply_tray_move_event(payload: dict[str, Any]) -> bool:
             return False
     if payload.get("message") == "success":
         await flush_telemetry(is_cycle=payload.get("command") == "store_item")
+    # The robot result is internal, so open inventory views only learn of the move from this.
+    await publish_inventory_changed()
     return True
 
 

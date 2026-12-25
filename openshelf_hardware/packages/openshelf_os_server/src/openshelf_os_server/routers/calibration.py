@@ -58,7 +58,7 @@ from openshelf_os_server.core.laser_auto_calibration.gripper_runner import calib
 from openshelf_os_server.core.manual_motion import manual_motion_guard
 from openshelf_os_server.core import tray_clear as tray_clear_check
 from openshelf_os_server.core.bin_storage import is_reserved_bin_location, reserved_bin_locations, sync_robot_cell_locations
-from openshelf_os_server.core.cell_states import BLOCK_TRAY_OUT, cell_state, ensure_cell_position_current, mark_positions_current, ungrippable_cell_locations
+from openshelf_os_server.core.cell_states import ensure_cell_position_current, ensure_cell_tray_home, mark_positions_current, ungrippable_cell_locations
 from openshelf_os_server.core.storage_layout import ensure_calibration_allowed
 from openshelf_os_server.database.session import AsyncSessionLocal
 from openshelf_os_server.errors import CODE_MESSAGES, api_error, classify_hardware_error, error_detail, hardware_api_error, internal_error_detail, standardize_http_detail
@@ -195,16 +195,12 @@ async def _ensure_cell_is_testable(
 	key = (location.side.value, location.shelf_idx, location.cell_idx)
 	async with AsyncSessionLocal() as session:
 		await ensure_cell_position_current(session, key)
-		state = await cell_state(session, key)
-		if state is not None and state.block == BLOCK_TRAY_OUT:
-			raise api_error(status.HTTP_409_CONFLICT, "cell_tray_out", "")
+		await ensure_cell_tray_home(session, key)
 		if not allow_tray_home:
 			# Grip tests exercise the tray in its home; single-item transfers would record a fake
 			# item there.
 			if await is_reserved_bin_location(key, session):
 				raise api_error(status.HTTP_400_BAD_REQUEST, "cell_bin_home")
-			if state is not None and state.block is not None:
-				raise api_error(status.HTTP_409_CONFLICT, "cell_unavailable", "")
 
 	return cell
 

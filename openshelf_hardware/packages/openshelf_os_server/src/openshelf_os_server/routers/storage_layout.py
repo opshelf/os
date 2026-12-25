@@ -16,15 +16,12 @@ from openshelf_os.config.settings import (
 )
 from openshelf_os.storage import StorageModuleSide
 
-from ..core.bin_storage import BinStorageService
 from ..core.cell_states import CellKey
-from ..core.import_jobs import import_holds_bin
 from ..core.storage_layout import (
     Conversion,
     StorageLayoutService,
     TrayMove,
     can_calibrate_side,
-    home_bin,
     is_mock_mode,
     layout_change,
     tray_move,
@@ -72,11 +69,6 @@ class CellUpdate(CellRequest):
     dimensions: Optional[LayoutDimensions] = Field(
         default=None, description="A changed width blocks the whole shelf until it is recalibrated."
     )
-
-
-class HandMove(CellRequest):
-    object: Literal["item", "tray"]
-    direction: Literal["out", "in"]
 
 
 class TrayMoveRequest(CellRequest):
@@ -168,24 +160,11 @@ async def update_cell(request: CellUpdate, session: AsyncSession = Depends(get_d
     return {"success": True}
 
 
-@router.post("/cells/hand-move", summary="Record a move made by hand", responses=response_docs(model=BooleanSuccess, errors=(401, 403, 404, 409, 422)))
-async def record_hand_move(request: HandMove, session: AsyncSession = Depends(get_db)) -> Dict[str, bool]:
-    """Record an item a person took out, or a tray or bin a person took out or put back. Nothing moves."""
-    if request.object == "item" and request.direction == "in":
-        raise api_error(422, "validation_failed", "")
-    service = StorageLayoutService(session)
-    ended = []
+@router.post("/cells/item-outside", summary="Record an item taken out by hand", responses=response_docs(model=BooleanSuccess, errors=(401, 403, 404, 409, 422)))
+async def record_item_outside(request: CellRequest, session: AsyncSession = Depends(get_db)) -> Dict[str, bool]:
+    """Record that a person took out the item of a cell. The tray stays in its cell; nothing moves."""
     async with layout_change(session):
-        if request.object == "item":
-            await service.record_item_out(request.key)
-        else:
-            tray = await home_bin(session, request.key)
-            if tray is not None and await import_holds_bin(session, tray.barcode):
-                raise api_error(409, "bin_import_in_progress", "")
-            ended = await service.record_tray_move(request.key, request.direction)
-    if robot_core.robot_worker is not None:
-        for workflow in ended:
-            await BinStorageService(session).publish_workflow(robot_core.robot_worker, workflow)
+        await StorageLayoutService(session).record_item_out(request.key)
     return {"success": True}
 
 

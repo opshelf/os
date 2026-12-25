@@ -12,6 +12,7 @@ from typing import Any
 
 from sqlalchemy import delete, func, select
 
+import openshelf_os.common as common
 from openshelf_os.config.motor_models import MotorName
 from openshelf_os.faults import FAULT_MESSAGES
 from openshelf_os.storage import Cell, CellItem, CellStatus, Dimensions, Shelf, StorageGrid, StorageModuleCellLocation
@@ -28,6 +29,7 @@ from openshelf_os_server.database.models import (
 	StorageBinWorkflow,
 )
 from openshelf_os_server.database.session import AsyncSessionLocal
+from openshelf_os_server.settings import get_config_path, get_root_config
 
 logger = logging.getLogger(__name__)
 
@@ -64,15 +66,26 @@ def _deterministic_weight(barcode: str) -> float:
 	return float(100 + int.from_bytes(digest[:2], "big") % 4901)
 
 
+def _new_grid_path() -> str:
+	"""Where a simulated grid is saved on its first edit; empty when a file there must stay as it is."""
+	try:
+		path = common.resolve_grid_path(get_root_config(), get_config_path())
+	except Exception:
+		return ""
+	return "" if os.path.exists(path) else path
+
+
 def mock_storage_grid() -> StorageGrid:
 	"""The machine's own shelf layout, or a simulated one where no layout is set up yet."""
 	try:
 		grid = storage_grid()
 	except Exception as exc:
 		logger.debug("No storage grid file; simulating one: %s", exc)
+		filename = _new_grid_path()
 	else:
 		if grid.front_module or grid.back_module:
 			return grid
+		filename = grid.filename
 	return StorageGrid(
 		**{
 			side: [
@@ -92,7 +105,8 @@ def mock_storage_grid() -> StorageGrid:
 				for shelf_idx in range(MOCK_SHELVES_PER_SIDE)
 			]
 			for side in MOCK_SIDES
-		}
+		},
+		filename=filename,
 	)
 
 

@@ -355,7 +355,6 @@ CODE_MESSAGES: dict[str, str] = {
     "axis_jog_failed": "The axis could not jog.",
     "calibration_abort_failed": "The calibration could not be aborted.",
     "cell_test_failed": "The cell test failed.",
-    "barcode_bin_taken": "That barcode is already used by another bin.",
     "barcode_item_taken": "That barcode belongs to an item.",
     "barcode_too_long": "That barcode is longer than {max} characters.",
     "bin_access_level_mismatch": "The item's access level differs from the other items in this bin.",

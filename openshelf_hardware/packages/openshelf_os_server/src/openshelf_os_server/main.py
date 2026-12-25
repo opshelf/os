@@ -85,7 +85,10 @@ from openshelf_os_server.core.logging_config import (
     get_correlation_id,
     get_logger,
 )
-from openshelf_os_server.core.migrations import rename_module_side_values
+from openshelf_os_server.core.migrations import (
+    ensure_active_only_storage_bins,
+    rename_module_side_values,
+)
 from openshelf_os_server.core.mock_robot import (
     get_mock_robot_runtime,
     start_mock_robot_runtime,
@@ -743,21 +746,23 @@ def _schema_state(database_url: str) -> _SchemaState:
         sync_engine.dispose()
 
 
-def _apply_module_side_rename(database_url: str) -> None:
-    """Re-run the idempotent side-value rename that a baseline stamp skips.
+def _apply_startup_fixes(database_url: str) -> None:
+    """Re-run the idempotent fixes that a baseline stamp skips.
 
-    `_schema_state` compares table and column names only, so the data-only
-    revision f9a0b1c2d3e4 (left/right to front/back in `item_locations` and
-    `storage_bins`) is invisible to it: a field database stamped onto head
-    would keep its old side values under code that no longer matches them.
-    The UPDATEs only touch rows that still carry the old values, so re-running
-    them after every startup path is a no-op in steady state.
+    `_schema_state` compares table and column names only, so it cannot see the
+    data-only revision f9a0b1c2d3e4 (left/right to front/back in `item_locations`
+    and `storage_bins`), nor a failed `storage_bins` rebuild of revision
+    6e7f8a9b0c1d (the table-wide unique constraints stay): a field database
+    stamped onto head would keep both under code that no longer matches them.
+    Each fix is a no-op once applied, so re-running them after every startup
+    path is free in steady state.
     """
     sync_engine = create_engine(database_url, poolclass=NullPool)
 
     try:
         with sync_engine.begin() as connection:
             rename_module_side_values(connection, forward=True)
+            ensure_active_only_storage_bins(connection)
     finally:
         sync_engine.dispose()
 
@@ -806,12 +811,12 @@ def _run_migrations() -> None:
                 model_tables=len(Base.metadata.tables),
             )
             command.stamp(alembic_cfg, "head")
-            _apply_module_side_rename(db_url)
+            _apply_startup_fixes(db_url)
             logger.info("database_migrations_complete", action="baseline_stamp")
             return
 
         if state.current_revisions == heads and schema_is_current is True:
-            _apply_module_side_rename(db_url)
+            _apply_startup_fixes(db_url)
             logger.info("database_migrations_complete", action="already_at_head")
             return
 
@@ -832,7 +837,7 @@ def _run_migrations() -> None:
             script_location=str(Path(__file__).parent / "alembic"),
         )
         command.upgrade(alembic_cfg, "head")
-        _apply_module_side_rename(db_url)
+        _apply_startup_fixes(db_url)
         logger.info("database_migrations_complete")
     except Exception as e:
         logger.error("migration_failed", error=str(e), exc_info=True)  # noqa: G201

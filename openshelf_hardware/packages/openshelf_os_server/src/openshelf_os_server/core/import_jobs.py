@@ -43,6 +43,7 @@ from openshelf_os_server.core.bin_storage import (
     unavailable_cell_locations,
     unusable_bin_homes,
 )
+from openshelf_os_server.core.cell_states import storage_grid
 from openshelf_os_server.core.mass import validate_mass
 from openshelf_os_server.core.storage import StorageService
 from openshelf_os_server.core.validation import ValidationError
@@ -59,7 +60,7 @@ from openshelf_os_server.database.models import (
     User,
 )
 from openshelf_os_server.database.session import AsyncSessionLocal
-from openshelf_os_server.settings import get_config_path, get_operating_mode, get_root_config
+from openshelf_os_server.settings import get_operating_mode
 
 logger = logging.getLogger(__name__)
 
@@ -266,23 +267,17 @@ def _row_dimensions(row: ImportRowInput, error: Callable[[str, str], None]) -> O
     return planned or None
 
 
-def _robot_grid() -> Any:
-    """The robot's storage grid, or the configured grid file when no robot runs."""
-    worker = robot_core.robot_worker
-    grid = getattr(getattr(worker, "_robot", None), "_grid", None)
-    if grid is not None:
-        return grid
-    try:
-        from openshelf_os.storage import StorageGrid  # noqa: PLC0415
-
-        return StorageGrid.load_from_file(common.resolve_grid_path(get_root_config(), get_config_path()))
-    except Exception as exc:  # pragma: no cover - depends on device files
-        logger.warning("import_fit_check_grid_unavailable: %s", exc, exc_info=exc)
-        return None
-
-
 def is_mock_mode() -> bool:
     return get_operating_mode() == common.OperatingMode.mock
+
+
+def layout_grid() -> Any:
+    """The simulated grid in mock mode, otherwise the robot's or the configured one."""
+    if is_mock_mode():
+        from openshelf_os_server.core.mock_robot import mock_storage_grid  # noqa: PLC0415
+
+        return mock_storage_grid()
+    return storage_grid()
 
 
 def event_publisher() -> Optional[EventPublisher]:
@@ -925,12 +920,11 @@ class ImportJobService:
             ).all()
             if isinstance(payload, dict) and payload.get("command") == "store_item"
         )
-        if is_mock_mode():
-            from openshelf_os_server.core.mock_robot import mock_storage_grid  # noqa: PLC0415
-
-            grid = mock_storage_grid()
-        else:
-            grid = _robot_grid()
+        try:
+            grid = layout_grid()
+        except Exception as exc:  # pragma: no cover - depends on device files
+            logger.warning("import_fit_check_grid_unavailable: %s", exc, exc_info=exc)
+            grid = None
         if grid is None:
             # Without a grid the robot's own allocation decides; never skip on a guess.
             return True
@@ -1497,6 +1491,7 @@ __all__ = [
     "generate_barcode",
     "import_holds_bin",
     "is_mock_mode",
+    "layout_grid",
     "mutation_lock",
     "notify_command_result",
 ]

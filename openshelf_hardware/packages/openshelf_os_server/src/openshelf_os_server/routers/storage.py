@@ -36,7 +36,7 @@ from ..database.models import (
     User,
 )
 from ..core.bin_storage import ACTIVE_STATES, BATCH_OPERATION, BinStorageService, BinWorkflowConflict, NoCompatibleBinError, ensure_bin_in_io_box, ensure_worker_homed_for_bin_motion, ensure_worker_queue_empty_for_bin_start, is_io_box_occupied, is_reserved_bin_barcode, sync_robot_cell_locations
-from ..core.cell_states import CellKey, cell_item, cell_state, cell_states, mark_positions_current
+from ..core.cell_states import CellKey, cell_item, cell_state, cell_states, ensure_cell_tray_home, mark_positions_current, storage_grid
 from ..core.import_jobs import ImportJobService, import_holds_bin, mutation_lock
 from ..core.mock_robot import get_mock_robot_runtime
 from ..core.storage import StorageService
@@ -62,7 +62,7 @@ from openshelf_os.storage import (
 )
 from openshelf_os_server.core.storage_module import StorageModuleSideDto, side_to_s
 from openshelf_os_server.errors import api_error, failure_detail, render_sentence
-from openshelf_os_server.settings import get_config_path, get_operating_mode, get_root_config, save_root_config
+from openshelf_os_server.settings import get_operating_mode, get_root_config, save_root_config
 
 logger = logging.getLogger(__name__)
 
@@ -716,7 +716,7 @@ async def assign_tray(
     home, and the barcode must be unreserved by another tray or item.
     """
     try:
-        grid = _get_robot_grid()
+        grid = storage_grid()
     except Exception as exc:
         raise _grid_load_error(exc) from exc
 
@@ -745,6 +745,8 @@ async def assign_tray(
     # A bin placed over a recorded item would make both unreachable.
     if await cell_item(session, (side.value, shelf_idx, cell_idx)) is not None:
         raise api_error(409, "cell_holds_item", "")
+    # Its tray is outside, so the bin would read at home beside a cell that stays blocked.
+    await ensure_cell_tray_home(session, (side.value, shelf_idx, cell_idx))
 
     active_barcodes = (
         await session.execute(select(StorageBin.barcode).where(StorageBin.active.is_(True)))
@@ -1066,7 +1068,7 @@ async def _start_worker_bin_workflow(
     return {"storage_mode": "bin", "workflow": await service.serialize_workflow(workflow)}
 
 
-@router.get("/bin-workflows/interrupted", responses=response_docs(model=BinWorkflowsResponse, errors=(401, 403)), dependencies=[Depends(require_permissions("storage:read"))])
+@router.get("/bin-workflows/interrupted", responses=response_docs(model=InterruptedTraysResponse, errors=(401, 403)), dependencies=[Depends(require_permissions("storage:read"))])
 async def get_crash_interrupted_bin_workflows(session: AsyncSession = Depends(get_db)) -> Dict[str, Any]:
     """List tray motions a crash or emergency stop interrupted whose tray is still marked outside. The crash dialog names these trays and their home cells so the operator can put them back."""
     service = BinStorageService(session)
@@ -1539,9 +1541,9 @@ async def add_item_location(
     Takes the barcode and the zero-based side/shelf/cell of the location in the request body.
     Adds database occupancy for an item without moving hardware. Occupied cells and
     incompatible bin state are
-    rejected. Tray homes are usable while their tray is away; the tray's return then reports
-    the occupied home instead. The status stream overlays these database locations on the
-    grid.
+    rejected, as is a cell whose single tray is out. Bin homes are usable while their bin is
+    away; the bin's return then reports the occupied home instead. The status stream overlays
+    these database locations on the grid.
     """
     storage_service = StorageService(session)
     barcode = location.barcode
@@ -1552,6 +1554,7 @@ async def add_item_location(
     bin_service = BinStorageService(session)
     if await bin_service.item_bin(db_item.id) is not None:
         raise api_error(409, "reserved_tray_item", "")
+    await ensure_cell_tray_home(session, (location.side.value, location.shelf_idx, location.cell_idx))
 
     try:
         storage_location = await storage_service.add_item_location(
@@ -1710,8 +1713,8 @@ async def update_storage_cell(
 
 
 def _holds_cell(state: StorageCellState) -> bool:
-    """Whether a cell's state is more than a note, so renumbering it would mislead the robot."""
-    return state.block is not None or state.position_stale
+    """Whether the cell's tray is outside the machine; a stale position or a note does not hold the cell."""
+    return state.block is not None
 
 
 async def _mark_taught(session: AsyncSession, keys: List[CellKey]) -> None:
@@ -1727,15 +1730,6 @@ def _moves_cell(cell: Cell, payload: GridCellUpdate) -> bool:
     return point is None or (point.x, point.y) != (payload.x, payload.y)
 
 
-def _get_robot_grid():
-    if robot_core.robot_worker is not None and robot_core.robot_worker._robot._grid is not None:
-        return robot_core.robot_worker._robot._grid
-
-    grid_path = common.resolve_grid_path(get_root_config(), get_config_path())
-
-    return StorageGrid.load_from_file(grid_path)
-
-
 @router.get(
     "/grid",
     dependencies=[Depends(require_permissions("storage:read"))],
@@ -1749,7 +1743,7 @@ async def get_storage_grid() -> Dict[str, Any]:
     item-location database records; use the status stream for database-overlaid occupancy.
     """
     try:
-        grid = _get_robot_grid()
+        grid = storage_grid()
     except Exception as exc:
         raise _grid_load_error(exc) from exc
 
@@ -1772,7 +1766,7 @@ async def add_grid_shelf(
     """
     await ensure_laser_auto_calibration_not_running()
     try:
-        grid = _get_robot_grid()
+        grid = storage_grid()
         grid.add_shelf(side)
         return {"success": True}
     except Exception as exc:
@@ -1829,7 +1823,7 @@ async def delete_shelf(
         raise api_error(409, "shelf_occupied", "")
 
     try:
-        grid = _get_robot_grid()
+        grid = storage_grid()
         grid.remove_shelf(side, shelf_idx)
         # The notes move with their shelves; lowest first, so no two rows meet in one cell.
         for row in states:
@@ -1839,6 +1833,7 @@ async def delete_shelf(
                 row.shelf_idx -= 1
             await session.flush()
         await session.commit()
+        await sync_robot_cell_locations(session)
         return {"success": True}
     except IndexError as exc:
         raise _grid_location_error(exc) from exc
@@ -1862,7 +1857,7 @@ async def add_grid_cell(
     """
     await ensure_laser_auto_calibration_not_running()
     try:
-        grid = _get_robot_grid()
+        grid = storage_grid()
         grid.add_cell(side, shelf_idx)
         return {"success": True}
     except IndexError as exc:
@@ -1913,11 +1908,12 @@ async def delete_cell(
         raise api_error(409, "cell_occupied", "")
 
     try:
-        grid = _get_robot_grid()
+        grid = storage_grid()
         grid.remove_cell(side, shelf_idx, cell_idx)
         if state is not None:
             await session.delete(state)
             await session.commit()
+            await sync_robot_cell_locations(session)
         return {"success": True}
     except IndexError as exc:
         raise _grid_location_error(exc) from exc
@@ -1944,7 +1940,7 @@ async def update_grid_cell(
     """
     await ensure_laser_auto_calibration_not_running()
     try:
-        grid = _get_robot_grid()
+        grid = storage_grid()
         cell = grid.get_cell(StorageModuleCellLocation(side=side, shelf_idx=shelf_idx, cell_idx=cell_idx))
     except IndexError as exc:
         raise _grid_location_error(exc) from exc
@@ -2027,7 +2023,7 @@ async def update_grid_cells(
     """
     await ensure_laser_auto_calibration_not_running()
     try:
-        grid = _get_robot_grid()
+        grid = storage_grid()
     except Exception as exc:
         raise _grid_load_error(exc) from exc
 

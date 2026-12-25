@@ -542,6 +542,11 @@ class BinStorageService:
         members = await self._contents([int(row.id)])
         return self._serialize_bin_row(row, members.get(int(row.id), []))
 
+    async def serialize_bins(self, rows: Sequence[StorageBin]) -> list[dict[str, Any]]:
+        """Serialize several bins with their contents read in one query."""
+        contents = await self._contents([int(row.id) for row in rows])
+        return [self._serialize_bin_row(row, contents.get(int(row.id), [])) for row in rows]
+
     async def item_bin(self, item_id: int) -> Optional[StorageBin]:
         return (
             await self.session.execute(

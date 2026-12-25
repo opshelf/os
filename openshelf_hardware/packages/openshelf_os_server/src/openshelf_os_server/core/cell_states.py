@@ -107,7 +107,7 @@ async def stale_cell_locations(session: AsyncSession) -> set[CellKey]:
 
 
 async def blocked_cell_locations(session: AsyncSession) -> set[CellKey]:
-    """Cells an operator marked occupied, and cells whose tray is outside the machine."""
+    """Cells whose tray is outside the machine."""
     return {
         state_key(row)
         for row in await session.scalars(select(StorageCellState).where(StorageCellState.block.is_not(None)))
