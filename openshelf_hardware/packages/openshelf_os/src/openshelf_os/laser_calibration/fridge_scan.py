@@ -17,8 +17,9 @@ from openshelf_os.fridge import DOOR_HALF_WIDTH_MM, DemoFridge, DoorDirection
 from .core import *
 from .flying import scan_line_positions_flying, write_flying_line_samples
 
-# Past this stage extension the toolhead body reaches the door leaf's face (LB5 fridge cabinet CAD).
-FRIDGE_SCAN_STAGE_MAX_MM = 45.0
+# The toolhead body sweeps this close past the open door: it touches the leaf's face at stage 38-40
+# (measured on lb5-1 2026-12-25; the CAD says 50).
+FRIDGE_SCAN_STAGE_MAX_MM = 30.0
 # Half the shelf width (LB5 fridge cabinet CAD); the scout column reads the shelf's outer end.
 FRIDGE_SHELF_HALF_WIDTH_MM = 342.0
 FRIDGE_SCOUT_INSET_MM = 20.0

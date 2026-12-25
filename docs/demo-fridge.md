@@ -136,8 +136,8 @@ Before a run on the back side:
 
 The scan pose for the fridge is derived, not configured: it is the front scan pose
 moved deeper by `STAGE_EXTENSION_SHELF_BACK - STAGE_EXTENSION_SHELF_FRONT`. The
-stage takes that up to 45 mm, where the toolhead body would reach the door, and z
-takes the rest.
+stage takes that up to 30 mm, short of the 38 mm where the toolhead body touches the
+door, and z takes the rest.
 
 The run opens the door to the right, finds the door's edge with the laser from the
 front scan pose, scans the uncovered half, then does the same to the left. The two

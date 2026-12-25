@@ -209,12 +209,12 @@ async def test_both_door_passes_make_one_scan_of_the_whole_fridge(monkeypatch, t
 		"door open_right",
 		"pose 13",
 		"retract",
-		"pose 45",
+		"pose 30",
 		"retract",
 		"door open_left",
 		"pose 13",
 		"retract",
-		"pose 45",
+		"pose 30",
 		"retract",
 		"door closed",
 	]
@@ -266,7 +266,7 @@ async def test_an_aborted_scan_never_moves_the_door(monkeypatch, tmp_path) -> No
 
 def test_fridge_pose_keeps_the_body_outside_the_door_and_puts_the_rest_on_z() -> None:
 	pose = fridge_scan_config(scan_config(), stage_front_mm=48.0, stage_back_mm=100.0)
-	assert (pose.laser_scan_pose_stage_mm, pose.laser_scan_pose_z_delta_from_place_mm) == (45.0, -20.5)
+	assert (pose.laser_scan_pose_stage_mm, pose.laser_scan_pose_z_delta_from_place_mm) == (30.0, -5.5)
 
 	pose = fridge_scan_config(scan_config(), stage_front_mm=48.0, stage_back_mm=60.0)
 	assert (pose.laser_scan_pose_stage_mm, pose.laser_scan_pose_z_delta_from_place_mm) == (25.0, -40.5)
