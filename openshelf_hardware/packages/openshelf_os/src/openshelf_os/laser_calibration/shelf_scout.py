@@ -27,6 +27,8 @@ class ShelfSurfaceEdge:
 	y_mm: float
 	# Hole segments its probe rows found; None until probed.
 	candidate_count: int | None = None
+	# Placed by the scan (the floor seed, or a shelf run's known edge), not seen by the scout.
+	seeded: bool = False
 
 
 SampleDepth = Callable[..., Awaitable[float | None]]

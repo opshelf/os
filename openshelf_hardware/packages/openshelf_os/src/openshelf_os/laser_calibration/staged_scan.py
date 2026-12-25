@@ -236,6 +236,7 @@ def load_staged_scan_state(
 				x_mm=float(edge["x_mm"]),
 				y_mm=float(edge["y_mm"]),
 				candidate_count=edge.get("candidate_count"),
+				seeded=bool(edge.get("seeded", False)),
 			)
 			for edge in metadata.get("shelf_edges", [])
 		]

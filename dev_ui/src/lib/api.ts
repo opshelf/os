@@ -815,6 +815,34 @@ export interface LaserAutoCalibrationSideChangeReport {
 	estimated_depth_cells: LaserAutoCalibrationCellRef[];
 }
 
+export type TrayDimensionsAxis = 'width' | 'height' | 'length';
+
+// What the tray dimensions stage measured on one shelf and which axes it wrote into the cells.
+export interface TrayDimensionsRow {
+	// The side arrives in the device vocabulary; compare via sideIndex().
+	side: string;
+	// -1 when the scanned shelf matched no grid shelf.
+	shelf_idx: number;
+	analysis_shelf_idx: number;
+	tray_count: number;
+	face_span_mm: number | null;
+	pitch_mm: number | null;
+	width_mm: number | null;
+	height_pitch_mm: number | null;
+	height_mm: number | null;
+	height_source: 'measured' | 'manual' | 'not_measured';
+	step_mm: number | null;
+	step_spread_mm: number | null;
+	step_count: number;
+	outer_depth_mm: number | null;
+	raw_length_mm: number | null;
+	length_mm: number | null;
+	// Axes written into the shelf's cells; the others kept their stored values.
+	applied: TrayDimensionsAxis[];
+	// Machine codes; a few carry a count as "code=N".
+	flags: string[];
+}
+
 export interface LaserAutoCalibrationSnapshot {
 	state: 'idle' | 'starting' | 'running' | 'applying' | 'completed' | 'failed' | 'cancelled';
 	session_id: string | null;
@@ -841,6 +869,8 @@ export interface LaserAutoCalibrationSnapshot {
 	gripper_open_position?: GripperOpenPositionResult | null;
 	// Absent on devices that predate it.
 	change_report?: { sides: LaserAutoCalibrationSideChangeReport[] } | null;
+	// Absent on devices that predate it.
+	tray_dimensions?: TrayDimensionsRow[] | null;
 	error: string | null;
 	error_detail?: {
 		phase: string | null;

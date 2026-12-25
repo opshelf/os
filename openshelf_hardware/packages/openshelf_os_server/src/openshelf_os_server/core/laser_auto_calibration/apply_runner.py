@@ -12,6 +12,7 @@ from openshelf_os.config.laser_scan import (
     LaserScanXYOffsetConfig,
     LaserScanZOffsetModelConfig,
 )
+from openshelf_os.laser_calibration import tray_dimensions
 from openshelf_os_server.core.cell_states import cell_states, mark_positions_current
 from openshelf_os_server.core.storage import StorageService
 from openshelf_os_server.database.models import (
@@ -832,6 +833,66 @@ class ApplyRunnerMixin:
             change_report=LaserAutoCalibrationChangeReport(sides=list(self._change_report_sides))
         )
 
+    def _measure_tray_dimensions(
+        self,
+        side: StorageModuleSide,
+        analysis: Any,
+        shelves: list[Any],
+        shelf_map: dict[int, int],
+        *,
+        measure_height: bool,
+    ) -> list[tray_dimensions.TrayDimensionsRow]:
+        """Write measured tray dims into `shelves` (not yet saved) and return the rows.
+
+        Runs before the caller saves, so the dims share that save and its rollback. A failure
+        only costs the dims: the calibration itself goes on.
+        """
+        scan_config = get_root_config().robot.grid.scan
+
+        if scan_config.tray_dimensions_enabled is not True:
+            return []
+
+        stored = [[cell.dimensions for cell in shelf.cells] for shelf in shelves]
+        try:
+            measurements = tray_dimensions.measure_side_from_run(analysis, measure_height=measure_height)
+            return tray_dimensions.apply_measurements(
+                side=side,
+                shelves=shelves,
+                measurements=measurements,
+                shelf_map=shelf_map,
+                write_width_height=True,
+                write_length=scan_config.tray_depth_write_enabled is True,
+            )
+        except Exception as exc:
+            # All or nothing: a half-written side would be committed with the calibration.
+            for shelf, dimensions in zip(shelves, stored, strict=True):
+                for cell, cell_dimensions in zip(shelf.cells, dimensions, strict=True):
+                    cell.dimensions = cell_dimensions
+            logger.warning("laser_auto_calibration_tray_dimensions_failed", extra={"side": side.value}, exc_info=exc)
+            laser_module.print_status(f"tray_dimensions side={side.value} failed")
+            return []
+
+    async def _record_tray_dimensions(self, analysis: Any, rows: list[tray_dimensions.TrayDimensionsRow]) -> None:
+        """List committed rows in the snapshot (both sides) and next to the side's run metadata.
+
+        Runs after the side's commit: a failure here is logged and never stops the next side.
+        """
+        if not rows:
+            return
+
+        self._tray_dimension_rows = [*getattr(self, "_tray_dimension_rows", []), *rows]
+        try:
+            for row in rows:
+                laser_module.print_status(
+                    f"tray_dimensions side={row.side.value} shelf={row.shelf_idx} width={row.width_mm} "
+                    f"height={row.height_mm} length={row.length_mm} step={row.step_mm} "
+                    f"applied={','.join(row.applied) or 'none'} flags={','.join(row.flags) or 'none'}"
+                )
+            await self._update_snapshot(tray_dimensions=list(self._tray_dimension_rows))
+            tray_dimensions.write_rows(Path(analysis.metadata_path).parent, rows)
+        except Exception as exc:
+            logger.warning("laser_auto_calibration_tray_dimensions_record_failed", exc_info=exc)
+
     async def _persist_completed_results(
         self,
         worker: RobotWorker,
@@ -848,6 +909,7 @@ class ApplyRunnerMixin:
             current_stage="apply",
         )
         self._change_report_sides = []
+        self._tray_dimension_rows = []
         failures: list[tuple[StorageModuleSide, _SideNotApplicable]] = []
 
         for completed_result in completed_results:
@@ -862,7 +924,20 @@ class ApplyRunnerMixin:
                 failures.append((completed_result.side, exc))
                 continue
 
+            rows = self._measure_tray_dimensions(
+                completed_result.side,
+                completed_result.analysis,
+                plan.shelves,
+                tray_dimensions.analysis_to_grid_shelves(plan.match.key_map),
+                measure_height=True,
+            )
             await self._commit_side_plan(worker, plan)
+            await self._record_tray_dimensions(completed_result.analysis, rows)
+
+        # The kiosk reads cells from the status stream, which publishes only on commands and
+        # safety changes; without this a connected kiosk keeps the old sizes.
+        if any(row.applied for row in self._tray_dimension_rows):
+            await worker.get_status_snapshot(force_refresh=True)
 
         if failures:
             side, exc = failures[0]
@@ -929,6 +1004,8 @@ class ApplyRunnerMixin:
         cells_after = _shelf_cells(rescanned, side, shelf_idx)
         max_shift_mm = _max_shift_mm(cells_before, cells_after)
 
+        rows: list[tray_dimensions.TrayDimensionsRow] = []
+
         if expect_all is True:
             limit_mm = laser_module.GRID_MATCH_CELL_WINDOW_MM + await _expected_shift_mm(side, shelf_idx)
             if max_shift_mm > limit_mm:
@@ -943,6 +1020,17 @@ class ApplyRunnerMixin:
         else:
             hidden = {cell_idx for _, shelf, cell_idx in await _hidden_cells(side) if shelf == int(shelf_idx)}
             layout_kept = _keep_rescanned_sizes(cells_before, cells_after, hidden)
+            # A shelf run flies no scout line, so it measures width and length only.
+            self._tray_dimension_rows = []
+            rows = self._measure_tray_dimensions(
+                side,
+                analysis,
+                list(rescanned.get_side(side)),
+                {int(shelf.shelf_idx): int(shelf_idx) for shelf in analysis.shelves}
+                if len(analysis.shelves) == 1
+                else {},
+                measure_height=False,
+            )
 
         rescanned.save()
         # First, so that a failure leaves the shelf blocked rather than in use at its old positions.
@@ -971,6 +1059,9 @@ class ApplyRunnerMixin:
             before=points_before,
             after=_shelf_cell_points(rescanned, side, shelf_idx),
         )
+        await self._record_tray_dimensions(analysis, rows)
+        if any(row.applied for row in rows):
+            await worker.get_status_snapshot(force_refresh=True)
 
     async def _persist_single_cell_result(
         self,

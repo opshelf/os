@@ -552,6 +552,8 @@ async def test_a_shelf_with_a_wider_tray_keeps_every_size_and_is_usable_again(
     machine: _Machine, stale_shelf
 ) -> None:
     await _taught(machine)
+    # Tray measuring on: a run that expects every tray still keeps the sizes the operator declared.
+    _sizes_on(machine)
     before = machine.grid().get_side(laser_replay.SIDES["front"])[0].cells
 
     def widen(cells):
@@ -602,6 +604,182 @@ async def test_a_shelf_scan_that_misses_a_tray_changes_nothing(
     assert (rescan.accepted, rescan.reason) == (False, reason)
     assert await _stale_count() == 12
     assert await _is_tray_out() is True
+
+
+def _write_flown_tray_lines(shelves, run_dir: Path, *, step_mm: float) -> None:
+    """Flown lines of seated template trays on `shelves`: a vertical seek through every hole's
+    lip and face windows and one X row above the holes, as `flying_samples.jsonl` records them."""
+    lip = 100.0
+    records, line = [], 0
+    for shelf in shelves:
+        xs = sorted(float(cell.center_x_mm) for cell in shelf.cells)
+        hole_y = float(shelf.cells[0].center_y_mm)
+        # Trays 12.5mm narrower than the slot pitch: the face span and the pitch give one class.
+        outer = min(xs[i + 1] - xs[i] for i in range(len(xs) - 1)) - 12.5
+        for x in xs:
+            line += 1
+            for i in range(41):
+                rel = i - 40.0
+                depth = (
+                    lip
+                    if -34.0 <= rel <= -27.0
+                    else lip + step_mm
+                    if -24.5 <= rel <= -17.0
+                    else 0.0
+                )
+                records.append(
+                    {"label": f"fine_{line}_v_seek_flying"}
+                    | {"axis": "y", "fixed_mm": x, "source": "flown"}
+                    | {"position_mm": hole_y + rel, "depth_mm": depth}
+                )
+        for i in range(int((xs[-1] + 80.0) * 2)):
+            x = i / 2.0
+            face = any(13.0 <= abs(x - cx) <= outer / 2.0 for cx in xs)
+            records.append(
+                {"label": f"shelf_{shelf.shelf_idx}_offset_2", "axis": "x"}
+                | {"fixed_mm": hole_y + 2.0, "source": "flown", "position_mm": x}
+                | {"depth_mm": lip + step_mm if face else 0.0}
+            )
+    (run_dir / "flying_samples.jsonl").write_text(
+        "".join(json.dumps(record) + "\n" for record in records)
+    )
+
+
+async def test_a_shelf_rescan_with_tray_dimensions_on_writes_width_and_length_and_saves(
+    machine: _Machine,
+) -> None:
+    await _taught(machine)
+    scan = machine.config.robot.grid.scan
+    scan.tray_dimensions_enabled = True
+    scan.tray_depth_write_enabled = True
+    front = laser_replay.SIDES["front"]
+    heights_before = {
+        cell.cell_idx: cell.dimensions.height
+        for cell in machine.grid().get_side(front)[0].cells
+    }
+    analysis = laser_replay.build_analysis(MACHINE, "front_dec10", machine.tmp_path)
+    lowest = min(
+        (shelf for shelf in analysis.shelves if shelf.cells),
+        key=lambda shelf: shelf.center_y_mm,
+    )
+    _write_flown_tray_lines([lowest], Path(analysis.metadata_path).parent, step_mm=2.5)
+    _sync_patch_targets()
+
+    await machine.manager._persist_single_shelf_result(
+        machine.worker, front, analysis.model_copy(update={"shelves": [lowest]}), 0
+    )
+
+    (row,) = machine.manager._snapshot.tray_dimensions
+    # A shelf run flies no scout line, so the shelf keeps its clearance.
+    assert (row.shelf_idx, row.applied, row.length_mm) == (
+        0,
+        ["width", "length"],
+        145.0,
+    )
+    assert row.width_mm is not None
+    cells = machine.grid().get_side(front)[0].cells
+    assert all(
+        (cell.dimensions.width, cell.dimensions.length, cell.dimensions.height)
+        == (row.width_mm, 145.0, heights_before[cell.cell_idx])
+        for cell in cells
+        if cell.calibration_point is not None
+    )
+    assert machine.robot._grid.front_module == machine.grid().front_module
+    assert (Path(analysis.metadata_path).parent / "tray_dimensions.json").exists()
+    machine.worker.get_status_snapshot.assert_awaited_with(force_refresh=True)
+
+
+def _sizes_on(machine: _Machine) -> None:
+    """Both switches on, and template trays seated 2.5mm behind the lip on every dec10 shelf."""
+    scan = machine.config.robot.grid.scan
+    scan.tray_dimensions_enabled = True
+    scan.tray_depth_write_enabled = True
+    for side_name in ("back", "front"):
+        analysis = laser_replay.build_analysis(
+            MACHINE, f"{side_name}_dec10", machine.tmp_path
+        )
+        _write_flown_tray_lines(
+            [shelf for shelf in analysis.shelves if len(shelf.cells) >= 2],
+            Path(analysis.metadata_path).parent,
+            step_mm=2.5,
+        )
+
+
+def _sized(cell) -> bool:
+    point = cell.calibration_point
+    return point is not None and (point.x, point.y, point.z_offset) != (0.0, 0.0, 0.0)
+
+
+async def test_a_full_run_with_tray_dimensions_on_commits_the_measured_sizes(
+    machine: _Machine,
+) -> None:
+    await _taught(machine)
+    before = {
+        side: _cells(machine.grid(), side) for side in laser_replay.SIDES.values()
+    }
+    _sizes_on(machine)
+
+    await machine.run("dec10")
+
+    snapshot = machine.manager._snapshot
+    assert (snapshot.state, snapshot.error) == ("completed", None)
+    rows = snapshot.tray_dimensions
+    assert {row.side for row in rows} == set(laser_replay.SIDES.values())
+    assert all(row.shelf_idx >= 0 for row in rows)
+    after = machine.grid()
+    lengths_changed = 0
+    for row in rows:
+        assert "length" in row.applied, row
+        cells = _cells(after, row.side)
+        for (shelf_idx, cell_idx), cell in cells.items():
+            if shelf_idx != row.shelf_idx or not _sized(cell):
+                continue
+            # A new opening has no stored size; its zero height keeps it out of the kiosk.
+            old = (
+                before[row.side]
+                .get((shelf_idx, cell_idx), SimpleNamespace(dimensions=UNSIZED))
+                .dimensions
+            )
+            # No scout edges in the fixture: the clearance is not measured and stays.
+            assert cell.dimensions.height == old.height
+            assert cell.dimensions.length == row.length_mm == 145.0
+            if "width" in row.applied:
+                assert cell.dimensions.width == row.width_mm
+            lengths_changed += old.length != 145.0
+    # The pre-ship grid stores 400mm lengths: the measured ones survived the commit.
+    assert lengths_changed > 0
+    assert machine.robot._grid.front_module == after.front_module
+    assert machine.robot._grid.back_module == after.back_module
+    machine.worker.get_status_snapshot.assert_awaited_with(force_refresh=True)
+
+
+async def test_a_tray_dimensions_failure_mid_write_commits_the_calibration_with_stored_sizes(
+    machine: _Machine,
+) -> None:
+    await _taught(machine)
+    before = machine.grid()
+    _sizes_on(machine)
+    real_apply = apply_runner.tray_dimensions.apply_measurements
+
+    def write_then_fail(**kwargs):
+        real_apply(**kwargs)
+        raise RuntimeError("tray dimensions failed after writing")
+
+    with patch.object(
+        apply_runner.tray_dimensions, "apply_measurements", write_then_fail
+    ):
+        await machine.run("dec10")
+
+    snapshot = machine.manager._snapshot
+    assert (snapshot.state, snapshot.error, snapshot.tray_dimensions) == (
+        "completed",
+        None,
+        [],
+    )
+    after = machine.grid()
+    for side in laser_replay.SIDES.values():
+        for key, cell in _cells(before, side).items():
+            assert _cells(after, side)[key].dimensions == cell.dimensions, key
 
 
 def test_the_preflight_refuses_only_a_side_with_no_way_to_set_depth(

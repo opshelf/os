@@ -13,6 +13,7 @@ from openshelf_os import laser_calibration as laser_module
 from openshelf_os.common import resolve_grid_path
 from openshelf_os.laser_calibration.apply_plan import SideChangeReport
 from openshelf_os.laser_calibration.scan import ScanBounds
+from openshelf_os.laser_calibration.tray_dimensions import TrayDimensionsRow
 from openshelf_os.storage import StorageModuleSide
 from openshelf_os.robot.worker import RobotWorker
 from openshelf_os.runtime_state import RuntimeStatePaths, paths_for_config_file
@@ -166,6 +167,8 @@ class LaserAutoCalibrationSnapshot(BaseModel):
     gripper_open_position: LaserAutoCalibrationGripperResult | None = None
     change_report: LaserAutoCalibrationChangeReport | None = None
     rescan: LaserAutoCalibrationRescan | None = None
+    # Per-shelf tray dimensions measured during apply (both sides); see laser_calibration.tray_dimensions.
+    tray_dimensions: list[TrayDimensionsRow] = Field(default_factory=list)
     error: str | None = None
     error_detail: LaserAutoCalibrationErrorRef | None = None
 
