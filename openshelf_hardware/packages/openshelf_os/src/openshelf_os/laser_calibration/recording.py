@@ -205,6 +205,18 @@ def load_candidates_from_metadata(metadata: dict[str, Any]) -> list[GapCandidate
 	]
 
 
+def load_shelf_edges_from_metadata(metadata: dict[str, Any]) -> list[ShelfSurfaceEdge]:
+	return [
+		ShelfSurfaceEdge(
+			x_mm=float(edge["x_mm"]),
+			y_mm=float(edge["y_mm"]),
+			candidate_count=edge.get("candidate_count"),
+			seeded=bool(edge.get("seeded", False)),
+		)
+		for edge in metadata.get("shelf_edges") or []
+	]
+
+
 def load_partial_grid_scan(
 	*,
 	npy_path: Path,

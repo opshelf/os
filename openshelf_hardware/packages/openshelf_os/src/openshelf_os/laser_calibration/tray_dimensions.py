@@ -21,14 +21,15 @@ import json
 import math
 import re
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from itertools import pairwise
 from pathlib import Path
 from statistics import median
-from typing import Any, Literal
+from typing import Literal
 
 from pydantic import BaseModel, Field
 
+from openshelf_os.laser_calibration.apply_plan import is_placeholder
 from openshelf_os.laser_calibration.defaults import (
     LB4_BOARD_GRID_MM,
     LB4_FACE_ROW_MAX_ABOVE_HOLE_MM,
@@ -42,6 +43,13 @@ from openshelf_os.laser_calibration.defaults import (
     LB4_TRAY_MAGNET_PROUD_MM,
     LB4_TRAY_SIDE_WALLS_MM,
 )
+from openshelf_os.laser_calibration.flying import FLYING_SAMPLES_FILENAME
+from openshelf_os.laser_calibration.recording import (
+    load_json_file,
+    load_shelf_edges_from_metadata,
+)
+from openshelf_os.laser_calibration.scan import ScanAnalysisResult, ScanDetectedCell
+from openshelf_os.laser_calibration.shelf_scout import ShelfSurfaceEdge
 from openshelf_os.storage import Dimensions, Shelf, StorageModuleSide
 
 TRAY_DIMENSIONS_FILENAME = "tray_dimensions.json"
@@ -87,29 +95,13 @@ class FlownLine:
     samples: tuple[tuple[float, float], ...]
 
 
-@dataclass(frozen=True)
-class ShelfEdgeObservation:
-    y_mm: float
-    # Placed by the scan (floor seed, or a shelf run's known edge), not seen by the scout.
-    seeded: bool
-
-
-@dataclass(frozen=True)
-class DetectedTray:
-    cell_idx: int
-    center_x_mm: float
-    center_y_mm: float
-
-
-@dataclass
-class ShelfMeasurement:
+class ShelfMeasurement(BaseModel):
     """One analysis shelf's readings. Values are None where nothing trustworthy was read."""
 
     analysis_shelf_idx: int
     hole_y_mm: float
     tray_count: int
     face_span_mm: float | None = None
-    span_count: int = 0
     pitch_mm: float | None = None
     width_mm: float | None = None
     height_pitch_mm: float | None = None
@@ -120,31 +112,17 @@ class ShelfMeasurement:
     step_count: int = 0
     raw_length_mm: float | None = None
     length_mm: float | None = None
-    flags: list[str] = field(default_factory=list)
+    flags: list[str] = Field(default_factory=list)
 
 
-class TrayDimensionsRow(BaseModel):
+class TrayDimensionsRow(ShelfMeasurement):
     """What the stage measured and wrote for one grid shelf; listed in the calibration snapshot."""
 
     side: StorageModuleSide
     shelf_idx: int
-    analysis_shelf_idx: int
-    tray_count: int
-    face_span_mm: float | None = None
-    pitch_mm: float | None = None
-    width_mm: float | None = None
-    height_pitch_mm: float | None = None
-    height_mm: float | None = None
-    height_source: Literal["measured", "manual", "not_measured"] = "not_measured"
-    step_mm: float | None = None
-    step_spread_mm: float | None = None
-    step_count: int = 0
     outer_depth_mm: float | None = None
-    raw_length_mm: float | None = None
-    length_mm: float | None = None
     # Axes written into the shelf's cells; the rest keep their stored values.
     applied: list[Axis] = Field(default_factory=list)
-    flags: list[str] = Field(default_factory=list)
 
 
 def round5(value: float) -> float:
@@ -166,8 +144,8 @@ def bin_edge_distance(value: float) -> float:
     return min(offset, 5.0 - offset)
 
 
-def load_flown_lines(path: Path, *, depth_scale: float = 1.0) -> dict[str, FlownLine]:
-    """Flown samples per line label. `depth_scale` 10 replays recordings older than schema 12."""
+def load_flown_lines(path: Path) -> dict[str, FlownLine]:
+    """Flown samples per line label."""
     rows: dict[str, list[tuple[float, float]]] = {}
     heads: dict[str, tuple[str, float]] = {}
 
@@ -189,7 +167,7 @@ def load_flown_lines(path: Path, *, depth_scale: float = 1.0) -> dict[str, Flown
                 label, (str(record.get("axis")), float(record.get("fixed_mm") or 0.0))
             )
             rows.setdefault(label, []).append(
-                (float(position), 0.0 if depth is None else float(depth) * depth_scale)
+                (float(position), 0.0 if depth is None else float(depth))
             )
 
     return {
@@ -201,22 +179,6 @@ def load_flown_lines(path: Path, *, depth_scale: float = 1.0) -> dict[str, Flown
         )
         for label, samples in rows.items()
     }
-
-
-def read_shelf_edges(metadata: Mapping[str, Any]) -> list[ShelfEdgeObservation]:
-    """The run's shelf edges. Runs recorded before the `seeded` key had their floor seed at y_min."""
-    bounds = metadata.get("bounds") or {}
-    y_min = bounds.get("y_min")
-    edges: list[ShelfEdgeObservation] = []
-
-    for edge in metadata.get("shelf_edges") or []:
-        y_mm = float(edge["y_mm"])
-        seeded = edge.get("seeded")
-        if seeded is None:
-            seeded = y_min is not None and y_mm == float(y_min)
-        edges.append(ShelfEdgeObservation(y_mm=y_mm, seeded=bool(seeded)))
-
-    return sorted(edges, key=lambda edge: edge.y_mm)
 
 
 # ---------------------------------------------------------------- width
@@ -275,7 +237,7 @@ def _face_span(
     return right - left
 
 
-def _hole_pitch(trays: list[DetectedTray]) -> tuple[float | None, bool]:
+def _hole_pitch(trays: list[ScanDetectedCell]) -> tuple[float | None, bool]:
     xs = sorted(tray.center_x_mm for tray in trays)
     if len(xs) < PITCH_MIN_TRAYS:
         return None, False
@@ -286,7 +248,9 @@ def _hole_pitch(trays: list[DetectedTray]) -> tuple[float | None, bool]:
 
 
 def _measure_width(
-    measurement: ShelfMeasurement, trays: list[DetectedTray], x_rows: list[FlownLine]
+    measurement: ShelfMeasurement,
+    trays: list[ScanDetectedCell],
+    x_rows: list[FlownLine],
 ) -> None:
     rows = [
         row
@@ -301,7 +265,6 @@ def _measure_width(
         for tray in trays
         if (span := _face_span(row.samples, tray.center_x_mm)) is not None
     ]
-    measurement.span_count = len(spans)
     pitch, mixed = _hole_pitch(trays)
     measurement.pitch_mm = None if pitch is None else round(pitch, 2)
     if mixed:
@@ -353,9 +316,9 @@ def _edge_under_shelf(edge_y_mm: float, hole_y_mm: float) -> bool:
 
 
 def _measure_heights(
-    measurements: list[ShelfMeasurement], edges: list[ShelfEdgeObservation]
+    measurements: list[ShelfMeasurement], edges: list[ShelfSurfaceEdge]
 ) -> None:
-    observed = [edge.y_mm for edge in edges if edge.seeded is False]
+    observed = sorted(edge.y_mm for edge in edges if edge.seeded is False)
     ordered = sorted(measurements, key=lambda shelf: shelf.hole_y_mm)
 
     for below, above in pairwise(ordered):
@@ -430,7 +393,7 @@ def tray_step(line: FlownLine, hole_center_y: float) -> float | None:
     return face - lip
 
 
-def _vertical_line_for(tray: DetectedTray, lines: list[FlownLine]) -> FlownLine | None:
+def _vertical_line_for(tray: ScanDetectedCell, lines: list[FlownLine]) -> FlownLine | None:
     # Every shelf's holes share x positions, so the line must also cover this hole's windows.
     low = tray.center_y_mm + LB4_LIP_WINDOW_MM[0]
     high = tray.center_y_mm + LB4_FACE_WINDOW_MM[1]
@@ -477,7 +440,7 @@ def shelf_step(steps: list[float]) -> tuple[float | None, list[str]]:
 
 def _measure_length(
     measurement: ShelfMeasurement,
-    trays: list[DetectedTray],
+    trays: list[ScanDetectedCell],
     vertical_lines: list[FlownLine],
 ) -> None:
     steps: list[float] = []
@@ -514,9 +477,9 @@ def _measure_length(
 
 
 def measure_side(
-    analysis: Any,
+    analysis: ScanAnalysisResult,
     lines: Mapping[str, FlownLine],
-    edges: list[ShelfEdgeObservation],
+    edges: list[ShelfSurfaceEdge],
     *,
     measure_height: bool,
 ) -> list[ShelfMeasurement]:
@@ -534,18 +497,11 @@ def measure_side(
     measurements: list[ShelfMeasurement] = []
 
     for shelf in analysis.shelves:
-        trays = [
-            DetectedTray(
-                cell_idx=int(cell.cell_idx),
-                center_x_mm=float(cell.center_x_mm),
-                center_y_mm=float(cell.center_y_mm),
-            )
-            for cell in shelf.cells
-        ]
+        trays = shelf.cells
         if not trays:
             continue
         measurement = ShelfMeasurement(
-            analysis_shelf_idx=int(shelf.shelf_idx),
+            analysis_shelf_idx=shelf.shelf_idx,
             hole_y_mm=median(tray.center_y_mm for tray in trays),
             tray_count=len(trays),
         )
@@ -560,28 +516,18 @@ def measure_side(
 
 
 def measure_side_from_run(
-    analysis: Any, *, measure_height: bool, depth_scale: float = 1.0
+    analysis: ScanAnalysisResult, *, measure_height: bool
 ) -> list[ShelfMeasurement]:
     """`measure_side` on the files the run wrote next to `analysis.metadata_path`."""
-    from openshelf_os.laser_calibration.flying import FLYING_SAMPLES_FILENAME
-
     run_dir = Path(analysis.metadata_path).parent
-    metadata = json.loads((run_dir / "metadata.json").read_text(encoding="utf-8"))
+    metadata = load_json_file(analysis.metadata_path)
     samples_path = run_dir / FLYING_SAMPLES_FILENAME
-    lines = (
-        load_flown_lines(samples_path, depth_scale=depth_scale)
-        if samples_path.exists()
-        else {}
-    )
+    lines = load_flown_lines(samples_path) if samples_path.exists() else {}
     return measure_side(
-        analysis, lines, read_shelf_edges(metadata), measure_height=measure_height
-    )
-
-
-def _is_uncalibrated(cell: Any) -> bool:
-    point = cell.calibration_point
-    return point is None or (
-        float(point.x) == 0.0 and float(point.y) == 0.0 and float(point.z_offset) == 0.0
+        analysis,
+        lines,
+        load_shelf_edges_from_metadata(metadata),
+        measure_height=measure_height,
     )
 
 
@@ -603,78 +549,48 @@ def apply_measurements(
     rows: list[TrayDimensionsRow] = []
 
     for measurement in measurements:
-        grid_idx = shelf_map.get(measurement.analysis_shelf_idx)
-        flags = list(measurement.flags)
+        grid_idx = int(shelf_map[measurement.analysis_shelf_idx])
+        shelf = by_idx[grid_idx]
         applied: list[Axis] = []
-        shelf = None if grid_idx is None else by_idx.get(int(grid_idx))
-        if shelf is None:
-            flags.append("no_grid_shelf")
-        else:
-            values: dict[Axis, float | None] = {
-                "width": measurement.width_mm if write_width_height else None,
-                "height": measurement.height_mm if write_width_height else None,
-                "length": measurement.length_mm if write_length else None,
-            }
-            if write_length is False and measurement.length_mm is not None:
-                flags.append("length_report_only")
-            cells = [cell for cell in shelf.cells if not _is_uncalibrated(cell)]
-            for axis, value in values.items():
-                if value is not None and cells:
-                    applied.append(axis)
-            for cell in cells:
-                current = cell.dimensions
-                cell.dimensions = Dimensions(
-                    length=values["length"]
-                    if values["length"] is not None
-                    else current.length,
-                    width=values["width"]
-                    if values["width"] is not None
-                    else current.width,
-                    height=values["height"]
-                    if values["height"] is not None
-                    else current.height,
-                )
+        values: dict[Axis, float | None] = {
+            "width": measurement.width_mm if write_width_height else None,
+            "height": measurement.height_mm if write_width_height else None,
+            "length": measurement.length_mm if write_length else None,
+        }
+        cells = [cell for cell in shelf.cells if not is_placeholder(cell)]
+        for axis, value in values.items():
+            if value is not None and cells:
+                applied.append(axis)
+        for cell in cells:
+            current = cell.dimensions
+            cell.dimensions = Dimensions(
+                length=values["length"]
+                if values["length"] is not None
+                else current.length,
+                width=values["width"]
+                if values["width"] is not None
+                else current.width,
+                height=values["height"]
+                if values["height"] is not None
+                else current.height,
+            )
         outer = (
             None
             if measurement.step_mm is None
             else LB4_POCKET_DEPTH_MM - LB4_TRAY_MAGNET_PROUD_MM - measurement.step_mm
         )
-        rows.append(
-            TrayDimensionsRow(
-                side=side,
-                shelf_idx=-1 if grid_idx is None else int(grid_idx),
-                analysis_shelf_idx=measurement.analysis_shelf_idx,
-                tray_count=measurement.tray_count,
-                face_span_mm=measurement.face_span_mm,
-                pitch_mm=measurement.pitch_mm,
-                width_mm=measurement.width_mm,
-                height_pitch_mm=measurement.height_pitch_mm,
-                height_mm=measurement.height_mm,
-                height_source=measurement.height_source,
-                step_mm=measurement.step_mm,
-                step_spread_mm=measurement.step_spread_mm,
-                step_count=measurement.step_count,
-                outer_depth_mm=None if outer is None else round(outer, 2),
-                raw_length_mm=measurement.raw_length_mm,
-                length_mm=measurement.length_mm,
-                applied=applied,
-                flags=flags,
-            )
+        row = TrayDimensionsRow(
+            **measurement.model_dump(),
+            side=side,
+            shelf_idx=grid_idx,
+            outer_depth_mm=None if outer is None else round(outer, 2),
+            applied=applied,
         )
+        if write_length is False and measurement.length_mm is not None:
+            row.flags.append("length_report_only")
+        rows.append(row)
 
     return rows
-
-
-def analysis_to_grid_shelves(
-    key_map: Mapping[tuple[int, int], tuple[int, int]],
-) -> dict[int, int]:
-    """Analysis shelf -> grid shelf from a match's cell key map; a shelf split across two is dropped."""
-    targets: dict[int, set[int]] = {}
-    for (analysis_shelf, _), (grid_shelf, _) in key_map.items():
-        targets.setdefault(int(analysis_shelf), set()).add(int(grid_shelf))
-    return {
-        shelf: next(iter(grid)) for shelf, grid in targets.items() if len(grid) == 1
-    }
 
 
 def write_rows(run_dir: Path, rows: list[TrayDimensionsRow]) -> Path:

@@ -821,7 +821,6 @@ export type TrayDimensionsAxis = 'width' | 'height' | 'length';
 export interface TrayDimensionsRow {
 	// The side arrives in the device vocabulary; compare via sideIndex().
 	side: string;
-	// -1 when the scanned shelf matched no grid shelf.
 	shelf_idx: number;
 	analysis_shelf_idx: number;
 	tray_count: number;

@@ -1088,6 +1088,32 @@ async def test_a_changed_layout_starts_the_side_empty_and_unsized(
     assert CellStatus.OCCUPIED not in {cell.status for cell in front.values()}
 
 
+@pytest.mark.parametrize("recorded", [True, False])
+async def test_a_changed_layout_with_records_lists_the_trays_but_leaves_them_unsized(
+    machine: _Machine, recorded: bool
+) -> None:
+    """The commit deletes the side's records; a tray that held one must not be offered as sized."""
+    await _taught(machine)
+    _sizes_on(machine)
+    held = frozenset({(1, 1)}) if recorded else frozenset()
+    with patch.object(apply_runner, "_occupied_cells", AsyncMock(return_value=held)):
+        await _front_only_run(machine, _front_without_shelves(machine, 4, 5))
+
+    snapshot = machine.manager._snapshot
+    assert snapshot.change_report.sides[0].layout_changed is True
+    rows = snapshot.tray_dimensions
+    assert rows
+    front = _cells(machine.grid(), laser_replay.SIDES["front"])
+    sized = [key for key, cell in front.items() if cell.dimensions != UNSIZED]
+    if recorded:
+        assert not any(row.applied for row in rows)
+        assert all("layout_changed_report_only" in row.flags for row in rows)
+        assert sized == []
+    else:
+        assert any("length" in row.applied for row in rows)
+        assert sized
+
+
 async def test_a_failed_commit_puts_the_cleared_item_locations_and_bins_back(
     machine: _Machine, front_plates, front_bin, stale_shelf
 ) -> None:

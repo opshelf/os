@@ -56,6 +56,19 @@ async def _kept_cells(side: StorageModuleSide) -> frozenset[tuple[int, int]]:
     )
 
 
+async def _side_has_records(side: StorageModuleSide) -> bool:
+    """Whether a changed layout would delete something on the side: an item location, an active
+    bin, or a bin still in the config (its database row may not exist yet)."""
+    if await _hidden_cells(side):
+        return True
+
+    storage_settings = getattr(get_root_config(), "storage", None)
+
+    return storage_settings is not None and any(
+        entry.home_location.side == side.value for entry in storage_settings.bins
+    )
+
+
 class _SideNotApplicable(Exception):
     """Planning refused one side's scan (no opening, no tray face); never raised by tool motion."""
 
@@ -841,11 +854,13 @@ class ApplyRunnerMixin:
         shelf_map: dict[int, int],
         *,
         measure_height: bool,
+        write: bool = True,
     ) -> list[tray_dimensions.TrayDimensionsRow]:
         """Write measured tray dims into `shelves` (not yet saved) and return the rows.
 
         Runs before the caller saves, so the dims share that save and its rollback. A failure
-        only costs the dims: the calibration itself goes on.
+        only costs the dims: the calibration itself goes on. `write=False` lists the rows and
+        writes no axis.
         """
         scan_config = get_root_config().robot.grid.scan
 
@@ -855,14 +870,18 @@ class ApplyRunnerMixin:
         stored = [[cell.dimensions for cell in shelf.cells] for shelf in shelves]
         try:
             measurements = tray_dimensions.measure_side_from_run(analysis, measure_height=measure_height)
-            return tray_dimensions.apply_measurements(
+            rows = tray_dimensions.apply_measurements(
                 side=side,
                 shelves=shelves,
                 measurements=measurements,
                 shelf_map=shelf_map,
-                write_width_height=True,
-                write_length=scan_config.tray_depth_write_enabled is True,
+                write_width_height=write,
+                write_length=write and scan_config.tray_depth_write_enabled is True,
             )
+            if write is False:
+                for row in rows:
+                    row.flags.append("layout_changed_report_only")
+            return rows
         except Exception as exc:
             # All or nothing: a half-written side would be committed with the calibration.
             for shelf, dimensions in zip(shelves, stored, strict=True):
@@ -924,12 +943,17 @@ class ApplyRunnerMixin:
                 failures.append((completed_result.side, exc))
                 continue
 
+            # Decided before the commit deletes the records. The commit leaves such a side
+            # unsized so that nobody stores into a tray that still holds a deleted item.
+            keeps_unsized = plan.report.layout_changed is True and await _side_has_records(completed_result.side)
             rows = self._measure_tray_dimensions(
                 completed_result.side,
                 completed_result.analysis,
                 plan.shelves,
-                tray_dimensions.analysis_to_grid_shelves(plan.match.key_map),
+                # Each detected shelf pairs with one grid shelf, so all its cells map to the same one.
+                {analysis_shelf: grid_shelf for (analysis_shelf, _), (grid_shelf, _) in plan.match.key_map.items()},
                 measure_height=True,
+                write=not keeps_unsized,
             )
             await self._commit_side_plan(worker, plan)
             await self._record_tray_dimensions(completed_result.analysis, rows)
@@ -1026,9 +1050,7 @@ class ApplyRunnerMixin:
                 side,
                 analysis,
                 list(rescanned.get_side(side)),
-                {int(shelf.shelf_idx): int(shelf_idx) for shelf in analysis.shelves}
-                if len(analysis.shelves) == 1
-                else {},
+                {int(shelf.shelf_idx): int(shelf_idx) for shelf in analysis.shelves},
                 measure_height=False,
             )
 

@@ -231,15 +231,7 @@ def load_staged_scan_state(
 	if recorder.metadata_path.exists() is True:
 		metadata = load_json_file(recorder.metadata_path)
 		candidates = load_candidates_from_metadata(metadata)
-		shelf_edges = [
-			ShelfSurfaceEdge(
-				x_mm=float(edge["x_mm"]),
-				y_mm=float(edge["y_mm"]),
-				candidate_count=edge.get("candidate_count"),
-				seeded=bool(edge.get("seeded", False)),
-			)
-			for edge in metadata.get("shelf_edges", [])
-		]
+		shelf_edges = load_shelf_edges_from_metadata(metadata)
 		wall_depth_mm = float(metadata.get("wall_depth_mm", 0.0))
 		fine_entries = list(metadata.get("fine_scans", []))
 		scan_started_at = metadata.get("scan_started_at")

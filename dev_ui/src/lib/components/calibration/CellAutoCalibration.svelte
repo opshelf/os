@@ -105,7 +105,7 @@
 		const side = sideIndex(getSnapshotRequestedScope(snapshot).side ?? '');
 		return side === null ? [0, 1] : [side];
 	});
-	// Grouped front, back; within a side by grid shelf, unmatched shelves (-1) first.
+	// Grouped front, back; within a side by grid shelf.
 	const trayDimensionSides = $derived.by(() => {
 		const bySide: [TrayDimensionsRow[], TrayDimensionsRow[]] = [[], []];
 		for (const row of snapshot?.tray_dimensions ?? []) {
@@ -561,7 +561,13 @@
 	}
 
 	// The scan reports a shelf by its edge height; the grid shelf is the one whose holes sit just above it.
+	// A shelf or cell run was asked for one shelf and records the hole centre as its edge, so it names that shelf.
 	function formatShelfAtEdge(side: SideIndex, edgeY: number): string {
+		const requestedShelf: unknown = getSnapshotRequestedScope(snapshot).shelf_idx;
+		if (typeof requestedShelf === 'number') {
+			return t('shelf {shelf}', { shelf: requestedShelf });
+		}
+
 		const shelves = getShelvesForSide(side === 1 ? 'back_module' : 'front_module');
 		const shelf = shelves.find((candidate) =>
 			candidate.cells.some((cell) => {
@@ -1019,7 +1025,7 @@
 					<tbody>
 						{#each group.rows as row (`${row.shelf_idx}:${row.analysis_shelf_idx}`)}
 							<tr>
-								<td>{row.shelf_idx < 0 ? '-' : row.shelf_idx}</td>
+								<td>{row.shelf_idx}</td>
 								{#each [
 									{ axis: 'width' as const, value: row.width_mm },
 									{ axis: 'height' as const, value: row.height_mm },

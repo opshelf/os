@@ -4,6 +4,7 @@ overstated dim stores items into trays they do not fit."""
 from types import SimpleNamespace
 
 from openshelf_os.laser_calibration import tray_dimensions as td
+from openshelf_os.laser_calibration.shelf_scout import ShelfSurfaceEdge
 from openshelf_os.storage import (
     CalibrationCoordinate,
     Cell,
@@ -70,10 +71,10 @@ def _analysis(shelves: dict[int, tuple[float, list[float]]]) -> SimpleNamespace:
 
 def _edges(
     *observed: float, seeded: tuple[float, ...] = ()
-) -> list[td.ShelfEdgeObservation]:
+) -> list[ShelfSurfaceEdge]:
     return sorted(
-        [td.ShelfEdgeObservation(y_mm=y, seeded=False) for y in observed]
-        + [td.ShelfEdgeObservation(y_mm=y, seeded=True) for y in seeded],
+        [ShelfSurfaceEdge(x_mm=0.0, y_mm=y, seeded=False) for y in observed]
+        + [ShelfSurfaceEdge(x_mm=0.0, y_mm=y, seeded=True) for y in seeded],
         key=lambda edge: edge.y_mm,
     )
 
