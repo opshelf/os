@@ -1086,9 +1086,14 @@ def test_a_reference_cell_an_item_covers_is_refused_before_any_motion(
     grid.front_module[0].cells[0].status = CellStatus.OCCUPIED
     grid.save()
     with pytest.raises(
-        ValueError, match=r"front module's bottom-left cell \(0:0\) holds an item"
+        ValueError, match=r"front module's hand-calibrated cell holds an item"
     ):
         machine.manager._validate_reference_cells(scope, machine.worker)
+
+    # Another hand-set cell with nothing in it stands in for it.
+    grid.front_module[2].cells[0].is_manual = True
+    grid.save()
+    machine.manager._validate_reference_cells(scope, machine.worker)
 
 
 async def test_a_side_that_learned_its_offset_needs_no_reference_cell(

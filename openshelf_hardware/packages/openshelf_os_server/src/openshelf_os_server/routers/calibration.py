@@ -1137,7 +1137,7 @@ async def stream_laser_auto_calibration(
 	Y on its brake between moves instead of holding it energised for the session. Every run
 	applies each side's learned laser-to-gripper offset and depth constant. A side that has not
 	learned them yet learns them on a side or module run, from its stored grid when that agrees
-	with the scan, else from its hand-calibrated bottom-left cell (0:0, keep manual), which such
+	with the scan, else from its first empty hand-calibrated cell (keep manual; 0:0 before others), which such
 	a side must have before the run starts; a shelf or cell rescan of such a side is refused. A
 	side or module run always ends with the scanned grid applied. When the scan finds the
 	side's layout unchanged (at most 2 cells new, gone or moved more than 10mm) cells keep their

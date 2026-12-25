@@ -130,8 +130,9 @@ Before a run on the back side:
 - Home the fridge door and calibrate its positions. Both open positions must clear
   their half of the fridge to within 25 mm of the center; otherwise the run is
   refused with `fridge_not_calibrated`.
-- Set `STAGE_EXTENSION_SHELF_BACK` for the fridge shelves and set the bottom left
-  back cell (0:0) by hand if the back side has not been calibrated in the fridge.
+- Set `STAGE_EXTENSION_SHELF_BACK` for the fridge shelves and set one empty
+  back cell by hand, with keep manual ticked, if the back side has not been calibrated
+  in the fridge. The run uses 0:0 when it is hand-set and empty, else the next one.
 
 The scan pose for the fridge is derived, not configured: it is the front scan pose
 moved deeper by `STAGE_EXTENSION_SHELF_BACK - STAGE_EXTENSION_SHELF_FRONT`. The

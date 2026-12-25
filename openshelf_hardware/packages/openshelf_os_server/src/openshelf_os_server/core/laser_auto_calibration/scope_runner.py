@@ -221,8 +221,8 @@ class ScopeRunnerMixin:
         """Fail before any motion when a side in scope has no laser-to-gripper offset to apply.
 
         A side learns its offset once, on a side or module run, from its grid in service or its
-        hand-calibrated bottom-left reference cell; without a learned offset that cell must be
-        there. A shelf or cell rescan never learns, so it waits for that first run.
+        hand-calibrated reference cell; without a learned offset that cell must be there and
+        empty. A shelf or cell rescan never learns, so it waits for that first run.
         """
         config = get_root_config()
         grid = _get_worker_grid(worker)
@@ -248,23 +248,30 @@ class ScopeRunnerMixin:
                     "side first"
                 )
 
-            reference = None if grid is None else laser_module.select_reference_cell(grid=grid, side=side)
-
-            if reference is None:
+            if grid is None or laser_module.select_reference_cell(grid=grid, side=side) is None:
                 missing.append(side_name)
-            elif reference.status == CellStatus.OCCUPIED:
+                continue
+
+            occupied = frozenset(
+                (int(shelf.shelf_idx), int(cell.cell_idx))
+                for shelf in grid.get_side(side)
+                for cell in shelf.cells
+                if cell.status == CellStatus.OCCUPIED
+            )
+
+            if laser_module.select_reference_cell(grid=grid, side=side, occupied_cells=occupied) is None:
                 covered.append(side_name)
 
         if len(covered) > 0:
             raise ValueError(
-                f"the {' and '.join(covered)} module's bottom-left cell (0:0) holds an item, which hides "
+                f"the {' and '.join(covered)} module's hand-calibrated cell holds an item, which hides "
                 "its hole from the laser: empty that cell, then run the calibration again"
             )
 
         if len(missing) > 0:
             raise ValueError(
                 f"the laser-to-gripper offset is not set on the {' and '.join(missing)} module, so "
-                "its bottom-left cell (0:0) must be hand-calibrated first: jog the gripper onto it in "
+                "its bottom-left cell (0:0), or another empty cell, must be hand-calibrated first: jog the gripper onto it in "
                 "cell calibration and save it with keep manual ticked, then run the calibration again"
             )
 

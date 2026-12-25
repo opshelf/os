@@ -648,7 +648,7 @@ def test_a_new_machine_learns_both_constants_from_its_hand_set_reference_cell() 
     )
     reference = stored(0, rack()[0][0], is_manual=True)
     grid = build_grid({0: [reference]})
-    assert laser_module.select_reference_cell(grid=grid, side=SIDE) == reference
+    assert laser_module.select_reference_cell(grid=grid, side=SIDE) == (0, 0)
 
     result = plan(grid, rack(), build_config(rough, legacy_model))
     after = cells(result)
@@ -782,7 +782,7 @@ def test_an_uncalibrated_out_of_service_cell_the_scan_misses_is_kept_unchanged()
     assert after[(2, 1)].status == CellStatus.MAINTENANCE
 
 
-def test_only_the_bottom_left_reference_cell_teaches_an_unset_offset() -> None:
+def test_only_one_reference_cell_teaches_an_unset_offset() -> None:
     # lb4a-3: F0:0 and F2:0 were both hand-set and disagreed by ~2.2mm; their average fit neither.
     rough = (OFFSET[0] + 3.0, OFFSET[1] - 4.0)
     model = LaserScanZOffsetModelConfig(
@@ -803,6 +803,22 @@ def test_only_the_bottom_left_reference_cell_teaches_an_unset_offset() -> None:
     )
     assert result.z_model.intercept_mm == pytest.approx(CONSTANT_MM)
 
-    # Without the bottom-left cell, another hand-set cell teaches nothing.
+    # An item covers the bottom-left cell: the next hand-set one teaches alone.
+    result = plan(
+        grid, rack(), build_config(rough, model), occupied_cells=frozenset({(0, 0)})
+    )
+
+    assert (result.report.xy_method, result.report.z_source) == ("manual", "manual")
+    assert (result.xy_correction.x_mm, result.xy_correction.y_mm) == pytest.approx(
+        (OFFSET[0] + 2.0, OFFSET[1] - 1.0)
+    )
+    assert result.z_model.intercept_mm == pytest.approx(CONSTANT_MM + 1.5)
+
+    # No hand-set cell left uncovered: nothing teaches.
     with pytest.raises(ValueError, match="no laser-to-gripper offset yet"):
-        plan(build_grid({2: [other]}), rack(), build_config(rough, model))
+        plan(
+            grid,
+            rack(),
+            build_config(rough, model),
+            occupied_cells=frozenset({(0, 0), (2, 0)}),
+        )

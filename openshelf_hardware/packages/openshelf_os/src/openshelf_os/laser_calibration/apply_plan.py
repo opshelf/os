@@ -689,27 +689,29 @@ def resolve_side_constants(
     )
 
 
-# The cell an operator hand-calibrates on each side before its first calibration: the run that
-# learns the laser-to-gripper offset needs it, and refuses to start without it.
-REFERENCE_SHELF_IDX = 0
-REFERENCE_CELL_IDX = 0
+def select_reference_cell(
+    *,
+    grid: StorageGrid,
+    side: StorageModuleSide,
+    occupied_cells: frozenset[CellKey] = frozenset(),
+) -> CellKey | None:
+    """The side's hand-calibrated (marked manual) cell the first calibration learns from, or None.
 
-
-def select_reference_cell(*, grid: StorageGrid, side: StorageModuleSide) -> Cell | None:
-    """The side's bottom-left cell when it is hand-calibrated (marked manual), else None."""
-    for shelf in grid.get_side(side):
-        if int(shelf.shelf_idx) != REFERENCE_SHELF_IDX:
-            continue
-
-        for cell in shelf.cells:
-            if (
-                int(cell.cell_idx) == REFERENCE_CELL_IDX
-                and cell.is_manual is True
-                and not _is_placeholder(cell)
-            ):
-                return cell
-
-    return None
+    The bottom-left cell (0:0) when it qualifies, else the next by shelf and cell index: in a
+    fridge 0:0 can be out of comfortable reach. A cell an item covers does not qualify: the plate
+    behind it reads as the hole (lb4a-4: ~1.8mm off).
+    """
+    return min(
+        (
+            key
+            for shelf in grid.get_side(side)
+            for cell in shelf.cells
+            if cell.is_manual is True
+            and not _is_placeholder(cell)
+            and (key := (int(shelf.shelf_idx), int(cell.cell_idx))) not in occupied_cells
+        ),
+        default=None,
+    )
 
 
 def _reference_correction(
@@ -720,18 +722,22 @@ def _reference_correction(
     correction: tuple[float, float],
     occupied_cells: frozenset[CellKey] = frozenset(),
 ) -> tuple[float, float] | None:
-    """hand-set point - detection of the side's bottom-left reference cell, when the scan found it.
+    """hand-set point - detection of the side's reference cell, when the scan found it.
 
     Only that cell counts: other hand-set cells may disagree with it (lb4a-3's F0:0 and F2:0
-    by ~2.2mm), and a median of two lands on neither. A cell an item covers does not count: the
-    plate behind it reads as the hole (lb4a-4: ~1.8mm off).
+    by ~2.2mm), and a median of two lands on neither.
     """
-    reference = select_reference_cell(grid=grid, side=side)
+    reference = select_reference_cell(grid=grid, side=side, occupied_cells=occupied_cells)
 
-    if reference is None or (REFERENCE_SHELF_IDX, REFERENCE_CELL_IDX) in occupied_cells:
+    if reference is None:
         return None
 
-    point = reference.calibration_point
+    point = next(
+        cell.calibration_point
+        for shelf in grid.get_side(side)
+        for cell in shelf.cells
+        if (int(shelf.shelf_idx), int(cell.cell_idx)) == reference
+    )
     detection = _match_detected_cell(
         predicted_x_mm=float(point.x) - correction[0],
         predicted_y_mm=float(point.y) - correction[1],
@@ -762,7 +768,7 @@ def resolve_side_frame(
 
     A taught correction is applied as carried to the live geometry. An untaught one is learned
     from the grid consensus when the stored grid agrees with the scan, and otherwise from the
-    side's hand-set bottom-left reference cell (the preflight refuses to start a side without it); with
+    side's hand-set reference cell (the preflight refuses to start a side without it); with
     neither the side cannot be calibrated and ValueError is raised. Follow means the run learns
     nothing: both constants are taught (with `external_z`, the grip edge measures depth and only
     the xy correction counts).
@@ -805,8 +811,8 @@ def resolve_side_frame(
         correction = reference
     else:
         raise ValueError(
-            f"the {side.value} has no laser-to-gripper offset yet and the scan found none of its "
-            "hand-set reference cells: re-check the bottom-left cell in cell calibration (it must "
+            f"the {side.value} has no laser-to-gripper offset yet and the scan did not find its "
+            "hand-set reference cell: re-check that cell in cell calibration (it must "
             "be empty) and run the calibration again"
         )
 
@@ -864,7 +870,7 @@ def _side_z_model(
 
     A taught constant is used as carried, restamped at the live geometry when pins moved.
     An untaught side learns median(stored z - face) from the grid when enough cells are found
-    again, else from its hand-set bottom-left reference cell; a learned constant must be plausible.
+    again, else from its hand-set reference cell; a learned constant must be plausible.
     When its xy fell back to that reference cell the stored grid does not describe the side, so
     the reference cell is tried first and the grid median is skipped. Otherwise the configured
     model applies as it is.
@@ -1066,6 +1072,9 @@ def plan_side_apply(
         ]
         cell_z_offsets = z_source.cell_z_offsets
     else:
+        reference_key = select_reference_cell(
+            grid=grid, side=side, occupied_cells=occupied_cells
+        )
         z_model, z_source_name = _side_z_model(
             side=side,
             geometry=geometry,
@@ -1083,9 +1092,7 @@ def plan_side_apply(
                 - faces[grid_key]
                 for grid_key in match.matched
                 if grid_key not in faceless
-                and grid_key == (REFERENCE_SHELF_IDX, REFERENCE_CELL_IDX)
-                and grid_key not in occupied_cells
-                and existing_cells[grid_key].is_manual is True
+                and grid_key == reference_key
             ],
             taught_at=taught_at,
         )
