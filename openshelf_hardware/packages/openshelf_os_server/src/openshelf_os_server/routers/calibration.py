@@ -59,6 +59,7 @@ from openshelf_os_server.core.manual_motion import manual_motion_guard
 from openshelf_os_server.core import tray_clear as tray_clear_check
 from openshelf_os_server.core.bin_storage import is_reserved_bin_location, reserved_bin_locations, sync_robot_cell_locations
 from openshelf_os_server.core.cell_states import ensure_cell_position_current, ensure_cell_tray_home, mark_positions_current, ungrippable_cell_locations
+from openshelf_os_server.core.cherry_picker_shelf import docked_bin_on_shelf, laser_run_scans_front
 from openshelf_os_server.core.storage_layout import ensure_calibration_allowed
 from openshelf_os_server.database.session import AsyncSessionLocal
 from openshelf_os_server.errors import CODE_MESSAGES, api_error, classify_hardware_error, error_detail, hardware_api_error, internal_error_detail, standardize_http_detail
@@ -1119,6 +1120,11 @@ async def stream_laser_auto_calibration(
 	A shelf rescan applies the same z model checks to a model it has, and keeps the stored z
 	when the side has none.
 
+	With a cherry picker, a run that scans the front homes it first and holds it still to the
+	end; a front side or module run leaves the cherry picker's shelf exactly as it is (it is
+	normally empty: calibrate it with a shelf run once its cells hold bins), and any front run
+	is refused with `409` while a bin is docked under the cherry picker.
+
 	`expect_all=true` (shelf and cell runs) saves the result only when every stored tray was found
 	near its place, and keeps their sizes; the snapshot's `rescan` says what was found. The
 	run then needs every tray and bin in its scope in place; `trays_returned=true` says that those
@@ -1154,6 +1160,9 @@ async def stream_laser_auto_calibration(
 			raise api_error(status.HTTP_409_CONFLICT, "robot_busy", "")
 
 		async with AsyncSessionLocal() as session:
+			# A changed front layout clears the side's bins, a docked one included.
+			if laser_run_scans_front(requested_scope.mode, requested_scope.side) and await docked_bin_on_shelf(session):
+				raise api_error(status.HTTP_409_CONFLICT, "cherry_picker_bins_docked", "")
 			await ensure_calibration_allowed(session, worker, requested_scope)
 
 		try:
@@ -1969,10 +1978,10 @@ async def save_calibration(request: SaveRequest):
 		cell.status = new_status
 
 	grid.save()
-
+	# The save can add a cell to the cherry picker's shelf, which must be reserved like the rest.
 	async with AsyncSessionLocal() as session:
-		if await mark_positions_current(session, [(side_enum.value, request.shelf_idx, request.cell_idx)]):
-			await sync_robot_cell_locations(session, worker._robot)
+		await mark_positions_current(session, [(side_enum.value, request.shelf_idx, request.cell_idx)])
+		await sync_robot_cell_locations(session)
 
 	return {"success": True}
 

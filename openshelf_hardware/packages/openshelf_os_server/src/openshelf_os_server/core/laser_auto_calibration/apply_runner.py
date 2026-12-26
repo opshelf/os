@@ -108,7 +108,11 @@ async def _clear_side_inventory(
             cleared.item_locations.append(entry)
             record["item_locations"].append({**entry, "barcode": barcode})
 
-        settings_by_barcode = {entry.barcode: entry for entry in bin_settings}
+        # by home cell: a labware bin may have no barcode
+        settings_by_home = {
+            (entry.home_location.side, entry.home_location.shelf_idx, entry.home_location.cell_idx): entry
+            for entry in bin_settings
+        }
 
         for bin_row in (
             await session.execute(
@@ -128,7 +132,7 @@ async def _clear_side_inventory(
             cleared.bins.append(
                 (bin_row.id, [{key: value for key, value in member.items() if key != "barcode"} for member in members])
             )
-            setting = settings_by_barcode.get(bin_row.barcode)
+            setting = settings_by_home.get((bin_row.side, bin_row.shelf_idx, bin_row.cell_idx))
             record["bins"].append(
                 {
                     "barcode": bin_row.barcode,
@@ -752,9 +756,20 @@ class ApplyRunnerMixin:
             )
 
         kept_cells = await _kept_cells(side)
+        # The cherry picker's shelf is normally empty, so the scan would count its cells gone
+        # and clear the side's inventory; it is calibrated on its own, from the cherry picker tab.
+        from openshelf_os_server.core.cherry_picker_shelf import (
+            CHERRY_PICKER_SIDE,
+            cherry_picker_shelf,
+        )
+
+        assigned = cherry_picker_shelf()
+        frozen_shelves = frozenset({assigned}) if assigned is not None and side == CHERRY_PICKER_SIDE else frozenset()
 
         try:
-            plan = laser_module.plan_side_apply(**inputs, kept_cells=kept_cells, z_source=z_source, frame=frame)
+            plan = laser_module.plan_side_apply(
+                **inputs, kept_cells=kept_cells, z_source=z_source, frame=frame, frozen_shelves=frozen_shelves
+            )
         except ValueError as exc:
             raise _SideNotApplicable(str(exc)) from exc
 
@@ -861,6 +876,8 @@ class ApplyRunnerMixin:
         only costs the dims: the calibration itself goes on. On a side with records, cells without a
         complete size are kept as they are.
         """
+        from openshelf_os_server.core.cherry_picker_shelf import is_cherry_picker_shelf  # noqa: PLC0415 (imports this package)
+
         scan_config = get_root_config().robot.grid.scan
 
         if scan_config.tray_dimensions_enabled is not True:
@@ -871,7 +888,12 @@ class ApplyRunnerMixin:
             # Decided before the commit deletes the records. A tray may still hold an item the
             # records place elsewhere, so a side with records sizes only already sized cells.
             skip_unsized = await _side_has_records(side)
-            measurements = tray_dimensions.measure_side_from_run(analysis, measure_height=measure_height)
+            # The cherry picker's shelf holds docked racks, not trays of its own.
+            measurements = [
+                measurement
+                for measurement in tray_dimensions.measure_side_from_run(analysis, measure_height=measure_height)
+                if not is_cherry_picker_shelf(side.value, shelf_map[measurement.analysis_shelf_idx])
+            ]
             return tray_dimensions.apply_measurements(
                 side=side,
                 shelves=shelves,
@@ -1061,7 +1083,8 @@ class ApplyRunnerMixin:
                 await mark_positions_current(
                     session, [(side.value, int(shelf_idx), int(cell.cell_idx)) for cell in cells_after]
                 )
-            await _sync_reserved_bin_homes(worker)
+        # A rescan can add cells; on the cherry picker's shelf they must be reserved at once.
+        await _sync_reserved_bin_homes(worker)
 
         await self._update_snapshot(
             rescan=LaserAutoCalibrationRescan(

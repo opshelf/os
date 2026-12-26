@@ -91,6 +91,10 @@ TAGS = [
         ),
         ("chemicals", "Authenticated CAS Common Chemistry search and detail lookup."),
         ("cabinet", "Physical cabinet doors and latch outputs."),
+        (
+            "cherry-picker",
+            "Cherry picker motors (tube-picking gantry, tube gripper and revolute joint). Gantry positions are millimeters, the gripper is percent closed, the revolute is degrees.",
+        ),
         ("camera", "Camera discovery and live MJPEG streams."),
         ("iobox-sizer", "IO-box sizing, observations, and empty-box calibration."),
         (

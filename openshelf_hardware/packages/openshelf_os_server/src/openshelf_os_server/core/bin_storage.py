@@ -52,6 +52,7 @@ from openshelf_os_server.core.laser_auto_calibration import is_laser_auto_calibr
 from openshelf_os_server.database.models import (
     Item,
     ItemLocation,
+    Rack,
     StorageBin,
     StorageBinItem,
     StorageBinWorkflow,
@@ -65,6 +66,12 @@ from openshelf_os_server.core.cell_states import (
     stale_cell_locations,
 )
 from openshelf_os_server.core.command_lifecycle import enqueue_internal
+from openshelf_os_server.core.cherry_picker_shelf import (
+    cherry_picker_cell_locations,
+    empty_cell_locations,
+    labware_cell_locations,
+    push_cherry_picker_cells,
+)
 
 
 from openshelf_os_server.settings import get_root_config
@@ -259,8 +266,8 @@ def configured_bin_locations() -> set[tuple[str, int, int]]:
     }
 
 
-async def reserved_bin_locations(session: AsyncSession) -> set[tuple[str, int, int]]:
-    """Return homes of registered trays that automatic storage must avoid.
+async def bin_home_locations(session: AsyncSession) -> set[tuple[str, int, int]]:
+    """Return the homes of registered trays: the cells a tray's own robot events belong to.
 
     A tray released by removing its configuration stops reserving its home; an explicit
     location edit may use a tray home, and the tray's return is what rejects it then.
@@ -273,12 +280,37 @@ async def reserved_bin_locations(session: AsyncSession) -> set[tuple[str, int, i
     return locations
 
 
+async def reserved_bin_locations(session: AsyncSession) -> set[tuple[str, int, int]]:
+    """Return the cells automatic storage must avoid: homes of registered trays, Empty and
+    Labware cells (a rack's tray goes into a Labware cell only through a store the server routes
+    there), and every cell of the shelf assigned to the cherry picker (racks dock there)."""
+    locations = await bin_home_locations(session)
+    locations.update(empty_cell_locations())
+    locations.update(labware_cell_locations())
+    locations.update(cherry_picker_cell_locations())
+    return locations
+
+
+def item_trays_query():
+    """Active trays, which all take items."""
+    return select(StorageBin).where(StorageBin.active.is_(True))
+
+
 async def unavailable_cell_locations(session: AsyncSession) -> set[tuple[str, int, int]]:
-    """Every cell an ordinary store must avoid: bin homes, blocked cells and stale positions."""
+    """Every cell an ordinary store must avoid: reserved cells, blocked cells and stale positions."""
     return (
         await reserved_bin_locations(session)
         | await blocked_cell_locations(session)
         | await stale_cell_locations(session)
+    )
+
+
+async def open_labware_cell_locations(session: AsyncSession) -> set[tuple[str, int, int]]:
+    """The Labware cells a rack's tray may move to or from: not blocked, and not stale."""
+    return (
+        labware_cell_locations()
+        - await blocked_cell_locations(session)
+        - await stale_cell_locations(session)
     )
 
 
@@ -288,7 +320,8 @@ async def unusable_bin_homes(session: AsyncSession) -> set[tuple[str, int, int]]
 
 
 async def sync_robot_cell_locations(session: AsyncSession, robot: Any = None) -> None:
-    """Tell the live robot which cells to avoid; it otherwise only learns them at startup."""
+    """Tell the live robot which cells to avoid, and which are the cherry picker's and Labware
+    cells; it otherwise only learns them at startup."""
     if robot is None:
         import openshelf_os_server.core.robot as robot_core  # noqa: PLC0415
 
@@ -297,6 +330,10 @@ async def sync_robot_cell_locations(session: AsyncSession, robot: Any = None) ->
         return
     robot.set_reserved_cell_locations(await unavailable_cell_locations(session))
     robot.set_stale_cell_locations(await stale_cell_locations(session))
+    push_cherry_picker_cells(robot)
+    set_labware = getattr(robot, "set_labware_cell_locations", None)
+    if set_labware is not None:
+        set_labware(await open_labware_cell_locations(session))
 
 
 async def reserved_bin_barcodes(session: AsyncSession) -> set[str]:
@@ -305,6 +342,17 @@ async def reserved_bin_barcodes(session: AsyncSession) -> set[str]:
         await session.execute(select(StorageBin.barcode).where(StorageBin.active.is_(True)))
     ).scalars()
     return configured_bin_barcodes() | set(rows)
+
+
+async def reserved_rack_barcodes(session: AsyncSession) -> set[str]:
+    """Return the barcodes of registered cherry picker racks, which no tray may claim (a rack's
+    barcode is its stored tray's item barcode)."""
+    return set((await session.execute(select(Rack.barcode))).scalars())
+
+
+async def is_reserved_rack_barcode(barcode: str, session: AsyncSession) -> bool:
+    """Whether `barcode` is a registered rack's."""
+    return barcode in await reserved_rack_barcodes(session)
 
 
 async def is_reserved_bin_barcode(barcode: str, session: AsyncSession) -> bool:
@@ -618,13 +666,15 @@ class BinStorageService:
         }
 
     async def targets_reserved_bin_identity(self, payload: dict[str, Any]) -> bool:
-        """Whether legacy direct mutation would claim a reserved bin barcode or home."""
+        """Whether legacy direct mutation would claim a reserved bin barcode or home. Only a
+        tray's home counts: a rack stored in or retrieved from a Labware cell is an ordinary
+        item, whose result must be recorded like any other."""
         barcode = payload.get("barcode")
         if isinstance(barcode, str) and await is_reserved_bin_barcode(barcode, self.session):
             return True
 
         location = _location_from_payload(payload.get("location"))
-        return location is not None and await is_reserved_bin_location(location, self.session)
+        return location is not None and location in await bin_home_locations(self.session)
 
     async def item_has_active_workflow(
         self, item_id: int, *, exclude_bin_id: Optional[int] = None
@@ -1199,6 +1249,11 @@ class BinStorageService:
 
     async def recover_interrupted_workflows(self) -> None:
         # Never replay physical motion, or make an interrupted tray available.
+        # A rack dock or undock cut short leaves its rack transfer_failed (rack_docking imports
+        # this module, so it is imported here).
+        from openshelf_os_server.core.rack_docking import RackDockingService
+
+        await RackDockingService(self.session).recover_interrupted()
         for workflow in await self.active_workflows():
             if (workflow.resolution or {}).get("physical_return_completed"):
                 await self.complete_return(workflow)
@@ -2079,4 +2134,8 @@ class BinStorageService:
 
     async def has_unfinished_motion(self) -> bool:
         # An ordinary outside tray is fine; an interrupted transfer is not a safe auto-home.
-        return bool(await self._bins_with_unfinished_motion())
+        # Nor is a rack dock or undock that stopped part way: its tray may still be on the tool.
+        lost = await self.session.scalar(
+            select(Rack.id).where(Rack.dock_status.in_(("docking", "undocking", "transfer_failed"))).limit(1)
+        )
+        return lost is not None or bool(await self._bins_with_unfinished_motion())

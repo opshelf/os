@@ -753,6 +753,26 @@ async def test_a_full_run_with_tray_dimensions_on_commits_the_measured_sizes(
     machine.worker.get_status_snapshot.assert_awaited_with(force_refresh=True)
 
 
+async def test_no_tray_dimensions_are_written_to_the_cherry_pickers_shelf(
+    machine: _Machine,
+) -> None:
+    await _taught(machine)
+    _sizes_on(machine)
+    front = laser_replay.SIDES["front"]
+    top = max(shelf.shelf_idx for shelf in machine.grid().get_side(front) if shelf.cells)
+    top_before = machine.grid().get_shelf(front, top).model_dump()
+
+    with patch(
+        "openshelf_os_server.core.cherry_picker_shelf.cherry_picker_shelf", return_value=top
+    ):
+        await machine.run("dec10")
+
+    rows = [row for row in machine.manager._snapshot.tray_dimensions if row.side == front]
+    assert any(row.applied for row in rows)
+    assert top not in {row.shelf_idx for row in rows}
+    assert machine.grid().get_shelf(front, top).model_dump() == top_before
+
+
 async def test_a_tray_dimensions_failure_mid_write_commits_the_calibration_with_stored_sizes(
     machine: _Machine,
 ) -> None:
@@ -1086,6 +1106,27 @@ async def test_a_changed_layout_starts_the_side_empty_and_unsized(
         cell.dimensions == UNSIZED and cell.item is None for cell in front.values()
     )
     assert CellStatus.OCCUPIED not in {cell.status for cell in front.values()}
+
+
+async def test_the_cherry_pickers_empty_shelf_the_scan_misses_changes_no_layout_and_clears_nothing(
+    machine: _Machine, front_plates, front_bin
+) -> None:
+    await _taught(machine)
+    front = laser_replay.SIDES["front"]
+    top = max(shelf.shelf_idx for shelf in machine.grid().get_side(front) if shelf.cells)
+    top_before = machine.grid().get_shelf(front, top).model_dump()
+
+    # The cherry picker's shelf (the top one) stands empty, so the scan finds no opening on it.
+    with patch(
+        "openshelf_os_server.core.cherry_picker_shelf.cherry_picker_shelf", return_value=top
+    ):
+        await _front_only_run(machine, _front_without_shelves(machine, top))
+
+    snapshot = machine.manager._snapshot
+    assert (snapshot.state, snapshot.change_report.sides[0].layout_changed) == ("completed", False)
+    assert machine.grid().get_shelf(front, top).model_dump() == top_before
+    assert await _front_locations() == [(1, 1), (6, 2)]
+    assert await _bin_state() == (True, ["layout-bin-item"])
 
 
 @pytest.mark.parametrize("recorded", [True, False])

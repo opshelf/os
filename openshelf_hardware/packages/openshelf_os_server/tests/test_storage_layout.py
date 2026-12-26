@@ -21,7 +21,7 @@ from openshelf_os.storage import (
 )
 from openshelf_os_server import settings
 from openshelf_os_server.core import robot as robot_core
-from openshelf_os_server.core import import_jobs, robot_events, storage_layout
+from openshelf_os_server.core import cherry_picker_shelf, import_jobs, robot_events, storage_layout
 from openshelf_os_server.core.bin_storage import BinStorageService, unavailable_cell_locations
 from openshelf_os_server.core.cell_states import ensure_cell_state, mark_positions_current
 from openshelf_os_server.core.import_jobs import ImportJobService
@@ -32,6 +32,7 @@ from openshelf_os_server.core.storage_layout import ensure_calibration_allowed, 
 from openshelf_os_server.database.models import (
     Item,
     ItemLocation,
+    Rack,
     StorageBin,
     StorageBinItem,
     StorageBinWorkflow,
@@ -588,6 +589,25 @@ async def test_a_stale_shelfs_surplus_cell_can_be_deleted_but_not_one_whose_tray
     assert response.status_code == 200, response.text
     assert [cell.cell_idx for cell in StorageGrid.load_from_file(str(grid_path)).front_module[0].cells] == [0, 1]
     assert worker._robot._stale_cell_locations == {key(0), key(1)}
+
+
+async def test_the_layout_editor_leaves_docked_racks_and_the_cherry_pickers_shelf_alone(
+    client, worker, monkeypatch
+) -> None:
+    """A tray on that shelf sits under the cherry picker, and a docked rack's own cell is empty."""
+    monkeypatch.setattr(cherry_picker_shelf, "cherry_picker_shelf", lambda config=None: 1)
+    await add_item("RACK-1", 0)
+    async with AsyncSessionLocal() as session:
+        session.add(Rack(barcode="RACK-1", labware_key="labware_24well", occupancy_grid=[], dock_status="docked"))
+        await session.commit()
+
+    for location, refusal in ((at(0, shelf_idx=1), "cherry_picker_shelf_assigned"), (at(0), "rack_docked")):
+        body = {"location": location, "direction": "deliver"}
+        assert code(await client.post("/api/storage-layout/tray-moves", json=body)) == refusal
+    assert worker.commands == []
+    assert code(await client.post("/api/storage-layout/cells/item-outside", json={"location": at(0)})) == "rack_docked"
+    on_shelf = await convert(client, 0, location=at(0, shelf_idx=1), target="bin", **BIN)
+    assert code(on_shelf) == "cherry_picker_shelf_assigned"
 
 
 @pytest.mark.parametrize("step", ["_save_conversion_size", "_save_conversion_bin", "finish_conversion"])

@@ -296,6 +296,58 @@ class StorageBinItem(Base):
 	created_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=lambda: datetime.now(timezone.utc))
 
 
+class Rack(Base):
+	"""A cherry picker labware rack: its own barcode, the labware definition it is built to, and
+	which wells hold a tube. Its tray is stored like any single item, under the rack's barcode,
+	in a Labware cell: the item's location is the rack's home. While the tray is away from home
+	on the cherry picker's shelf, dock_status and the docked_* columns say where."""
+	__tablename__ = "racks"
+
+	id: Mapped[int] = mapped_column(Integer, primary_key=True)
+	barcode: Mapped[str] = mapped_column(String(BARCODE_MAX_LENGTH), unique=True, nullable=False, index=True)
+	# the cherry picker labware definition's key, such as labware_24well
+	labware_key: Mapped[str] = mapped_column(String(100), nullable=False)
+	# rows A, B, ... each holding columns 1, 2, ...: 1 for a well with a tube, 0 for an empty one
+	occupancy_grid: Mapped[List[List[int]]] = mapped_column(JSON, nullable=False)
+	# null while the tray is in its home cell (or not stored); docking, docked or undocking
+	# while it is on its way to, at, or on its way back from the cherry picker's shelf;
+	# transfer_failed when such a move stopped with the tray's place unknown
+	dock_status: Mapped[Optional[str]] = mapped_column(String(24), nullable=True)
+	# the cell under the cherry picker slot the tray is docked in, and that slot
+	docked_side: Mapped[Optional[str]] = mapped_column(String(20), nullable=True)
+	docked_shelf_idx: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+	docked_cell_idx: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+	docked_slot_id: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+	created_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=lambda: datetime.now(timezone.utc))
+	updated_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
+
+
+class RackMove(Base):
+	"""One dock or undock of a rack's tray: from its Labware cell to the cell under a cherry
+	picker slot, or back. `state` is moving until the robot's result arrives, then completed,
+	failed or cancelled; `id` is the robot command's request id."""
+	__tablename__ = "rack_moves"
+	__table_args__ = (
+		Index("ix_rack_moves_state", "state"),
+	)
+
+	id: Mapped[str] = mapped_column(String(36), primary_key=True)
+	rack_id: Mapped[int] = mapped_column(Integer, ForeignKey("racks.id", ondelete="CASCADE"), nullable=False)
+	# dock or undock
+	operation: Mapped[str] = mapped_column(String(12), nullable=False)
+	state: Mapped[str] = mapped_column(String(32), nullable=False)
+	slot_id: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+	source: Mapped[Dict[str, Any]] = mapped_column(JSON, nullable=False)
+	destination: Mapped[Dict[str, Any]] = mapped_column(JSON, nullable=False)
+	user_id: Mapped[Optional[int]] = mapped_column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+	history: Mapped[List[Dict[str, Any]]] = mapped_column(JSON, nullable=False, default=list)
+	error: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+	detail: Mapped[Optional[Dict[str, Any]]] = mapped_column(JSON, nullable=True)
+	created_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=lambda: datetime.now(timezone.utc))
+	updated_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
+	completed_at: Mapped[Optional[datetime]] = mapped_column(UTCDateTime(), nullable=True)
+
+
 class StorageBinWorkflow(Base):
 	"""Durable tray checkout or barcode return interaction."""
 	__tablename__ = "storage_bin_workflows"

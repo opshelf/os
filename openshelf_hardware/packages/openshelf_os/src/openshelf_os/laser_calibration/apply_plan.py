@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from statistics import median
 from typing import Any, Literal
@@ -928,6 +928,7 @@ def plan_side_apply(
     frame: SideFrame | None = None,
     taught_at: str | None = None,
     candidates: list[Any] | None = None,
+    frozen_shelves: frozenset[int] = frozenset(),
 ) -> SideApplyPlan:
     """Everything a full-side apply writes for one side, with the report of what changed.
 
@@ -942,6 +943,11 @@ def plan_side_apply(
     mappings). `z_source` supplies depth measured elsewhere (grip-edge mode). Raises ValueError
     only when the scan found no opening or read no tray face on the side, or the side has no
     offset yet and the scan found neither its reference cells nor a grid that agrees with it.
+
+    `frozen_shelves` are left exactly as the grid holds them: what the scan found there is
+    ignored, none of their cells counts as moved, gone or new (so they cannot change the
+    layout), and the shelves are carried into the plan unchanged. The cherry picker's shelf is
+    one: it is normally empty, and calibrated on its own (a single-shelf scan).
     """
     if len(collect_detected_cells(analysis)) == 0:
         raise ValueError("No tray openings detected from scan")
@@ -967,6 +973,7 @@ def plan_side_apply(
     existing_cells = {
         (int(shelf.shelf_idx), int(cell.cell_idx)): cell
         for shelf in existing_shelves
+        if int(shelf.shelf_idx) not in frozen_shelves
         for cell in shelf.cells
     }
     consensus = frame.consensus
@@ -981,6 +988,14 @@ def plan_side_apply(
         frame_offset_x_mm=frame_x_mm,
         frame_offset_y_mm=frame_y_mm,
     )
+    if frozen_shelves:
+        match = replace(
+            match,
+            matched={key: cell for key, cell in match.matched.items() if key[0] not in frozen_shelves},
+            new_cells={key: cell for key, cell in match.new_cells.items() if key[0] not in frozen_shelves},
+            missing_cells=tuple(key for key in match.missing_cells if key[0] not in frozen_shelves),
+            missing_shelves=tuple(shelf for shelf in match.missing_shelves if shelf not in frozen_shelves),
+        )
 
     wall_depths = wall_depths_by_cell(analysis=analysis, candidates=candidates)
     detections = {**match.matched, **match.new_cells}
@@ -1330,7 +1345,7 @@ def plan_side_apply(
     removed_shelves = sorted(
         int(shelf.shelf_idx)
         for shelf in existing_shelves
-        if int(shelf.shelf_idx) not in cells_by_shelf
+        if int(shelf.shelf_idx) not in cells_by_shelf and int(shelf.shelf_idx) not in frozen_shelves
     )
 
     unreachable: list[CellRef] = []
@@ -1353,6 +1368,20 @@ def plan_side_apply(
             if cell.status == CellStatus.DISABLED
             and (int(shelf.shelf_idx), int(cell.cell_idx)) in in_reach
         ]
+
+    if frozen_shelves:
+        # Carried as they are, after the reach check, which must not touch them either.
+        shelves = sorted(
+            [
+                *shelves,
+                *(
+                    shelf.model_copy(deep=True)
+                    for shelf in existing_shelves
+                    if int(shelf.shelf_idx) in frozen_shelves
+                ),
+            ],
+            key=lambda shelf: int(shelf.shelf_idx),
+        )
 
     common_shift = (
         None
