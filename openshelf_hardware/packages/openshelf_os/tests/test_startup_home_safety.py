@@ -7,6 +7,7 @@ import pytest
 
 import hardware.motors.servo
 from hardware.curtain import MotionSafetyInterlock
+from hardware.exceptions import ModbusError
 from hardware.motors.servo import Servo
 from openshelf_os.cabinet import Cabinet
 from openshelf_os.config.motor_models import MotorName
@@ -138,6 +139,34 @@ async def test_estop_pressed_during_startup_home_stops_the_drives_and_abandons_i
 
 
 @pytest.mark.asyncio
+async def test_estop_pressed_while_the_cherry_picker_homes_at_startup_stops_it() -> None:
+    # The cherry picker homes last in the startup home; outside the watched sequence an e-stop
+    # pressed meanwhile would leave its gantry running.
+    robot = make_robot()
+    homing = asyncio.Event()
+
+    async def long_home() -> None:
+        homing.set()
+        await asyncio.sleep(30)
+
+    robot._connect_cherry_picker_bus = AsyncMock(return_value=True)
+    robot._cherry_picker = SimpleNamespace(
+        configure=AsyncMock(), home=AsyncMock(side_effect=long_home), stop=AsyncMock()
+    )
+    configure = asyncio.create_task(robot.configure(isolate=True, home_on_init=True))
+    await asyncio.wait_for(homing.wait(), timeout=1)
+    robot._tool.startup_home.assert_awaited_once()
+
+    press_estop(robot)
+    reason = await asyncio.wait_for(configure, timeout=1)
+
+    assert reason == "Startup homing stopped because the emergency stop was pressed"
+    robot._cherry_picker.configure.assert_awaited_once()
+    robot._cherry_picker.stop.assert_awaited_once()
+    await robot._cabinet.stop()
+
+
+@pytest.mark.asyncio
 async def test_startup_home_runs_and_leaves_motion_released_when_inputs_are_clear() -> None:
     robot = make_robot()
 
@@ -178,6 +207,26 @@ async def test_cleanup_move_of_an_abandoned_startup_home_does_not_park_or_run_la
     assert reason == "Startup homing stopped because the emergency stop was pressed"
     assert cleanup_moves == []
     await robot._cabinet.stop()
+
+
+@pytest.mark.asyncio
+async def test_a_full_robot_home_homes_the_cherry_picker_and_survives_its_failure() -> None:
+    # The home an operator runs after a skipped startup home is the cherry picker's only automatic
+    # home then. Its failure must not fail the robot's home: the needs-home reason that would set
+    # is read for LB4A motor ids, and the cherry picker's 3 and 4 would read as stage and rotate.
+    robot = make_robot()
+    robot._tool.home = AsyncMock()
+    robot._tool.retract_held_fingers = AsyncMock()
+    robot._tool.reteach_gripper_if_owed = AsyncMock()
+    robot._failed_init_components = set()
+    robot._cherry_picker = SimpleNamespace(home=AsyncMock(side_effect=ModbusError("No response from unit 3")))
+
+    await robot._home(HomeCommand())
+
+    robot._cherry_picker.home.assert_awaited_once()
+    robot._io.home_door.assert_awaited_once()
+    await robot._cabinet.stop()
+
 
 
 CONTROL_REG = 0x3E8

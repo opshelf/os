@@ -33,6 +33,9 @@ EXECUTION_ERROR_CODE = "execution_error"
 RETRIEVE_FAILED_CODE = "retrieve_failed"
 STORE_FAILED_CODE = "store_failed"
 WORKER_ERROR_CODE = "worker_error"
+# A tray transfer refused before anything moved: the tray is still in its source cell.
+TRAY_TRANSFER_REFUSED_CODE = "tray_transfer_refused"
+TRAY_TRANSFER_FAILED_CODE = "tray_transfer_failed"
 CELL_NEEDS_RECALIBRATION_CODE = "cell_needs_recalibration"
 FRIDGE_OFF_CODE = "fridge_off"
 
@@ -62,6 +65,8 @@ FAULT_MESSAGES: dict[str, str] = {
     "rotation_blocked": "The robot could not turn the tray or bin. Clear the way and try again.",
     "safety_stopped": "A safety guard stopped the robot before it finished. Clear it, then reset the robot.",
     STORE_FAILED_CODE: "The robot could not store the item. Check the robot before continuing.",
+    TRAY_TRANSFER_REFUSED_CODE: "The robot did not move the bin: nothing moved. Check the cells and the cherry picker, then try again.",
+    TRAY_TRANSFER_FAILED_CODE: "The robot could not move the bin between cells. Check where the bin is before continuing.",
     WORKER_ERROR_CODE: "The robot stopped the command after an internal error. Check the robot before continuing.",
     "y_axis_tool_not_retracted": "The stage or z axis is not retracted and homed, so the y axis did not move. Retract or home them first.",
 }

@@ -114,6 +114,17 @@ class ReturnTrayCommand(StoreItemCommand):
     motion: Literal["return_tray"] = "return_tray"
 
 
+class TransferTrayCommand(BaseModel):
+    """Internal workflow motion: carry a tray between a shelf cell and the cherry picker's
+    shelf, as docking and undocking do; the robot refuses any other pair of cells, and moves
+    nothing without a cherry picker. Absent from the public command union."""
+    command: Literal["transfer_tray"] = "transfer_tray"
+    request_id: Optional[str] = None
+    barcode: str = Field(description="The tray's barcode, reported back with the result.")
+    source: Dict[str, Any] = Field(description="The cell the tray is picked from: side, shelf_idx, cell_idx.")
+    location: Dict[str, Any] = Field(description="The cell the tray is placed in: side, shelf_idx, cell_idx.")
+
+
 RobotCommands = Annotated[
     Union[
         StopCommand,
@@ -124,6 +135,25 @@ RobotCommands = Annotated[
         MoveCommand,
         RetrieveItemCommand,
         StoreItemCommand,
+    ],
+    Field(discriminator="command"),
+]
+
+# What the worker queues, runs and reports as current: the public commands plus the internal
+# workflow motions that carry their own tag. A rack dock or undock is queued by the server as a
+# transfer_tray, so the worker's queue and status models must accept it even though the API
+# never does.
+WorkerCommands = Annotated[
+    Union[
+        StopCommand,
+        InitializeCommand,
+        IdleCommand,
+        HomeCommand,
+        RecoverCommand,
+        MoveCommand,
+        RetrieveItemCommand,
+        StoreItemCommand,
+        TransferTrayCommand,
     ],
     Field(discriminator="command"),
 ]
