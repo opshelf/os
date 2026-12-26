@@ -71,18 +71,34 @@ class StorageBinSettings(BaseModel):
 class StorageSettings(BaseModel):
     filename: str = "data/storage.json"
     bins: list[StorageBinSettings] = Field(default_factory=list)
+    # The type of a cell with no bin of its own: Regular (listed in neither list) holds one item;
+    # Empty is kept vacant (the cherry picker's shelf is all Empty cells, which labware trays
+    # dock into); Labware holds one item too, but only a cherry picker rack's tray, and no other
+    # item is stored there.
+    empty_cells: list[StorageBinLocationSettings] = Field(default_factory=list)
+    labware_cells: list[StorageBinLocationSettings] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def validate_unique_bins(self) -> "StorageSettings":
+        """Bin barcodes and homes are unique, and each Empty or Labware cell is listed once, in
+        one list, and is no bin's home."""
         barcodes = [entry.barcode for entry in self.bins]
         locations = [
             (entry.home_location.side, entry.home_location.shelf_idx, entry.home_location.cell_idx)
             for entry in self.bins
         ]
+        empty = [(cell.side, cell.shelf_idx, cell.cell_idx) for cell in self.empty_cells]
+        labware = [(cell.side, cell.shelf_idx, cell.cell_idx) for cell in self.labware_cells]
         if len(barcodes) != len(set(barcodes)):
             raise ValueError("storage.bins barcodes must be unique")
         if len(locations) != len(set(locations)):
             raise ValueError("storage.bins home locations must be unique")
+        if len(empty) != len(set(empty)) or len(labware) != len(set(labware)):
+            raise ValueError("storage.empty_cells and storage.labware_cells must be unique")
+        if set(empty) & set(labware):
+            raise ValueError("a cell cannot be in both storage.empty_cells and storage.labware_cells")
+        if (set(empty) | set(labware)) & set(locations):
+            raise ValueError("an Empty or Labware cell cannot be a bin home")
         return self
 
 

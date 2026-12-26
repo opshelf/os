@@ -15,6 +15,14 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 from openshelf_os.config.types import TwoInt
 from openshelf_os.config.laser_scan import LaserScanConfig
 from openshelf_os.config.motor_models import MotorId, MotorName, Motors
+from openshelf_os.config.bus_models import ModbusBusConfig
+from openshelf_os.config.laser_models import LaserConfig
+from openshelf_os.cherry_picker.models import CherryPickerConfig
+from openshelf_os.serial_ports import (
+    LASER_PORT_CANDIDATES,
+    MOTOR_PORT_CANDIDATES,
+    SCALE_PORT_CANDIDATES,
+)
 
 
 def _pair_len2(
@@ -413,42 +421,17 @@ class ScaleConfig(BaseModel):
     enabled: bool = True
 
 
-class LaserConfig(BaseModel):
-    enabled: bool = False
-    device_id: int = Field(1, ge=0, le=255)
-    read_function_code: int = Field(3, ge=3, le=4)
-    register_address: int = Field(0, ge=0, le=65535)
-    register_count: int = Field(2, ge=1, le=125)
-    distance_register_index: int = Field(1, ge=0, le=124)
-    # The W9308 reports absolute distance in 0.01mm counts in the low word (14000 at its 140mm
-    # limit fits 16 bits; 0 means no return).
-    distance_scale_mm: float = Field(0.01, gt=0)
-
-    @model_validator(mode="after")
-    def _validate_register_index(self) -> "LaserConfig":
-        if self.read_function_code not in (3, 4):
-            raise ValueError("read_function_code must be 3 or 4")
-
-        if self.distance_register_index >= self.register_count:
-            raise ValueError(
-                "distance_register_index must be smaller than register_count"
-            )
-
-        return self
-
-
-class ModbusBusConfig(BaseModel):
-    port: str = Field(..., min_length=1)
-    baudrate: int = Field(..., gt=0)
-    parity: Literal["N", "E", "O"] = "N"
-    timeout: float = Field(2.0, gt=0)
-    retry_delay_s: float = Field(0.1, ge=0)
-
-
 class RobotBus(BaseModel):
     motor: ModbusBusConfig
     scale: ModbusBusConfig
     laser: Optional[ModbusBusConfig] = None
+    # Every cherry picker motor (the script ran it at 115200 baud, 8N1); required once
+    # robot.cherry_picker is enabled. Never a port of the buses above: the cherry picker's Y (3)
+    # and Z (4) share the stage and rotate ids. The default port is also the LB4A motor bus
+    # default, so a robot keeping its motor bus there must move one before enabling.
+    cherry_picker: Optional[ModbusBusConfig] = ModbusBusConfig(
+        port="/dev/ttyACM2", baudrate=115200, parity="N", timeout=2.0, retry_delay_s=0.25
+    )
 
 
 class Parameters(BaseModel):
@@ -715,3 +698,38 @@ class Robot(BaseModel):
     gpio: Optional[GpioConfig] = None
     emergency_stop: EmergencyStopConfig = Field(default_factory=EmergencyStopConfig)
     telemetry: TelemetryConfig = Field(default_factory=TelemetryConfig)
+    cherry_picker: CherryPickerConfig = Field(default_factory=CherryPickerConfig)
+
+    @model_validator(mode="after")
+    def _validate_cherry_picker_bus(self) -> Robot:
+        """Refuse an enabled cherry picker without robot.bus.cherry_picker, or with it on a port
+        this robot may open for its motor, scale or laser bus: the ids clash with the LB4A's,
+        so on a shared bus one command would reach two drives."""
+        if not self.cherry_picker.enabled:
+            return self
+        cherry_picker_bus = self.bus.cherry_picker if self.bus is not None else None
+        if cherry_picker_bus is None:
+            raise ValueError("an enabled cherry picker needs robot.bus.cherry_picker configured")
+        opened = {
+            "motor": (True, MOTOR_PORT_CANDIDATES),
+            "scale": (self.io.scale.enabled, SCALE_PORT_CANDIDATES),
+            "laser": (self.tool.laser.enabled, LASER_PORT_CANDIDATES),
+        }
+        ports: dict[str, list[str]] = {}
+        for name, (in_use, defaults) in opened.items():
+            if not in_use:
+                continue
+            bus = getattr(self.bus, name, None) if self.bus is not None else None
+            # As Robot._prepare_bus_settings resolves them: a default port keeps its fallbacks.
+            if bus is None:
+                ports[name] = list(defaults)
+            elif bus.port in defaults:
+                ports[name] = [bus.port, *defaults]
+            else:
+                ports[name] = [bus.port]
+        for name, candidates in ports.items():
+            if cherry_picker_bus.port in candidates:
+                raise ValueError(
+                    f"the cherry picker bus cannot use the {name} bus port {cherry_picker_bus.port}"
+                )
+        return self

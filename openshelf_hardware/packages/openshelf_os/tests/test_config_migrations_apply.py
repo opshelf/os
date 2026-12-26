@@ -39,6 +39,7 @@ def v4_config():
                 "poe_camera": {"url": ""},
             },
             "io": {"motors": []},
+            "cherry_picker": {"slots_reversed": True},
             "grid": {
                 "path": "storage.json",
                 "scan": {
@@ -54,6 +55,7 @@ def v4_config():
                     "home_location": {"side": "left_module", "shelf_idx": 0, "cell_idx": 1},
                     "inner_dimensions": {"width": 100.0, "height": 100.0, "length": 100.0},
                     "max_items": 4,
+                    "kind": "labware",
                 }
             ]
         },
@@ -71,14 +73,18 @@ def test_migrates_in_place_with_backup_then_noop(tmp_path, v4_config):
     path, raw = _write(tmp_path, "config.json", v4_config)
     changed, changes, backup = apply.migrate_config_file(path)
     assert changed is True
-    assert len(changes) > 1 and changes[-1] == "schema_version: 12 -> 13"
+    assert len(changes) > 1 and changes[-1] == "schema_version: 13 -> 14"
     assert any("front_shelf_scout_x_mm" in c for c in changes)
     assert backup == path.with_name("config.json.schema-v4.bak")
     assert backup.read_bytes() == raw
     migrated = json.loads(path.read_bytes())
-    assert migrated["schema_version"] == 13
+    assert migrated["schema_version"] == 14
     assert "front_shelf_scout_x_mm" in migrated["robot"]["grid"]["scan"]
-    assert migrated["storage"]["bins"][0]["home_location"]["side"] == "front_module"
+    assert "slots_reversed" not in migrated["robot"]["cherry_picker"]
+    # a labware bin's home became a Labware cell (renamed side included): it must stay one, or
+    # ordinary items could be stored where its rack belongs
+    assert migrated["storage"]["bins"] == []
+    assert migrated["storage"]["labware_cells"] == [{"side": "front_module", "shelf_idx": 0, "cell_idx": 1}]
 
     again_changed, again_changes, again_backup = apply.migrate_config_file(path)
     assert again_changed is False and again_changes == [] and again_backup is None
@@ -123,7 +129,7 @@ def test_failed_temp_write_leaves_no_backup_and_retries_cleanly(tmp_path, v4_con
     assert changed is True
     assert backup == path.with_name("config.json.schema-v4.bak")
     assert backup.read_bytes() == raw
-    assert json.loads(path.read_bytes())["schema_version"] == 13
+    assert json.loads(path.read_bytes())["schema_version"] == 14
 
 
 def test_failed_backup_write_leaves_no_backup_and_retries_cleanly(tmp_path, v4_config, monkeypatch):
@@ -149,4 +155,4 @@ def test_failed_backup_write_leaves_no_backup_and_retries_cleanly(tmp_path, v4_c
     assert changed is True
     assert backup == path.with_name("config.json.schema-v4.bak")
     assert backup.read_bytes() == raw
-    assert json.loads(path.read_bytes())["schema_version"] == 13
+    assert json.loads(path.read_bytes())["schema_version"] == 14
