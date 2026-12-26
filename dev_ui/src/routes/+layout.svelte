@@ -40,7 +40,8 @@
 		{ href: '/config', label: 'config' },
 		{ href: '/storage', label: 'storage' },
 		{ href: '/camera', label: 'cameras' },
-		{ href: '/motors', label: 'motors' }
+		{ href: '/motors', label: 'motors' },
+		{ href: '/cherry-picker', label: 'cherry picker' }
 	];
 
 	// pages used less often share the "more" item, which opens them as a second row, so

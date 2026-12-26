@@ -5,6 +5,7 @@
 		abortLaserAutoCalibration,
 		buildLaserAutoCalibrationStreamUrl,
 		calibrateGripperOpenPosition,
+		getCherryPickerShelfAssignment,
 		getLaserAutoCalibrationStatus,
 		getLaserAutoCalibrationStreamError,
 		getLaserZStallEnabled,
@@ -38,6 +39,8 @@
 
 	let snapshot = $state<LaserAutoCalibrationSnapshot | null>(null);
 	let storageGrid = $state<StorageGrid | null>(null);
+	// The front shelf the cherry picker works over; null when it has none.
+	let cherryPickerShelf = $state<number | null>(null);
 	let error = $state<string>('');
 	let message = $state<string>('');
 	let isLoading = $state<boolean>(true);
@@ -125,11 +128,22 @@
 	});
 	const emptyShelves = $derived.by(() => {
 		const bySide: [string[], string[]] = [[], []];
+		const isShelfRun = typeof getSnapshotRequestedScope(snapshot).shelf_idx === 'number';
 		for (const edge of snapshot?.shelf_edges ?? []) {
 			const side = sideIndex(edge.side);
-			if (edge.candidate_count === 0 && side !== null) {
-				bySide[side].push(formatShelfAtEdge(side, edge.y_mm));
+			if (edge.candidate_count !== 0 || side === null) {
+				continue;
 			}
+			const shelf = findShelfAtEdge(side, edge.y_mm);
+			// The cherry picker's shelf normally holds no trays, so a side run finding none there is expected.
+			if (side === 0 && shelf !== null && shelf === cherryPickerShelf && isShelfRun === false) {
+				continue;
+			}
+			bySide[side].push(
+				shelf === null
+					? t('shelf at y {y}', { y: edge.y_mm.toFixed(0) })
+					: t('shelf {shelf}', { shelf })
+			);
 		}
 		return bySide;
 	});
@@ -179,6 +193,12 @@
 			}
 
 			storageGrid = nextStorageGrid;
+			// Only decides how the results show that shelf, so a failed read is not reported.
+			void getCherryPickerShelfAssignment()
+				.then((assignment) => {
+					cherryPickerShelf = assignment.shelf_idx;
+				})
+				.catch(() => undefined);
 			syncScopeSelection(getSnapshotRequestedScope(nextSnapshot));
 
 			if (shouldAutoConnect(nextSnapshot) === true) {
@@ -562,10 +582,10 @@
 
 	// The scan reports a shelf by its edge height; the grid shelf is the one whose holes sit just above it.
 	// A shelf or cell run was asked for one shelf and records the hole centre as its edge, so it names that shelf.
-	function formatShelfAtEdge(side: SideIndex, edgeY: number): string {
+	function findShelfAtEdge(side: SideIndex, edgeY: number): number | null {
 		const requestedShelf: unknown = getSnapshotRequestedScope(snapshot).shelf_idx;
 		if (typeof requestedShelf === 'number') {
-			return t('shelf {shelf}', { shelf: requestedShelf });
+			return requestedShelf;
 		}
 
 		const shelves = getShelvesForSide(side === 1 ? 'back_module' : 'front_module');
@@ -576,9 +596,7 @@
 			})
 		);
 
-		return shelf === undefined
-			? t('shelf at y {y}', { y: edgeY.toFixed(0) })
-			: t('shelf {shelf}', { shelf: shelf.shelf_idx });
+		return shelf?.shelf_idx ?? null;
 	}
 
 	function formatCellCount(side: SideIndex): string {
