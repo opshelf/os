@@ -1,0 +1,23 @@
+{
+	"name": "labware",
+	"labware_name": "24well",
+	"x": 0.0,
+	"y": 0.0,
+	"z": 0.0,
+	"transform": [
+		[1.0, 0.0, 0.0],
+		[0.0, 1.0, 0.0],
+		[0.0, 0.0, 1.0]
+	],
+	"rows": 4,
+	"columns": 6,
+	"pitch": 18,
+	"tube": {
+		"name": "13mm tube",
+		"diameter": 15.0,
+		"height": 47.8
+	},
+    "a1": [31.5,21],
+	"hole_depth": 19.2,
+	"height": 20
+}
