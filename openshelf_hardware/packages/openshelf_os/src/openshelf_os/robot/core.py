@@ -33,6 +33,9 @@ from hardware.scale.scale_configs import (
     ScaleReading,
 )
 from openshelf_os.cabinet import Cabinet
+from openshelf_os.cherry_picker.cherry_picker import CherryPicker
+from openshelf_os.cherry_picker.exceptions import CherryPickerRefusal
+from openshelf_os.cherry_picker.models import RefusalCode
 from openshelf_os.scale_manager import (
     SCALE_OCCUPIED_THRESHOLD_GRAMS,
     DisabledScaleManager,
@@ -46,6 +49,7 @@ from openshelf_os.common import (
     resolve_grid_path,
 )
 from openshelf_os.demo_side_rename import migrate_demo_side_rename
+from openshelf_os.config.bus_models import ModbusBusConfig
 from openshelf_os.config.models import compare_gpio_pins_to_defaults
 from openshelf_os.config.motor_models import MotorName, RotatePosition
 from openshelf_os.serial_ports import (
@@ -57,6 +61,8 @@ from openshelf_os.serial_ports import (
     SCALE_PORT_CANDIDATES,
 )
 from openshelf_os.faults import (
+    TRAY_TRANSFER_FAILED_CODE,
+    TRAY_TRANSFER_REFUSED_CODE,
     CELL_NEEDS_RECALIBRATION_CODE,
     FRIDGE_OFF_CODE,
     EXECUTION_ERROR_CODE,
@@ -89,7 +95,6 @@ from openshelf_os.fridge import DemoFridge
 from openshelf_os.iobox import IOBox
 from openshelf_os.operating_mode import should_enable_demo_features
 from openshelf_os.robot.commands import (
-    RobotCommands,
     StopCommand,
     InitializeCommand,
     IdleCommand,
@@ -100,6 +105,8 @@ from openshelf_os.robot.commands import (
     StoreItemCommand,
     DeliverTrayCommand,
     ReturnTrayCommand,
+    TransferTrayCommand,
+    WorkerCommands,
 )
 from openshelf_os.robot.status import (
     RobotResponse,
@@ -205,6 +212,10 @@ POWER_CYCLE_HOLD_S = 3.0
 POWER_CYCLE_BOOT_TIMEOUT_S = 20.0
 POWER_CYCLE_BOOT_POLL_S = 0.25
 
+# How far below the cherry picker shelf's lowest cell a tray transfer leaves the tool's Y, so
+# the cherry picker's tool clearance (_require_tool_clear_of_cherry_picker) lets it move.
+CHERRY_PICKER_SHELF_CLEARANCE_MM = 20.0
+
 
 STARTUP_HAZARD_CABINET_OPEN = "the cabinet doors were open"
 STARTUP_HOME_SKIPPED_CABINET_OPEN = (
@@ -219,6 +230,10 @@ DEMO_MAP_MISSING_SUFFIX = " is not in the demo cell map."
 
 
 class Robot:
+    # None unless robot.cherry_picker is enabled; set in __init__.
+    _cherry_picker: CherryPicker | None = None
+    _cherry_picker_bus: Controller | None = None
+
     # ------------------------------------------------------------------ #
     #  Lifecycle
     # ------------------------------------------------------------------ #
@@ -279,6 +294,18 @@ class Robot:
                 gpio=self._gpio,
             )
 
+        # On its own bus: the config refuses one that shares a port with the buses above.
+        cherry_picker_config = self._config.robot.cherry_picker
+        bus = self._cherry_picker_bus_config()
+        if cherry_picker_config.enabled is True and bus is not None:
+            self._cherry_picker_bus = Controller(
+                port=bus.port, baudrate=bus.baudrate, parity=bus.parity, timeout=bus.timeout
+            )
+            self._cherry_picker = CherryPicker(
+                self._cherry_picker_bus, cherry_picker_config, safety=self._motion_safety
+            )
+            self._cherry_picker.set_tool_clearance(self._require_tool_clear_of_cherry_picker)
+
         self._grid_path = resolve_grid_path(self._config, CONFIG_PATH)
         self._reserved_cell_locations: set[tuple[str, int, int]] = {
             (
@@ -288,6 +315,19 @@ class Robot:
             )
             for entry in self._config.storage.bins
         }
+        # The cells of the shelf assigned to the cherry picker, as (side, shelf, cell): the only
+        # cells a tray transfer may start or end in. Empty until the server pushes them
+        # (set_cherry_picker_cell_locations), so no transfer runs before then.
+        self._cherry_picker_cell_locations: set[tuple[str, int, int]] = set()
+        # The Labware cells, as (side, shelf, cell): reserved like bin homes, so automatic
+        # storage and ordinary stores skip them, but a store marked labware (a cherry picker
+        # rack's tray, which the server routes) goes into one, and they are the only shelf
+        # cells a tray transfer may carry a tray between and the cherry picker's shelf.
+        self._labware_cell_locations: set[tuple[str, int, int]] = {
+            (cell.side, cell.shelf_idx, cell.cell_idx)
+            for cell in self._config.storage.labware_cells
+        }
+        self._reserved_cell_locations |= self._labware_cell_locations
         self._stale_cell_locations: set[tuple[str, int, int]] = set()
 
         try:
@@ -429,6 +469,8 @@ class Robot:
             names.append("light_curtain")
         if getattr(self, "_cabinet", None) is not None:
             names.append("cabinet")
+        if self._cherry_picker is not None:
+            names += ["cherry_picker_bus", "cherry_picker"]
 
         return names
 
@@ -488,6 +530,8 @@ class Robot:
         else:
             self._logger.info("laser_bus_skipped: laser is disabled in config")
 
+        cherry_picker_bus_ready = await self._connect_cherry_picker_bus(isolate)
+
         gpio = getattr(self, "_gpio", None)
         if gpio is not None:
             gpio.apply_initial_outputs()
@@ -511,6 +555,10 @@ class Robot:
         if fridge is not None:
             configure_tasks.append(
                 fridge.configure(isolate=isolate, home_on_init=False)
+            )
+        if self._cherry_picker is not None:
+            configure_tasks.append(
+                self._configure_cherry_picker(isolate, bus_ready=cherry_picker_bus_ready)
             )
         await gather_settled(*configure_tasks)
 
@@ -557,6 +605,81 @@ class Robot:
             if isolate is False:
                 raise
             self._logger.warning("Cabinet configure failed", exc_info=exc)
+
+    def _cherry_picker_bus_config(self) -> ModbusBusConfig | None:
+        """The cherry picker's bus settings (robot.bus.cherry_picker), or None when unset."""
+        robot_bus = self._config.robot.bus
+        return robot_bus.cherry_picker if robot_bus is not None else None
+
+    async def _connect_cherry_picker_bus(self, isolate: bool) -> bool:
+        """Connect the cherry picker's bus, if it has one. Returns whether it is usable: True
+        when there is no cherry picker. A failure raises unless `isolate`."""
+        bus = self._cherry_picker_bus
+        if self._cherry_picker is None or bus is None:
+            return True
+        config = self._cherry_picker_bus_config()
+        if config is None:
+            raise ConfigError("The cherry picker has no bus configured")
+        settings = {
+            "port": config.port,
+            "baudrate": config.baudrate,
+            "parity": config.parity,
+            "timeout": config.timeout,
+            "retry_delay_s": config.retry_delay_s,
+        }
+        self._emit_init("cherry_picker_bus", "connecting")
+        try:
+            await self._connect_controller("cherry picker", bus, settings)
+        except Exception as exc:
+            self._emit_init(
+                "cherry_picker_bus",
+                "failed",
+                code="bus_connect_failed",
+                params={"name": "cherry picker"},
+            )
+            if isolate is False:
+                raise
+            self._logger.warning("cherry picker bus connect failed", exc_info=exc)
+            return False
+        self._emit_init("cherry_picker_bus", "ready")
+        return True
+
+    async def _configure_cherry_picker(self, isolate: bool, *, bus_ready: bool) -> None:
+        """Write the cherry picker's drive settings; it is homed later, with the rest of the
+        startup home. A failure raises unless `isolate`."""
+        cherry_picker = self._cherry_picker
+        if cherry_picker is None:
+            return
+        if bus_ready is False:
+            self._emit_init("cherry_picker", "failed", code="cherry_picker_start_failed")
+            return
+        self._emit_init("cherry_picker", "configuring")
+        try:
+            await cherry_picker.configure()
+        except Exception as exc:
+            self._emit_init("cherry_picker", "failed", code="cherry_picker_start_failed")
+            if isolate is False:
+                raise
+            self._logger.warning("Cherry picker configure failed", exc_info=exc)
+            return
+        self._emit_init("cherry_picker", "ready")
+
+    async def _home_cherry_picker_at_startup(self, isolate: bool) -> None:
+        """Home the cherry picker, unless it failed to start. A failure raises unless
+        `isolate`."""
+        cherry_picker = self._cherry_picker
+        if cherry_picker is None:
+            return
+        if "cherry_picker" in self._failed_init_components:
+            self._logger.warning("Cherry picker startup home skipped: it did not start")
+            return
+        try:
+            await cherry_picker.home()
+        except Exception as exc:
+            self._emit_init("cherry_picker", "failed", code="cherry_picker_start_failed")
+            if isolate is False:
+                raise
+            self._logger.warning("init cherry picker home failed", exc_info=exc)
 
     async def _run_startup_gripper(
         self, isolate: bool, tray_may_be_on_tool: bool
@@ -626,6 +749,9 @@ class Robot:
         fridge = getattr(self, "_fridge", None)
         if fridge is not None:
             stops.append(fridge.stop)
+        cherry_picker = self._cherry_picker
+        if cherry_picker is not None:
+            stops.append(cherry_picker.stop)
         for stop in stops:
             try:
                 await stop()
@@ -647,15 +773,17 @@ class Robot:
                 raise
             self._logger.warning("init iobox home_door failed: %s", exc, exc_info=exc)
         fridge = getattr(self, "_fridge", None)
-        if fridge is None:
-            return
-        # Last, as before the guarded startup home: the fridge door needs the tool retracted.
-        try:
-            await fridge.home_door()
-        except Exception as exc:
-            if isolate is False:
-                raise
-            self._logger.warning("init fridge home_door failed", exc_info=exc)
+        if fridge is not None:
+            # After the tool, as before the guarded startup home: the fridge door needs the
+            # tool retracted.
+            try:
+                await fridge.home_door()
+            except Exception as exc:
+                if isolate is False:
+                    raise
+                self._logger.warning("init fridge home_door failed", exc_info=exc)
+        # Inside the watched home, so a safety trip stops it like the rest.
+        await self._home_cherry_picker_at_startup(isolate)
 
     async def _watch_startup_hazards(self, on_trip: Callable[[], None]) -> str:
         while True:
@@ -749,6 +877,9 @@ class Robot:
         for motor in motors:
             if motor is not None:
                 motor.cleanup()
+        cherry_picker = self._cherry_picker
+        if cherry_picker is not None:
+            cherry_picker.cleanup()
 
         gpio = getattr(self, "_gpio", None)
         if gpio is not None:
@@ -760,6 +891,9 @@ class Robot:
             await self._scalebus.close()
         if self._laserbus:
             await self._laserbus.close()
+        cherry_picker_bus = self._cherry_picker_bus
+        if cherry_picker_bus is not None:
+            await cherry_picker_bus.close()
 
     async def stop(self) -> None:
         await self._tool.stop()
@@ -767,6 +901,9 @@ class Robot:
         fridge = getattr(self, "_fridge", None)
         if fridge is not None:
             await fridge.stop()
+        cherry_picker = self._cherry_picker
+        if cherry_picker is not None:
+            await cherry_picker.stop()
         cabinet = getattr(self, "_cabinet", None)
         if cabinet is not None:
             await cabinet.stop()
@@ -779,9 +916,14 @@ class Robot:
             try:
                 await self._io.stop_door()
             finally:
-                fridge = getattr(self, "_fridge", None)
-                if fridge is not None:
-                    await fridge.stop()
+                try:
+                    fridge = getattr(self, "_fridge", None)
+                    if fridge is not None:
+                        await fridge.stop()
+                finally:
+                    cherry_picker = self._cherry_picker
+                    if cherry_picker is not None:
+                        await cherry_picker.stop()
 
     def get_power_rail_states(self) -> Dict[str, Optional[bool]]:
         """Whether each rail is currently powered. None if the pin is unavailable.
@@ -1480,6 +1622,75 @@ class Robot:
         would keep a since-removed bin's home reserved.
         """
         self._reserved_cell_locations = set(locations)
+
+    def set_cherry_picker_cell_locations(
+        self, locations: Iterable[tuple[str, int, int]]
+    ) -> None:
+        """Replace the cells of the shelf assigned to the cherry picker, as (side, shelf,
+        cell); empty when none is. The assignment changes at runtime, so the server pushes the
+        whole set whenever it does, as it does the reserved cells."""
+        self._cherry_picker_cell_locations = set(locations)
+
+    def set_labware_cell_locations(
+        self, locations: Iterable[tuple[str, int, int]]
+    ) -> None:
+        """Replace the Labware cells, as (side, shelf, cell). Their type changes at runtime, so
+        the server pushes the whole set whenever it does, as it does the reserved cells (which
+        include them)."""
+        self._labware_cell_locations = set(locations)
+
+    def _cherry_picker_shelf_y(self) -> Optional[float]:
+        """The lowest calibrated Y of the cells assigned to the cherry picker, in the tool's Y
+        frame (a cell's Y is the Y axis position for it); None when no shelf is assigned, the
+        grid lacks it, or none of its cells is calibrated (a cell added in the layout editor
+        sits at the origin until it is)."""
+        ys: List[float] = []
+        for side, shelf_idx, cell_idx in self._cherry_picker_cell_locations:
+            try:
+                shelf = self._grid.get_shelf(StorageModuleSide(side), shelf_idx)
+            except (IndexError, ValueError):
+                continue
+            for cell in shelf.cells:
+                point = cell.calibration_point
+                if cell.cell_idx != cell_idx or point is None:
+                    continue
+                if float(point.x) == 0.0 and float(point.y) == 0.0 and float(point.z_offset) == 0.0:
+                    continue
+                ys.append(float(point.y))
+        return min(ys) if ys else None
+
+    def _require_tool_clear_of_cherry_picker(self) -> None:
+        """The cherry picker's tool clearance (CherryPicker.set_tool_clearance), run before
+        every cherry picker motion and gantry move: refused with TOOL_AT_SHELF while the tool's
+        Y, or the target Y it is moving to, is at or above the cherry picker's shelf
+        (_cherry_picker_shelf_y), and TOOL_POSITION_UNKNOWN while Y is not homed, homing or
+        jogging. Nothing without an assigned, calibrated shelf or a Y axis. Reads no bus: Y's
+        tracked position, so it can run on every move."""
+        y_motor = getattr(self._tool, "_my", None) if self._tool is not None else None
+        if y_motor is None or not self._grid:
+            return
+        shelf_y_mm = self._cherry_picker_shelf_y()
+        if shelf_y_mm is None:
+            return
+        if not y_motor.is_homed() or y_motor.is_homing():
+            raise CherryPickerRefusal(
+                RefusalCode.TOOL_POSITION_UNKNOWN, "The tool's Y is not homed, so it may be in the way"
+            )
+        positions = [y_motor.position_mm()]
+        if y_motor._status is MotorStatus.MOVING:
+            # A jog has no target: where it stops is not known.
+            positions.append(y_motor._target_pos)
+        if any(position is None for position in positions):
+            raise CherryPickerRefusal(
+                RefusalCode.TOOL_POSITION_UNKNOWN, "The tool's Y is not known, so it may be in the way"
+            )
+        highest_mm = max(float(position) for position in positions)
+        if highest_mm >= shelf_y_mm:
+            raise CherryPickerRefusal(
+                RefusalCode.TOOL_AT_SHELF,
+                f"The tool's Y {highest_mm:.1f} mm is at or above the cherry picker shelf's "
+                f"{shelf_y_mm:.1f} mm",
+            )
 
     def set_stale_cell_locations(
         self, locations: Iterable[tuple[str, int, int]]
@@ -2214,6 +2425,138 @@ class Robot:
         await self._io.home_door()
         await self._tool.clear_alarms()
 
+    async def transfer_tray(self, command: TransferTrayCommand) -> RobotResponse:
+        """Carry the tray in `command.source` to `command.location`, both shelf cells: pick it,
+        then place it, with no IO box on the way. Transfers exist for the cherry picker only:
+        one cell or both must be on its shelf (set_cherry_picker_cell_locations). Its gantry is
+        brought to 0 first and held still until the tool is clear of its shelf (see
+        CherryPicker.clear_of_shelf).
+        Neither cell's grid entry changes: tray homes and the cherry picker's cells are
+        reservations, not inventory.
+
+        Refused before anything moves, with fault_code TRAY_TRANSFER_REFUSED_CODE, when this
+        robot has no cherry picker or it did not start, the storage grid is not loaded, a cell
+        is not in it, the cells are the same, neither cell is on the cherry picker's shelf, or
+        the cherry picker is moving. A motion fault is raised, as for a store or retrieve."""
+        command_name = command.command
+
+        def refused(error: str) -> RobotCommandError:
+            """A refusal before any motion: the tray is still in its source cell."""
+            self._logger.warning("Tray transfer refused: %s", error)
+            return RobotCommandError(
+                command=command_name, error=error, fault_code=TRAY_TRANSFER_REFUSED_CODE
+            )
+
+        cherry_picker = self._cherry_picker
+        if cherry_picker is None or "cherry_picker" in self._failed_init_components:
+            return refused("This robot has no running cherry picker, so bins do not move between cells.")
+        if not self._grid:
+            return refused("The machine's storage is not ready. Reset it and try again.")
+        try:
+            source = StorageModuleCellLocation(**command.source)
+            destination = StorageModuleCellLocation(**command.location)
+            source_coord = self._grid.get_cell_coordinate(source).to_axis_coordinate()
+            destination_coord = self._grid.get_cell_coordinate(destination).to_axis_coordinate()
+        except Exception:
+            return refused("That cell is not valid.")
+        if source == destination:
+            return refused("The bin is already in that cell.")
+        if any(self._stale_cell_error(command_name, cell) is not None for cell in (source, destination)):
+            return refused(FAULT_MESSAGES[CELL_NEEDS_RECALIBRATION_CODE])
+        cherry_picker_cells = getattr(self, "_cherry_picker_cell_locations", set())
+        labware_cells = getattr(self, "_labware_cell_locations", set())
+        keys = [(cell.side.value, cell.shelf_idx, cell.cell_idx) for cell in (source, destination)]
+        # One end on the cherry picker's shelf, the other a Labware cell: only a rack's tray
+        # moves to the cherry picker, and only back to a Labware cell.
+        if not (
+            (keys[0] in cherry_picker_cells and keys[1] in labware_cells)
+            or (keys[1] in cherry_picker_cells and keys[0] in labware_cells)
+        ):
+            return refused("Only a labware tray moves, between a Labware cell and the cherry picker's shelf.")
+        if cherry_picker.is_moving:
+            return refused("The cherry picker is moving. Wait for it to stop, then try again.")
+        clearance = cherry_picker.clear_of_shelf()
+
+        self._state.current_cell = source
+        self.set_operation_context(
+            command=command_name,
+            phase="transfer_tray.clear_cherry_picker",
+            target_cell=source,
+            item={"barcode": command.barcode},
+        )
+        async with contextlib.AsyncExitStack() as stack:
+            try:
+                await stack.enter_async_context(clearance)
+            except Exception as exc:
+                # Before the tool moves: another cherry picker motion took the lock, or its
+                # gantry did not home.
+                self._logger.warning("The cherry picker was not cleared for a tray transfer", exc_info=exc)
+                return refused("The cherry picker could not move clear of its shelf. Check it, then try again.")
+            result = await self._carry_tray(command, source, destination, source_coord, destination_coord)
+        return result
+
+    async def _carry_tray(
+        self,
+        command: TransferTrayCommand,
+        source: StorageModuleCellLocation,
+        destination: StorageModuleCellLocation,
+        source_coord: AxisCoordinate,
+        destination_coord: AxisCoordinate,
+    ) -> RobotResponse:
+        """transfer_tray()'s motion, once the cherry picker is clear: pick at `source_coord`,
+        place at `destination_coord`, then bring Y below the cherry picker's shelf while the
+        cherry picker is still held, so it can move once the transfer ends. A motion fault is
+        raised; any other failure is returned as TRAY_TRANSFER_FAILED_CODE, the tray's
+        whereabouts unknown."""
+        command_name = command.command
+        try:
+            self.set_operation_context(
+                phase="transfer_tray.pick_from_source", target_coordinate=source_coord
+            )
+            await self._tool.pick(source_coord, loaded=True)
+            self._state.current_cell = destination
+            self.set_operation_context(
+                phase="transfer_tray.place_at_destination",
+                target_cell=destination,
+                target_coordinate=destination_coord,
+            )
+            await self._tool.place(destination_coord, loaded=True)
+            await self._tool.clear_alarms()
+            self.set_operation_context(phase="transfer_tray.clear_cherry_picker_shelf")
+            await self._move_tool_below_cherry_picker_shelf(destination_coord)
+        except (MotorError, MovementError, ToolError) as err:
+            self._capture_fault_context(err)
+            raise
+        except Exception as exc:
+            self._logger.exception("Tray transfer failed for %s", command.barcode)
+            sentry_sdk.capture_exception(exc)
+            cause, message = fault_failure(exc, TRAY_TRANSFER_FAILED_CODE)
+            return RobotCommandError(command=command_name, error=message, fault_code=cause)
+        self._logger.info("Moved bin %s from %s to %s", command.barcode, source, destination)
+        return RobotCommandSuccessful(
+            command=command_name, location=destination, barcode=command.barcode
+        )
+
+    async def _move_tool_below_cherry_picker_shelf(self, at: AxisCoordinate) -> None:
+        """Move the retracted tool's Y, at `at`'s X, to CHERRY_PICKER_SHELF_CLEARANCE_MM below
+        the cherry picker's shelf (_cherry_picker_shelf_y), so the cherry picker's tool
+        clearance no longer refuses its motion. Nothing when Y is already below the shelf, or
+        there is no Y axis or calibrated cherry picker shelf."""
+        y_motor = getattr(self._tool, "_my", None) if self._tool is not None else None
+        if y_motor is None:
+            return
+        shelf_y_mm = self._cherry_picker_shelf_y()
+        if shelf_y_mm is None:
+            return
+        position = y_motor.position_mm()
+        if position is not None and float(position) < shelf_y_mm:
+            return
+        target_mm = max(0.0, shelf_y_mm - CHERRY_PICKER_SHELF_CLEARANCE_MM)
+        self._logger.info(
+            "Moving the tool's Y from %s mm to %.1f mm, below the cherry picker's shelf", position, target_mm
+        )
+        await self._tool.move(AxisCoordinate(at.x, target_mm, s=at.s))
+
     # ------------------------------------------------------------------ #
     #  Store / retrieve
     # ------------------------------------------------------------------ #
@@ -2340,14 +2683,21 @@ class Robot:
     ) -> StorageModuleCellLocation | RobotCommandError:
         command_name = "store_item"
         provided_location = None
+        labware = False
         if isinstance(item_payload, dict):
             provided_location = item_payload.get("location")
+            labware = item_payload.get("labware") is True
 
         reserved_locations = getattr(self, "_reserved_cell_locations", set())
         location: StorageModuleCellLocation | RobotCommandError | None = None
+        if labware and provided_location is None:
+            # The server picks a rack's Labware cell; automatic storage never uses one.
+            return RobotCommandError(
+                command=command_name, error="A rack is stored only in a Labware cell."
+            )
         if provided_location is not None:
             location = self._explicit_store_location(
-                provided_location, item, tray, reserved_locations
+                provided_location, item, tray, reserved_locations, labware=labware
             )
             if isinstance(location, RobotCommandError):
                 return location
@@ -2387,8 +2737,12 @@ class Robot:
         item: CellItem,
         tray: bool,
         reserved_locations: set[tuple[str, int, int]],
+        *,
+        labware: bool = False,
     ) -> StorageModuleCellLocation | RobotCommandError | None:
-        """The client-requested cell, or None when demo mode maps the barcode instead."""
+        """The client-requested cell, or None when demo mode maps the barcode instead. With
+        `labware` (a rack's tray) the cell must be a Labware cell, and is then checked like an
+        ordinary explicit store; a Labware cell is otherwise reserved."""
         command_name = "store_item"
         try:
             parsed_location = StorageModuleCellLocation(
@@ -2401,11 +2755,16 @@ class Robot:
                 command=command_name, error="That cell is not valid."
             )
 
-        is_reserved = (
-            parsed_location.side.value,
-            parsed_location.shelf_idx,
-            parsed_location.cell_idx,
-        ) in reserved_locations
+        key = (parsed_location.side.value, parsed_location.shelf_idx, parsed_location.cell_idx)
+        if labware:
+            if key not in getattr(self, "_labware_cell_locations", set()):
+                self._logger.info("Store refused: cell %s is not a Labware cell", parsed_location)
+                return RobotCommandError(
+                    command=command_name, error="A rack is stored only in a Labware cell."
+                )
+            is_reserved = False
+        else:
+            is_reserved = key in reserved_locations
 
         # A tray home holds its tray, so only that tray's return may target it; the cell's
         # status does not mark it.
@@ -2629,8 +2988,29 @@ class Robot:
             command.axes is None or MotorName.FRIDGE_DOOR in command.axes
         ):
             await fridge.home_door()
+        if command.axes is None:
+            await self._home_cherry_picker_with_robot()
 
-    async def handle_command(self, command: RobotCommands) -> RobotResponse:
+    async def _home_cherry_picker_with_robot(self) -> None:
+        """Home the cherry picker as part of a full robot home: the home an operator runs after
+        a skipped startup home (an open cabinet door, say), which also skipped the cherry picker.
+
+        A failure is logged, not raised: the robot's home succeeded, and a raised failure would
+        set the robot's needs-home reason, which recovery reads LB4A motor ids out of (the
+        cherry picker's 3 and 4 would read as the stage and rotate). The motors table then shows
+        the cherry picker unhomed, and its home button retries."""
+        cherry_picker = self._cherry_picker
+        if cherry_picker is None:
+            return
+        if "cherry_picker" in self._failed_init_components:
+            self._logger.warning("Cherry picker home skipped: it did not start")
+            return
+        try:
+            await cherry_picker.home()
+        except Exception as exc:
+            self._logger.warning("Cherry picker home with the robot home failed", exc_info=exc)
+
+    async def handle_command(self, command: WorkerCommands) -> RobotResponse:
         command_name = getattr(command, "command", "unknown")
         try:
             if isinstance(command, StopCommand):
@@ -2662,6 +3042,8 @@ class Robot:
                 )
                 await self._tool.move(command.coordinate)
                 result = RobotCommandSuccessful(command=command_name)
+            elif isinstance(command, TransferTrayCommand):
+                result = await self.transfer_tray(command)
             elif isinstance(command, ReturnTrayCommand):
                 result = await self.store(command.item, tray=True)
             elif isinstance(command, DeliverTrayCommand):
@@ -2809,6 +3191,11 @@ class Robot:
                 _motor_dict(m) for m in self._config.robot.tool.motors.root if m.enabled
             ],
         }
+
+    @property
+    def cherry_picker(self) -> CherryPicker | None:
+        """The cherry picker, or None when the config leaves it disabled."""
+        return self._cherry_picker
 
     def _get_motor_by_name(self, name: str) -> Optional["Motor"]:
         tool_motors = {

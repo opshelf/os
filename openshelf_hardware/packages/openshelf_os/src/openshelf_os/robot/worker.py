@@ -52,9 +52,10 @@ from openshelf_os.robot.commands import (
     RecoverCommand,
     RetrieveItemCommand,
     ReturnTrayCommand,
-    RobotCommands,
     StopCommand,
     StoreItemCommand,
+    TransferTrayCommand,
+    WorkerCommands,
 )
 from openshelf_os.robot.core import Robot
 from openshelf_os.robot.models import (
@@ -175,7 +176,7 @@ RESET_REQUIRED_ERROR = "The robot stopped on a fault. Reset it before running an
 HOME_EVERY_CYCLES = 100
 IDLE_HOME_AFTER_S = 300.0
 SCHEDULED_HOME_FAILED_REASON = "The scheduled full home did not finish. Home the robot before continuing."
-CYCLE_COMMANDS = (StoreItemCommand, RetrieveItemCommand)
+CYCLE_COMMANDS = (StoreItemCommand, RetrieveItemCommand, TransferTrayCommand)
 
 CrashArtifactProvider = Callable[[str], Awaitable[CrashReportArtifacts]]
 CrashArtifactBeginProvider = Callable[[str], Awaitable[CrashReportArtifacts]]
@@ -541,7 +542,7 @@ class RobotWorker:
         self._terminalization_lock = asyncio.Lock()
         self._interruption_generation = 0
         self._latest_interruption_reason: Optional[str] = None
-        self._current_command: Optional[RobotCommands] = None
+        self._current_command: Optional[WorkerCommands] = None
         self._current_operation: Optional[QueuedOperation] = None
         self._command_started_at: Optional[float] = None
         self._running = False
@@ -1146,7 +1147,7 @@ class RobotWorker:
 
     async def enqueue_command(
         self,
-        command: RobotCommands,
+        command: WorkerCommands,
         *,
         command_id: Optional[str] = None,
         correlation_id: Optional[str] = None,
@@ -1535,7 +1536,7 @@ class RobotWorker:
 
     def _snapshot_command(
         self,
-        command: RobotCommands,
+        command: WorkerCommands,
         *,
         command_id: Optional[str] = None,
         correlation_id: Optional[str] = None,
@@ -1583,7 +1584,7 @@ class RobotWorker:
 
     async def _publish_command_failure(
         self,
-        command: Optional[RobotCommands],
+        command: Optional[WorkerCommands],
         error: str,
         operation: Optional[QueuedOperation] = None,
         *,
@@ -1607,6 +1608,10 @@ class RobotWorker:
             if item_barcode is not None:
                 barcode = str(item_barcode)
             location = command.item.get("location")
+        if isinstance(command, TransferTrayCommand):
+            # The tray is reported where it started: a failure may leave it anywhere on the way.
+            barcode = command.barcode
+            location = command.source
 
         payload: dict[str, Any] = {
             "command": command.command,
@@ -1644,7 +1649,7 @@ class RobotWorker:
     async def _publish_completed_command_result(
         self,
         task: asyncio.Task[Any],
-        command: Optional[RobotCommands],
+        command: Optional[WorkerCommands],
         operation: Optional[QueuedOperation] = None,
     ) -> None:
         """Publish a completed command using the normal worker-loop semantics."""
@@ -1793,7 +1798,7 @@ class RobotWorker:
     @staticmethod
     def _success_payload(
         result: RobotCommandSuccessful,
-        command: Optional[RobotCommands],
+        command: Optional[WorkerCommands],
         operation: Optional[QueuedOperation],
     ) -> dict[str, Any]:
         payload = result.model_dump(mode="json")
@@ -1831,7 +1836,7 @@ class RobotWorker:
     def _clear_current_command_state(
         self,
         task: Optional[asyncio.Task[Any]],
-        command: Optional[RobotCommands],
+        command: Optional[WorkerCommands],
         operation: Optional[QueuedOperation],
     ) -> None:
         if self._current_task is not task or self._current_command is not command:
@@ -2045,7 +2050,7 @@ class RobotWorker:
             if operation is not queued_operation
         ]
 
-    async def _admit_queued_operation(self, command: RobotCommands, queued_operation: QueuedOperation) -> bool:
+    async def _admit_queued_operation(self, command: WorkerCommands, queued_operation: QueuedOperation) -> bool:
         async with self._terminalization_lock:
             if queued_operation.admission_generation != self._interruption_generation:
                 if any(operation is queued_operation for operation in self._queued_commands):
@@ -2106,7 +2111,7 @@ class RobotWorker:
             return False
         return True
 
-    async def _start_admitted_command(self, command: RobotCommands, queued_operation: QueuedOperation) -> bool:
+    async def _start_admitted_command(self, command: WorkerCommands, queued_operation: QueuedOperation) -> bool:
         async with self._terminalization_lock:
             if self._current_command is not command or self._current_operation is not queued_operation:
                 return False

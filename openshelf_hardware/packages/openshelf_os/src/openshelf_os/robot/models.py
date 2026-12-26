@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 from typing import Optional, List, Any
 from pydantic import BaseModel, Field
 
-from openshelf_os.robot.commands import RobotCommands
+from openshelf_os.robot.commands import WorkerCommands
 from openshelf_os.robot.status import RobotStatus
 
 
@@ -30,7 +30,7 @@ class WorkerError(BaseModel):
 
 
 class QueuedOperation(BaseModel):
-    command: RobotCommands
+    command: WorkerCommands
     timestamp: datetime
     admission_generation: int = Field(default=0, exclude=True)
     command_id: Optional[str] = None
@@ -44,7 +44,7 @@ class QueuedOperation(BaseModel):
 class WorkerStatus(BaseModel):
     robot_status: Optional[RobotStatus]
     running: bool
-    current_command: Optional[RobotCommands]
+    current_command: Optional[WorkerCommands]
     error_queue: List[WorkerError] = Field(default_factory=list)
     is_crashed: bool = False
     crash_reason: Optional[str] = None

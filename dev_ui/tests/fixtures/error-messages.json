@@ -384,6 +384,8 @@
 	"tray_outside": "Return the current bin first.",
 	"tray_outside_return": "Bin {bin} is outside the machine. Put it in the IO box and scan it to return it, then fetch a bin again.",
 	"tray_return_failed": "The bin could not be returned. Check the robot status before returning it again.",
+	"tray_transfer_failed": "The robot could not move the bin between cells. Check where the bin is before continuing.",
+	"tray_transfer_refused": "The robot did not move the bin: nothing moved. Check the cells and the cherry picker, then try again.",
 	"trial_current_invalid": "A trial current cannot exceed the configured Y current.",
 	"trial_descent_limits_invalid": "The trial must descend between the Y travel limits.",
 	"trial_pause_invalid": "The pause must fall between the end and the start of the descent.",
