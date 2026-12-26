@@ -37,6 +37,7 @@ from openshelf_os_server.database.models import (
     ImportJobUnit,
     Item,
     ItemLocation,
+    Rack,
     Role,
     StorageBin,
     StorageBinItem,
@@ -146,6 +147,7 @@ async def reset_storage_tables(
             await session.execute(delete(ImportJobUnit))
             await session.execute(delete(ImportJob))
             await session.execute(delete(StorageBinWorkflow))
+            await session.execute(delete(Rack))
             await session.execute(delete(StorageBinItem))
             await session.execute(delete(StorageBin))
             await session.execute(delete(ItemLocation))

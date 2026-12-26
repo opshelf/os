@@ -14,6 +14,7 @@ from openshelf_os_server.core.storage import StorageService
 from openshelf_os_server.core.storage_layout import StorageLayoutService
 from openshelf_os_server.core.bin_storage import BinStorageService, RobotEventPublisher
 from openshelf_os_server.core.import_jobs import notify_command_result
+from openshelf_os_server.core.rack_docking import RackDockingService
 from openshelf_os_server.database.models import Telemetry
 from openshelf_os_server.database.session import AsyncSessionLocal
 from openshelf_os_server.middleware.inventory_events import publish_inventory_changed
@@ -95,6 +96,11 @@ async def _apply_robot_event(
     payload: dict[str, Any], worker: Optional[RobotEventPublisher] = None
 ) -> None:
     active_worker = worker or robot_core.robot_worker
+    if payload.get("command") == "transfer_tray":
+        # Only docks and undocks send this; it touches no inventory.
+        if active_worker is not None:
+            await _apply_dock_event(payload, active_worker)
+        return
     if await _apply_tray_move_event(payload):
         await _refresh_status_after_commit(active_worker)
         return
@@ -106,6 +112,15 @@ async def _apply_robot_event(
         await _apply_retrieve_item(payload, active_worker)
     elif command == "store_item":
         await _apply_store_item(payload, active_worker)
+
+
+async def _apply_dock_event(payload: dict[str, Any], active_worker: RobotEventPublisher) -> None:
+    """Settle the dock or undock a transfer_tray result finishes (RackDockingService)."""
+    try:
+        async with AsyncSessionLocal() as session:
+            await RackDockingService(session).handle_robot_result(payload, active_worker)
+    except Exception as err:
+        logger.exception("Failed to process dock event: %s", err)
 
 
 async def _apply_tray_move_event(payload: dict[str, Any]) -> bool:

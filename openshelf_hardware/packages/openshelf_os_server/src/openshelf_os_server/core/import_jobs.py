@@ -40,6 +40,8 @@ from openshelf_os_server.core.bin_storage import (
     BinStorageService,
     BinWorkflowConflict,
     reserved_bin_barcodes,
+    reserved_rack_barcodes,
+    item_trays_query,
     unavailable_cell_locations,
     unusable_bin_homes,
 )
@@ -388,7 +390,7 @@ class ImportJobService:
     async def _check_barcodes_free(self, labels: dict[str, int]) -> set[str]:
         """Rejects file barcodes an item or tray already uses; returns the reserved tray barcodes."""
         existing = await self._existing_barcodes(labels)
-        reserved = await reserved_bin_barcodes(self.session)
+        reserved = await reserved_bin_barcodes(self.session) | await reserved_rack_barcodes(self.session)
         conflicts = sorted((existing | reserved) & set(labels))
         if conflicts:
             raise ImportJobError(
@@ -607,7 +609,7 @@ class ImportJobService:
     # ------------------------------------------------------------ next step
 
     async def _trays(self) -> list[StorageBin]:
-        return list((await self.session.scalars(select(StorageBin).where(StorageBin.active.is_(True)))).all())
+        return list((await self.session.scalars(item_trays_query())).all())
 
     async def _sync_tray_config(self) -> None:
         """Bring the bins in line with the config, or refuse the step the way the storage routes do."""
@@ -642,8 +644,8 @@ class ImportJobService:
         """Why no home tray can be fetched for the next small items."""
         outside = (
             await self.session.scalars(
-                select(StorageBin)
-                .where(StorageBin.active.is_(True), StorageBin.status != "at_home")
+                item_trays_query()
+                .where(StorageBin.status != "at_home")
                 .order_by(StorageBin.barcode)
             )
         ).all()
@@ -974,7 +976,9 @@ class ImportJobService:
         item_id = await self.session.scalar(select(Item.id).where(Item.barcode == unit.barcode))
         if item_id is not None and item_id != unit.item_id:
             return True
-        return unit.barcode in await reserved_bin_barcodes(self.session)
+        return unit.barcode in (
+            await reserved_bin_barcodes(self.session) | await reserved_rack_barcodes(self.session)
+        )
 
     async def _use_scanned_barcode(self, job: ImportJob, unit: ImportJobUnit, scanned: Any) -> None:
         """Give the unit a barcode scanned from the item instead of its generated one.
@@ -994,6 +998,8 @@ class ImportJobService:
             raise ImportJobError(409, "barcode_in_use")
         if barcode in await reserved_bin_barcodes(self.session):
             raise ImportJobError(409, "barcode_is_bin")
+        if barcode in await reserved_rack_barcodes(self.session):
+            raise ImportJobError(409, "barcode_is_rack")
         if await self.session.scalar(
             select(ImportJobUnit.id).where(ImportJobUnit.job_id == job.id, ImportJobUnit.barcode == barcode).limit(1)
         ) is not None:
@@ -1456,7 +1462,7 @@ async def notify_command_result(
         logger.exception("Failed to apply robot result to import job: %s", exc)
 
 
-async def import_holds_bin(session: AsyncSession, barcode: str) -> bool:
+async def import_holds_bin(session: AsyncSession, bin_id: int) -> bool:
     """Whether an open import still has to return this tray from its own screen.
 
     Its placed items are confirmed only by the import's return; an ordinary return would put the
@@ -1464,10 +1470,9 @@ async def import_holds_bin(session: AsyncSession, barcode: str) -> bool:
     """
     unit = await session.scalar(
         select(ImportJobUnit.id)
-        .join(StorageBin, StorageBin.id == ImportJobUnit.bin_id)
         .join(ImportJob, ImportJob.id == ImportJobUnit.job_id)
         .where(
-            StorageBin.barcode == barcode,
+            ImportJobUnit.bin_id == bin_id,
             ImportJobUnit.status == "in_progress",
             ImportJobUnit.stage.in_(("placed", "returning")),
             ImportJob.state.in_(OPEN_STATES),

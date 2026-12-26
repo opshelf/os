@@ -13,7 +13,10 @@ from .apply_runner import ApplyRunnerMixin
 from .gripper_runner import GripperRunnerMixin
 from openshelf_os_server.core.logging_config import get_correlation_id
 from openshelf_os_server.core.manual_motion import manual_motion_guard
-from openshelf_os_server.errors import failure_detail
+from collections.abc import AsyncIterator
+
+from openshelf_os_server.core.cherry_picker_shelf import laser_run_scans_front
+from openshelf_os_server.errors import CherryPickerNotClearError, failure_detail
 from .snapshot_runner import SnapshotRunnerMixin
 from openshelf_os.config.motor_models import MotorName
 from openshelf_os.robot.worker import fault_needs_home_axes, unhomed_axes
@@ -184,9 +187,11 @@ class LaserAutoCalibrationManager(
             # between the cancelled step and the home.
             # Its own cancellation handler runs the abort home, so the guard must not cancel it;
             # the listener above ends the run on an e-stop instead.
+            # The cherry picker is held clear outside the abort handling, so it stays still
+            # through the abort's home too.
             async with manual_motion_guard(
                 "laser_auto_calibration", worker=worker, abort_on_emergency_stop=False
-            ):
+            ), self._cherry_picker_clear(worker, requested_scope):
                 try:
                     async with self._hold_y_enabled(worker, requested_scope):
                         await self._run_requested_scope(worker, requested_scope)
@@ -312,6 +317,36 @@ class LaserAutoCalibrationManager(
             return
 
         await self._set_terminal_state("cancelled", None)
+
+    @contextlib.asynccontextmanager
+    async def _cherry_picker_clear(
+        self,
+        worker: RobotWorker,
+        requested_scope: LaserAutoCalibrationScope,
+    ) -> AsyncIterator[None]:
+        """Home the cherry picker and hold it still for a run that scans the front module, so
+        it cannot move over the shelves the tool scans and reaches into. Nothing for a robot
+        without a cherry picker or a back-side run. CherryPickerNotClearError when it cannot be
+        homed, another cherry picker motion is running, or it failed to start (its position is
+        then unknown, so it is not moved); nothing else has moved then."""
+        robot = getattr(worker, "_robot", None)
+        cherry_picker = getattr(robot, "_cherry_picker", None)
+
+        if cherry_picker is None or not laser_run_scans_front(requested_scope.mode, requested_scope.side):
+            yield
+            return
+
+        if "cherry_picker" in getattr(robot, "_failed_init_components", set()):
+            logger.warning("laser_auto_calibration_cherry_picker_not_started")
+            raise CherryPickerNotClearError()
+
+        async with contextlib.AsyncExitStack() as stack:
+            try:
+                await stack.enter_async_context(cherry_picker.clear_of_shelf())
+            except Exception as exc:
+                logger.warning("laser_auto_calibration_cherry_picker_not_clear", exc_info=exc)
+                raise CherryPickerNotClearError() from None
+            yield
 
     def _hold_y_enabled(
         self,

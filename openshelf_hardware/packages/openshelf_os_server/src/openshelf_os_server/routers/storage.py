@@ -35,7 +35,7 @@ from ..database.models import (
     StorageCellState,
     User,
 )
-from ..core.bin_storage import ACTIVE_STATES, BATCH_OPERATION, BinStorageService, BinWorkflowConflict, NoCompatibleBinError, ensure_bin_in_io_box, ensure_worker_homed_for_bin_motion, ensure_worker_queue_empty_for_bin_start, is_io_box_occupied, is_reserved_bin_barcode, sync_robot_cell_locations
+from ..core.bin_storage import ACTIVE_STATES, BATCH_OPERATION, BinStorageService, BinWorkflowConflict, NoCompatibleBinError, configured_bin_locations, ensure_bin_in_io_box, ensure_worker_homed_for_bin_motion, ensure_worker_queue_empty_for_bin_start, is_io_box_occupied, is_reserved_bin_barcode, is_reserved_rack_barcode, sync_robot_cell_locations
 from ..core.cell_states import CellKey, cell_item, cell_state, cell_states, ensure_cell_tray_home, mark_positions_current, storage_grid
 from ..core.import_jobs import ImportJobService, import_holds_bin, mutation_lock
 from ..core.mock_robot import get_mock_robot_runtime
@@ -60,9 +60,17 @@ from openshelf_os.storage import (
 	StorageModuleCellLocation,
 	StorageModuleSide,
 )
+from openshelf_os_server.core.cherry_picker_shelf import (
+    add_empty_cells,
+    empty_cell_locations,
+    ensure_grid_edit_allowed,
+    labware_cell_locations,
+    is_cherry_picker_shelf,
+)
 from openshelf_os_server.core.storage_module import StorageModuleSideDto, side_to_s
 from openshelf_os_server.errors import api_error, failure_detail, render_sentence
-from openshelf_os_server.settings import get_operating_mode, get_root_config, save_root_config
+from openshelf_os_server.settings import get_operating_mode, get_root_config, save_root_config, update_root_config
+from openshelf_os.config.root import RootConfig
 
 logger = logging.getLogger(__name__)
 
@@ -290,6 +298,14 @@ class BinResponse(BaseModel):
 
 class BinsResponse(BaseModel):
     bins: list[BinResponse]
+    empty_cells: list[ItemLocationCreate] = Field(
+        default_factory=list,
+        description="Cells of bin type Empty: kept vacant, with no item and no bin of their own.",
+    )
+    labware_cells: list[ItemLocationCreate] = Field(
+        default_factory=list,
+        description="Cells of bin type Labware: each stores one cherry picker rack, and only a rack.",
+    )
 
 
 class BinContentsResponse(BinItemSummary):
@@ -556,7 +572,216 @@ async def get_bins(session: AsyncSession = Depends(get_db)) -> Dict[str, Any]:
         await service.sync_config()
     except ValueError as exc:
         raise _tray_config_error(exc) from exc
-    return {"bins": await service.list_bins()}
+    config = get_root_config()
+    return {
+        "bins": await service.list_bins(),
+        "empty_cells": _cells_payload(config.storage.empty_cells),
+        "labware_cells": _cells_payload(config.storage.labware_cells),
+    }
+
+
+def _cells_payload(cells: Sequence[StorageBinLocationSettings]) -> list[dict[str, Any]]:
+    """Configured cells, shaped like a bin's home_location."""
+    return [{"side": cell.side, "shelf_idx": cell.shelf_idx, "cell_idx": cell.cell_idx} for cell in cells]
+
+
+async def _ensure_cell_can_change_type(
+    session: AsyncSession,
+    side: StorageModuleSideDto,
+    shelf_idx: int,
+    cell_idx: int,
+    *,
+    allow_racks: bool,
+) -> None:
+    """Refuse a cell type change for a cell the grid does not have (`404`), a bin's home or a
+    cell holding a stored item (`409`). With `allow_racks`, a stored cherry picker rack does not
+    count: it already belongs in a Labware cell."""
+    try:
+        grid = storage_grid()
+    except Exception as exc:
+        raise _grid_load_error(exc) from exc
+    if grid.get_cell_if_present(
+        StorageModuleCellLocation(side=side, shelf_idx=shelf_idx, cell_idx=cell_idx)
+    ) is None:
+        raise api_error(404, "cell_not_found", "")
+
+    location = (side.value, shelf_idx, cell_idx)
+    bin_home = location in configured_bin_locations() or (
+        await session.scalar(
+            select(StorageBin.id)
+            .where(
+                StorageBin.active.is_(True),
+                StorageBin.side == side.value,
+                StorageBin.shelf_idx == shelf_idx,
+                StorageBin.cell_idx == cell_idx,
+            )
+            .limit(1)
+        )
+    ) is not None
+    if bin_home:
+        raise api_error(409, "cell_assigned", "")
+    stored = (
+        await session.execute(
+            select(Item.barcode)
+            .join(ItemLocation, ItemLocation.item_id == Item.id)
+            .where(
+                ItemLocation.side == side.value,
+                ItemLocation.shelf_idx == shelf_idx,
+                ItemLocation.cell_idx == cell_idx,
+            )
+        )
+    ).scalars().all()
+    if allow_racks:
+        stored = [barcode for barcode in stored if not await is_reserved_rack_barcode(barcode, session)]
+    if stored:
+        raise api_error(409, "cell_occupied", "")
+
+
+@router.post(
+    "/cells/empty",
+    dependencies=[Depends(require_permissions("storage:write"))],
+    summary="Set a cell's bin type to Empty",
+    responses=response_docs(model=BooleanSuccess, errors=(401, 403, 404, 409, 500)),
+)
+async def mark_cell_empty(
+    side: StorageModuleSideDto = Query(...),
+    shelf_idx: int = Query(...),
+    cell_idx: int = Query(...),
+    session: AsyncSession = Depends(get_db),
+) -> Dict[str, Any]:
+    """Make a cell of bin type Empty: it is kept vacant, taking no item and holding no bin of
+    its own. The cherry picker's shelf must be all Empty cells before it is assigned.
+
+    A cell the grid does not have returns `404`. A cell that is a bin's home, a Labware cell,
+    or holds a stored item, returns `409`. A cell already Empty changes nothing.
+    """
+    location = (side.value, shelf_idx, cell_idx)
+    if location in empty_cell_locations():
+        return {"success": True}
+    if location in labware_cell_locations():
+        raise api_error(409, "cell_marked_labware", "")
+    await _ensure_cell_can_change_type(session, side, shelf_idx, cell_idx, allow_racks=False)
+
+    def apply(draft: RootConfig) -> None:
+        """Add the cell; returns None, since update_root_config saves a returned config."""
+        add_empty_cells(draft, {location})
+
+    update_root_config(apply)
+    await sync_robot_cell_locations(session)
+    return {"success": True}
+
+
+@router.delete(
+    "/cells/empty",
+    dependencies=[Depends(require_permissions("storage:write"))],
+    summary="Set an Empty cell back to Regular",
+    responses=response_docs(model=BooleanSuccess, errors=(401, 403, 409, 500)),
+)
+async def clear_cell_empty(
+    side: StorageModuleSideDto = Query(...),
+    shelf_idx: int = Query(...),
+    cell_idx: int = Query(...),
+    session: AsyncSession = Depends(get_db),
+) -> Dict[str, Any]:
+    """Make an Empty cell an ordinary single-item cell again. A cell of the shelf assigned to
+    the cherry picker returns `409`: it stays Empty while the shelf is assigned. A cell that is
+    not Empty changes nothing.
+    """
+    if is_cherry_picker_shelf(side.value, shelf_idx):
+        raise api_error(409, "cherry_picker_shelf_assigned", "")
+    location = (side.value, shelf_idx, cell_idx)
+    if location not in empty_cell_locations():
+        return {"success": True}
+    update_root_config(lambda draft: _remove_marked_cells(draft, lambda cell: cell == location))
+    await sync_robot_cell_locations(session)
+    return {"success": True}
+
+
+@router.post(
+    "/cells/labware",
+    dependencies=[Depends(require_permissions("storage:write"))],
+    summary="Set a cell's bin type to Labware",
+    responses=response_docs(model=BooleanSuccess, errors=(401, 403, 404, 409, 500)),
+)
+async def mark_cell_labware(
+    side: StorageModuleSideDto = Query(...),
+    shelf_idx: int = Query(...),
+    cell_idx: int = Query(...),
+    session: AsyncSession = Depends(get_db),
+) -> Dict[str, Any]:
+    """Make a cell of bin type Labware: it stores one cherry picker rack, and only a rack.
+    Racks go only to Labware cells, and dock to the cherry picker only from one.
+
+    A cell the grid does not have returns `404`. A cell of the cherry picker's shelf, an Empty
+    cell, a bin's home, or a cell holding an item that is not a rack, returns `409`. A cell
+    already Labware changes nothing.
+    """
+    location = (side.value, shelf_idx, cell_idx)
+    if location in labware_cell_locations():
+        return {"success": True}
+    if is_cherry_picker_shelf(side.value, shelf_idx):
+        raise api_error(409, "cherry_picker_shelf_assigned", "")
+    if location in empty_cell_locations():
+        raise api_error(409, "cell_marked_empty", "")
+    await _ensure_cell_can_change_type(session, side, shelf_idx, cell_idx, allow_racks=True)
+
+    def apply(draft: RootConfig) -> None:
+        """Add the cell; returns None, since update_root_config saves a returned config."""
+        draft.storage.labware_cells.append(
+            StorageBinLocationSettings(side=side.value, shelf_idx=shelf_idx, cell_idx=cell_idx)
+        )
+
+    update_root_config(apply)
+    await sync_robot_cell_locations(session)
+    return {"success": True}
+
+
+@router.delete(
+    "/cells/labware",
+    dependencies=[Depends(require_permissions("storage:write"))],
+    summary="Set a Labware cell back to Regular",
+    responses=response_docs(model=BooleanSuccess, errors=(401, 403, 409, 500)),
+)
+async def clear_cell_labware(
+    side: StorageModuleSideDto = Query(...),
+    shelf_idx: int = Query(...),
+    cell_idx: int = Query(...),
+    session: AsyncSession = Depends(get_db),
+) -> Dict[str, Any]:
+    """Make a Labware cell an ordinary single-item cell again. A cell a rack is stored in,
+    docked or not, returns `409`. A cell that is not Labware changes nothing.
+    """
+    location = (side.value, shelf_idx, cell_idx)
+    if location not in labware_cell_locations():
+        return {"success": True}
+    stored = await session.scalar(
+        select(ItemLocation.id)
+        .where(
+            ItemLocation.side == side.value,
+            ItemLocation.shelf_idx == shelf_idx,
+            ItemLocation.cell_idx == cell_idx,
+        )
+        .limit(1)
+    )
+    if stored is not None:
+        raise api_error(409, "labware_cell_holds_rack", "")
+    update_root_config(lambda draft: _remove_marked_cells(draft, lambda cell: cell == location))
+    await sync_robot_cell_locations(session)
+    return {"success": True}
+
+
+def _remove_marked_cells(draft: RootConfig, drop: Callable[[tuple[str, int, int]], bool]) -> None:
+    """Remove from `draft` every Empty and Labware cell `drop` returns True for."""
+    for field in ("empty_cells", "labware_cells"):
+        setattr(
+            draft.storage,
+            field,
+            [
+                cell
+                for cell in getattr(draft.storage, field)
+                if not drop((cell.side, cell.shelf_idx, cell.cell_idx))
+            ],
+        )
 
 
 class TrayLayoutUpdate(BaseModel):
@@ -675,7 +900,7 @@ async def set_bin_status(
     tray = await session.get(StorageBin, bin_id)
     if tray is None or tray.active is False:
         raise api_error(404, "bin_not_found", "")
-    if await import_holds_bin(session, tray.barcode):
+    if await import_holds_bin(session, tray.id):
         raise api_error(409, "bin_import_in_progress")
     service = BinStorageService(session)
     try:
@@ -759,6 +984,14 @@ async def assign_tray(
     ).scalar_one_or_none()
     if existing_item is not None:
         raise api_error(409, "barcode_item_taken")
+    if await is_reserved_rack_barcode(payload.barcode, session):
+        raise api_error(409, "barcode_rack_taken")
+    if is_cherry_picker_shelf(side, shelf_idx):
+        raise api_error(409, "cherry_picker_shelf_assigned", "")
+    if (side.value, shelf_idx, cell_idx) in empty_cell_locations():
+        raise api_error(409, "cell_marked_empty", "")
+    if (side.value, shelf_idx, cell_idx) in labware_cell_locations():
+        raise api_error(409, "cell_marked_labware", "")
 
     if await session.scalar(
         select(StorageBin.id).where(
@@ -1121,7 +1354,10 @@ async def begin_tray_return(request: TrayBarcode, session: AsyncSession = Depend
                             current_user: User = Depends(get_current_user)) -> Dict[str, Any]:
     """Resolve a tray barcode and open contents selection without moving hardware. Known contents are selected by default; an item just taken out is listed but unselected. An already stored tray returns 409, and so does a tray a running import still has to return from its own screen."""
     service = BinStorageService(session)
-    if await import_holds_bin(session, request.barcode):
+    tray = await session.scalar(
+        select(StorageBin).where(StorageBin.barcode == request.barcode, StorageBin.active.is_(True))
+    )
+    if tray is not None and await import_holds_bin(session, tray.id):
         raise api_error(409, "bin_import_in_progress")
     try:
         workflow = await service.begin_return(request.barcode, current_user.id)
@@ -1330,6 +1566,8 @@ async def create_item(
 
     if await is_reserved_bin_barcode(item.barcode, session):
         raise api_error(409, "reserved_bin_barcode", "")
+    if await is_reserved_rack_barcode(item.barcode, session):
+        raise api_error(409, "reserved_rack_barcode", "")
     existing = await storage_service.get_item(item.barcode)
     bin_service = BinStorageService(session)
     member_bin = await bin_service.item_bin(existing.id) if existing is not None else None
@@ -1790,6 +2028,7 @@ async def delete_shelf(
     retrieving physical contents. This engineering operation changes storage geometry, not
     item inventory.
     """
+    ensure_grid_edit_allowed(side, shelf_idx, at_or_above=True)
     await ensure_laser_auto_calibration_not_running()
 
     # Removing a shelf reindexes the side, so it desyncs every shelf-index reference at or
@@ -1833,12 +2072,27 @@ async def delete_shelf(
                 row.shelf_idx -= 1
             await session.flush()
         await session.commit()
-        await sync_robot_cell_locations(session)
-        return {"success": True}
     except IndexError as exc:
         raise _grid_location_error(exc) from exc
     except Exception as exc:
         raise _grid_update_error(exc) from exc
+    # The grid renumbers the shelves above the deleted one; their Empty and Labware cells follow.
+    update_root_config(lambda draft: _drop_marked_shelf(draft, side.value, shelf_idx))
+    await sync_robot_cell_locations(session)
+    return {"success": True}
+
+
+def _drop_marked_shelf(draft: RootConfig, side: str, shelf_idx: int) -> None:
+    """Remove the Empty and Labware cells of deleted shelf (`side`, `shelf_idx`) from `draft`,
+    and move those of the shelves above it down one, as the grid renumbers them."""
+    for field in ("empty_cells", "labware_cells"):
+        kept = []
+        for cell in getattr(draft.storage, field):
+            if cell.side != side or cell.shelf_idx < shelf_idx:
+                kept.append(cell)
+            elif cell.shelf_idx > shelf_idx:
+                kept.append(cell.model_copy(update={"shelf_idx": cell.shelf_idx - 1}))
+        setattr(draft.storage, field, kept)
 
 
 @router.post(
@@ -1855,6 +2109,7 @@ async def add_grid_cell(
     Adds one cell at the next free index to the selected shelf, cloning geometry from
     existing cells where available, without moving hardware.
     """
+    ensure_grid_edit_allowed(side, shelf_idx)
     await ensure_laser_auto_calibration_not_running()
     try:
         grid = storage_grid()
@@ -1881,6 +2136,7 @@ async def delete_cell(
     Deletes one side/shelf/cell from the persisted grid, without moving hardware. Reconcile
     item occupancy separately before changing storage geometry.
     """
+    ensure_grid_edit_allowed(side, shelf_idx)
     await ensure_laser_auto_calibration_not_running()
 
     # Deleting a cell desyncs the grid from any tray home or stored item that names it.
@@ -1913,12 +2169,16 @@ async def delete_cell(
         if state is not None:
             await session.delete(state)
             await session.commit()
-            await sync_robot_cell_locations(session)
-        return {"success": True}
     except IndexError as exc:
         raise _grid_location_error(exc) from exc
     except Exception as exc:
         raise _grid_update_error(exc) from exc
+    # A cell added later may reuse the index: it must not come back Empty or Labware.
+    location = (side.value, shelf_idx, cell_idx)
+    if location in empty_cell_locations() | labware_cell_locations():
+        update_root_config(lambda draft: _remove_marked_cells(draft, lambda cell: cell == location))
+    await sync_robot_cell_locations(session)
+    return {"success": True}
 
 
 @router.put(

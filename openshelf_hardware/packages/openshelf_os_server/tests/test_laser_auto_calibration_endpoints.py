@@ -1,4 +1,5 @@
 import asyncio
+import contextlib
 import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -92,6 +93,71 @@ async def test_abort_homes_inside_the_motion_lock_even_when_the_step_fails_with_
     assert calls == ['stop', 'home locked=True']
     assert manager._snapshot.state == 'cancelled'
     worker.set_needs_home.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_a_front_run_holds_the_cherry_picker_clear_through_the_abort_home_and_a_stuck_one_stops_the_run() -> None:
+    """The scan reaches under the cherry picker: it must be homed and held still for the
+    whole run, the abort's home included, and a run must not start when it cannot be."""
+    from openshelf_os_server.errors import CODE_MESSAGES
+
+    calls: list[str] = []
+    held = False
+
+    class CherryPicker:
+        def __init__(self, fails: bool) -> None:
+            self.fails = fails
+
+        @contextlib.asynccontextmanager
+        async def clear_of_shelf(self):
+            nonlocal held
+            if self.fails:
+                raise RuntimeError('The cherry picker is already moving')
+            calls.append('cherry picker home')
+            held = True
+            try:
+                yield
+            finally:
+                held = False
+
+    def worker(cherry_picker: CherryPicker) -> SimpleNamespace:
+        return SimpleNamespace(
+            _robot=SimpleNamespace(
+                stop_motion=AsyncMock(),
+                _cherry_picker=cherry_picker,
+                _tool=SimpleNamespace(is_fully_retracted=AsyncMock(return_value=True)),
+            ),
+            set_needs_home=MagicMock(),
+            get_status_snapshot=AsyncMock(return_value={}),
+            refresh_tray_on_tool=AsyncMock(return_value=False),
+        )
+
+    async def step(*_args) -> None:
+        calls.append(f'scan held={held}')
+        asyncio.current_task().cancel()
+        await asyncio.sleep(0)
+
+    async def home(_worker) -> None:
+        calls.append(f'abort home held={held}')
+
+    manager = LaserAutoCalibrationManager()
+    manager._abort_requested = True
+    with patch.object(manager, '_run_requested_scope', step), patch.object(manager, '_home_after_abort', home):
+        await asyncio.create_task(manager._run_session(worker(CherryPicker(fails=False)), 'laser-session'))
+
+    assert calls == ['cherry picker home', 'scan held=True', 'abort home held=True']
+    assert held is False
+
+    calls.clear()
+    manager = LaserAutoCalibrationManager()
+    stuck = worker(CherryPicker(fails=True))
+    with patch.object(manager, '_run_requested_scope', step):
+        await asyncio.create_task(manager._run_session(stuck, 'laser-session'))
+
+    assert calls == []
+    assert manager._snapshot.state == 'failed'
+    assert manager._snapshot.error == CODE_MESSAGES['cherry_picker_not_clear']
+    stuck.set_needs_home.assert_not_called()
 
 
 @pytest.mark.asyncio

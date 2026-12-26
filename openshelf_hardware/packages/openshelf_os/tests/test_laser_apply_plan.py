@@ -224,6 +224,20 @@ def test_a_missed_shelf_is_a_new_layout_and_the_shelves_above_keep_their_index()
     assert grid == rack_grid()
 
 
+def test_a_frozen_shelf_the_scan_misses_is_carried_unchanged_and_changes_no_layout() -> None:
+    # The cherry picker's shelf is normally empty, so a side scan misses it. Counted as gone,
+    # its cells would make a new layout, which drops every item and bin on the side.
+    grid = rack_grid()
+    openings = rack()
+
+    result = plan(grid, [openings[0], openings[2]], taught_config(), frozen_shelves=frozenset({1}))
+
+    assert result.report.layout_changed is False
+    assert [shelf.shelf_idx for shelf in result.shelves] == [0, 1, 2]
+    assert next(shelf for shelf in result.shelves if shelf.shelf_idx == 1) == grid.front_module[1]
+    assert result.report.removed_shelves == [] and result.report.removed_cells == []
+
+
 def test_cells_hidden_by_what_is_stored_there_do_not_change_the_layout() -> None:
     grid = rack_grid()
     grid.front_module[1].cells[1] = stored(

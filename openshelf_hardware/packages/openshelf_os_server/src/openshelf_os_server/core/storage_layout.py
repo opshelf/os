@@ -47,6 +47,11 @@ from openshelf_os_server.core.cell_states import (
     ensure_cell_state,
     grid_cells,
 )
+from openshelf_os_server.core.cherry_picker_shelf import (
+    empty_cell_locations,
+    is_cherry_picker_shelf,
+    labware_cell_locations,
+)
 from openshelf_os_server.core.command_lifecycle import enqueue_internal
 from openshelf_os_server.core.import_jobs import (
     ImportJobService,
@@ -63,6 +68,7 @@ from openshelf_os_server.core.laser_auto_calibration import (
 from openshelf_os_server.core.laser_auto_calibration.models import _configured_taught_status
 from openshelf_os_server.core.manual_motion import ensure_no_tray_on_tool, robot_command_enqueue_guard
 from openshelf_os_server.core.mock_robot import get_mock_robot_runtime
+from openshelf_os_server.core.racks import rack_retrieve_refusal
 from openshelf_os_server.database.models import (
     Item,
     ItemLocation,
@@ -326,8 +332,15 @@ class StorageLayoutService:
                 raise
         await sync_robot_cell_locations(self.session)
 
+    async def _refuse_docked_rack(self, key: CellKey) -> None:
+        """A docked rack stays recorded in its Labware cell, where its tray returns to."""
+        item = await cell_item(self.session, key)
+        if item is not None and (refusal := await rack_retrieve_refusal(self.session, item.barcode)) is not None:
+            raise api_error(409, refusal, "")
+
     async def record_item_out(self, key: CellKey) -> None:
         self._cell(key)
+        await self._refuse_docked_rack(key)
         await self._take_item_out(key)
         await self.session.commit()
 
@@ -355,6 +368,10 @@ class StorageLayoutService:
             raise api_error(409, "cell_holds_bin", "")
         if has_size(cell.dimensions) is False or not (is_mock_mode() or has_real_position(cell)):
             raise api_error(409, "cell_not_set_up", "")
+        # A tray there belongs to a docked rack, and the cherry picker may be over it.
+        if is_cherry_picker_shelf(key[0], key[1]):
+            raise api_error(409, "cherry_picker_shelf_assigned", "")
+        await self._refuse_docked_rack(key)
         await ensure_cell_position_current(self.session, key)
         state = await cell_state(self.session, key)
         is_out = state is not None and state.block == BLOCK_TRAY_OUT
@@ -486,6 +503,12 @@ class StorageLayoutService:
     async def check_conversion(self, key: CellKey, request: Conversion) -> Optional[StorageBin]:
         """Refuse a change that cannot be made; returns the bin it replaces."""
         cell = self._cell(key)
+        if is_cherry_picker_shelf(key[0], key[1]):
+            raise api_error(409, "cherry_picker_shelf_assigned", "")
+        if request.target == "bin" and key in empty_cell_locations():
+            raise api_error(409, "cell_marked_empty", "")
+        if request.target == "bin" and key in labware_cell_locations():
+            raise api_error(409, "cell_marked_labware", "")
         # The robot is sent to the cell's stored position, which a new width does not teach.
         if is_mock_mode() is False and has_real_position(cell) is False:
             raise api_error(409, "shelf_not_set_up", "")

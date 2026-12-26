@@ -81,6 +81,7 @@ from openshelf_os_server.core.manual_motion import (
     robot_command_enqueue_guard,
 )
 from openshelf_os_server.core.mock_robot import (
+    MOCK_CELL_DIMENSIONS,
     MockQueueFullError,
     MockRequestConflictError,
     MockRobotRuntime,
@@ -111,9 +112,11 @@ from openshelf_os_server.core.cell_states import (
 )
 from openshelf_os_server.core.bin_storage import (
     DirectStoreReservationError,
+    open_labware_cell_locations,
     unavailable_cell_locations,
     validate_direct_store_reservation,
 )
+from openshelf_os_server.core.racks import RackError, labware_store_location, rack_retrieve_refusal
 from openshelf_os_server.routers.common import SuccessResponse
 from openshelf_os_server.errors import api_error, error_detail, hardware_api_error, strip_legacy_debug
 from openshelf_os_server.settings import get_settings, get_operating_mode
@@ -612,6 +615,12 @@ async def _validate_mock_store(command: StoreItemCommand, db: AsyncSession) -> N
     await _validate_direct_store_reservation(item_data, db)
 
     item = (await db.execute(select(Item).where(Item.barcode == barcode))).scalar_one_or_none()
+    if item is None and item_data.get("labware") is True:
+        # A rack's tray enrolls under its barcode, at a Labware cell's size unless the operator
+        # measured it, as the hardware path does.
+        item_data.setdefault("name", barcode)
+        if item_data.get("dimensions") is None:
+            item_data["dimensions"] = dict(MOCK_CELL_DIMENSIONS)
     if item is not None:
         bin_membership = (
             await db.execute(select(StorageBinItem).where(StorageBinItem.item_id == item.id))
@@ -705,6 +714,44 @@ def _parse_requested_store_location(item_data: dict[str, Any]) -> StorageModuleC
         ) from None
 
 
+async def _route_rack_store(item_data: dict[str, Any], db: AsyncSession) -> bool:
+    """Send the store of a cherry picker rack's tray to a Labware cell, in place in `item_data`.
+
+    A rack's tray is stored like any item, with the rack's barcode, but only in a Labware
+    cell: the requested one, which must be Labware, or the first free one. The store is then
+    marked `labware`, the only way the robot takes a store into a Labware cell. A `labware`
+    mark a client sent is dropped first, so an ordinary item can never claim one. Returns
+    whether `item_data` is a rack's.
+    """
+    item_data.pop("labware", None)
+    barcode = item_data.get("barcode")
+    if not isinstance(barcode, str):
+        return False
+    requested_location = _parse_requested_store_location(item_data)
+    requested = (
+        (requested_location.side.value, requested_location.shelf_idx, requested_location.cell_idx)
+        if requested_location is not None
+        else None
+    )
+    try:
+        cell = await labware_store_location(db, barcode, requested)
+    except RackError as exc:
+        raise api_error(exc.status, exc.code, "", exc.params) from exc
+    if cell is None:
+        return False
+    item_data["location"] = {"side": cell[0], "shelf_idx": cell[1], "cell_idx": cell[2]}
+    item_data["labware"] = True
+    return True
+
+
+def _requested_is_labware(item_data: dict[str, Any], location: StorageModuleCellLocation, labware_cells: Any) -> bool:
+    """Whether `item_data` is a rack's store (marked by _route_rack_store) into one of
+    `labware_cells`: the one store a Labware cell takes."""
+    return item_data.get("labware") is True and (
+        location.side.value, location.shelf_idx, location.cell_idx
+    ) in labware_cells
+
+
 def _validate_requested_store_location(item_data: dict[str, Any], worker: Any) -> None:
     location = _parse_requested_store_location(item_data)
     if location is None:
@@ -722,7 +769,9 @@ def _validate_requested_store_location(item_data: dict[str, Any], worker: Any) -
     key = (location.side.value, location.shelf_idx, location.cell_idx)
     if key in getattr(robot, "_stale_cell_locations", set()):
         raise api_error(status.HTTP_409_CONFLICT, "cell_needs_recalibration", "")
-    if key in getattr(robot, "_reserved_cell_locations", set()):
+    if key in getattr(robot, "_reserved_cell_locations", set()) and not _requested_is_labware(
+        item_data, location, getattr(robot, "_labware_cell_locations", set())
+    ):
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail=error_detail("", "cell_reserved"),
@@ -796,7 +845,9 @@ async def _validate_mock_store_location(
     # A live bin home, a blocked cell and a stale one are unavailable for explicit stores, as
     # in production; automatic allocation avoids them instead.
     await ensure_cell_position_current(db, (side, shelf_idx, cell_idx))
-    if (side, shelf_idx, cell_idx) in await unavailable_cell_locations(db):
+    if (side, shelf_idx, cell_idx) in await unavailable_cell_locations(db) and not _requested_is_labware(
+        item_data, location, await open_labware_cell_locations(db)
+    ):
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail=error_detail("", "cell_reserved"),
@@ -856,6 +907,9 @@ async def _validate_mock_retrieve(
         raise api_error(status.HTTP_404_NOT_FOUND, "item_not_found", "")
     if can_user_retrieve_item(current_user, item) is False:
         raise api_error(status.HTTP_403_FORBIDDEN, "item_access_denied", "")
+    refusal = await rack_retrieve_refusal(db, item.barcode)
+    if refusal is not None:
+        raise api_error(status.HTTP_409_CONFLICT, refusal, "")
     await ensure_cell_tray_home(db, (side, shelf_idx, cell_idx))
 
 
@@ -884,7 +938,12 @@ async def _submit_mock_command(
 
     async with robot_command_enqueue_guard():
         if isinstance(command, StoreItemCommand):
+            item_data = deepcopy(command.item or {})
+            await _route_rack_store(item_data, db)
+            command = StoreItemCommand(item=item_data, request_id=command.request_id)
             await _validate_mock_store(command, db)
+            # The mock runs the payload it queues: it carries the Labware cell routed to.
+            payload = command.model_dump(mode="json", exclude_none=True)
         else:
             await _validate_mock_retrieve(command, current_user, db)
 
@@ -968,6 +1027,23 @@ def _new_enrollment_item(item_data: dict[str, Any]) -> Item:
     return item
 
 
+def _fill_rack_dimensions(item_data: dict[str, Any], worker: Any) -> None:
+    """Give a rack's tray, enrolled without a measurement, the size of the Labware cell it is
+    routed to, so it fits there by construction. Left unset when the grid cannot say."""
+    location = _parse_requested_store_location(item_data)
+    grid = getattr(getattr(worker, "_robot", None), "_grid", None)
+    if location is None or grid is None:
+        return
+    cell = grid.get_cell_if_present(location)
+    if cell is None:
+        return
+    item_data["dimensions"] = {
+        "width": cell.dimensions.width,
+        "height": cell.dimensions.height,
+        "length": cell.dimensions.length,
+    }
+
+
 async def _prepare_store_command(
     command: StoreItemCommand,
     worker: RobotWorker,
@@ -985,6 +1061,7 @@ async def _prepare_store_command(
     _parse_requested_store_location(item_data)
     await _validate_direct_store_reservation(item_data, db)
     human_dimensions_source = "command_payload" if item_data.get("dimensions") is not None else "none"
+    is_rack = await _route_rack_store(item_data, db)
 
     enrollment_item: Item | None = None
     if barcode is not None:
@@ -997,7 +1074,11 @@ async def _prepare_store_command(
             human_dimensions_source = "db"
             command = StoreItemCommand(item=item_data, request_id=command.request_id)
         else:
+            if is_rack and item_data.get("dimensions") is None:
+                _fill_rack_dimensions(item_data, worker)
             enrollment_item = _new_enrollment_item(item_data)
+            if is_rack:
+                command = StoreItemCommand(item=item_data, request_id=command.request_id)
 
     logger.info("Final StoreItemCommand: item=%s", command.item)
     final_item_data = command.item or {}
@@ -1104,6 +1185,9 @@ async def _check_retrieve_admission(
 
     if can_user_retrieve_item(current_user, item) is False:
         raise api_error(status.HTTP_403_FORBIDDEN, "item_access_denied", "")
+    refusal = await rack_retrieve_refusal(db, item.barcode)
+    if refusal is not None:
+        raise api_error(status.HTTP_409_CONFLICT, refusal, "")
     await ensure_cell_tray_home(db, (side, shelf_idx, cell_idx))
 
 

@@ -16,7 +16,7 @@ import openshelf_os.common as common
 from openshelf_os.config.motor_models import MotorName
 from openshelf_os.faults import FAULT_MESSAGES
 from openshelf_os.storage import Cell, CellItem, CellStatus, Dimensions, Shelf, StorageGrid, StorageModuleCellLocation
-from openshelf_os_server.core.bin_storage import unavailable_cell_locations
+from openshelf_os_server.core.bin_storage import open_labware_cell_locations, unavailable_cell_locations
 from openshelf_os_server.core.cell_states import OUT_OF_SERVICE, grid_cells, stale_cell_locations, storage_grid
 from openshelf_os_server.core.command_lifecycle import ensure_target_not_in_flight
 from openshelf_os_server.utils.audit_constants import record_enqueued_command
@@ -492,7 +492,11 @@ class MockRobotRuntime:
 				select(ItemLocation.side, ItemLocation.shelf_idx, ItemLocation.cell_idx)
 			)
 			occupied = {(row.side, row.shelf_idx, row.cell_idx) for row in occupied_result}
-			occupied.update(await unavailable_cell_locations(session))
+			unavailable = await unavailable_cell_locations(session)
+			if item_payload.get("labware") is True:
+				# A rack's tray, routed by the API: its Labware cell is the one reserved cell it takes.
+				unavailable -= await open_labware_cell_locations(session)
+			occupied.update(unavailable)
 			location = self._store_location(item_payload.get("location"), occupied, grid_item)
 
 			weight = item.weight if item is not None else item_payload.get("weight")
