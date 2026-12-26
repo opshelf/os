@@ -8,6 +8,7 @@ from pymodbus.framer import FramerRTU
 from unittest.mock import AsyncMock, Mock
 from hardware.controller import SharedModbusController
 from hardware.exceptions import ModbusError
+from hardware.motors.ic42_drive import Enable, IC42Drive, Register
 
 
 @pytest.fixture
@@ -212,7 +213,7 @@ async def test_a_stop_after_the_bus_watch_tripped_is_bounded(silent_serial_port)
     from types import SimpleNamespace
 
     from hardware.exceptions import MotorError
-    from hardware.motor import Motor, MotionWaitState
+    from hardware.motors.motor import Motor, MotionWaitState
 
     controller = SharedModbusController(silent_serial_port, 9600, timeout=2.0)
     await controller.connect()
@@ -288,3 +289,56 @@ async def test_a_held_unit_waits_while_other_units_keep_the_port():
     controller.hold_unit(31, 5.0)
     controller.release_unit(31)
     assert controller.is_unit_busy(31) is False
+
+
+def wire_frames(drive_fd: int) -> list[bytes]:
+    frames = []
+    while True:
+        try:
+            frames.append(os.read(drive_fd, 256))
+        except BlockingIOError:
+            return frames
+
+
+@pytest.mark.parametrize("once, expect_resent", [(True, False), (False, True)])
+async def test_a_relative_move_is_not_resent_when_its_reply_is_lost(serial_drive, once, expect_resent):
+    # A relative move that the drive ran but whose reply was lost moves the jaws again when the
+    # write is retried. The once-only write must reach the wire one time; the ordinary write
+    # (the control case) does retry, which shows the frame count can tell the two apart.
+    port, drive_fd = serial_drive
+    os.set_blocking(drive_fd, False)
+    controller = SharedModbusController(port, 9600, timeout=0.1)
+    await controller.connect()
+    controller._reconnect = lambda: asyncio.sleep(0, result=True)
+    drive = IC42Drive(controller, 6, "cp_tube_gripper")
+
+    with pytest.raises(ModbusError):
+        await drive.write_int32(Register.REL_MOVE, 50, once=once)
+    await asyncio.sleep(0.05)
+    sent = b"".join(wire_frames(drive_fd))
+    await controller.close()
+
+    frame_len = 13  # FC16, two registers
+    assert (len(sent) > frame_len) is expect_resent
+    assert len(sent) >= frame_len
+
+
+async def test_a_driver_restart_is_sent_once_without_waiting_for_a_reply(serial_drive):
+    # The driver reboots without replying. The ordinary write waits out its timeout and sends
+    # the restart again, restarting the driver a second time mid-boot.
+    port, drive_fd = serial_drive
+    os.set_blocking(drive_fd, False)
+    controller = SharedModbusController(port, 9600, timeout=0.5)
+    await controller.connect()
+
+    started = time.monotonic()
+    await controller.send_without_reply(6, Register.ENABLE, Enable.RESTART, busy_after_s=0.5)
+    elapsed = time.monotonic() - started
+    await asyncio.sleep(0.05)
+    sent = b"".join(wire_frames(drive_fd))
+    held = controller.is_unit_busy(6)
+    await controller.close()
+
+    assert len(sent) == 8  # one FC6 frame
+    assert elapsed < 0.2
+    assert held

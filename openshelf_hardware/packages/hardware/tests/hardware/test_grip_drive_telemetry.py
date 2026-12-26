@@ -5,12 +5,12 @@ import json
 from types import SimpleNamespace
 from unittest.mock import Mock
 
-import hardware.motion_log
-import hardware.servo
+import hardware.motors.motion_log
+import hardware.motors.servo
 import pytest
 from hardware.exceptions import ModbusError
-from hardware.motor import Motor, MotorStatus
-from hardware.servo import GripObject, Servo
+from hardware.motors.motor import Motor, MotorStatus
+from hardware.motors.servo import GripObject, Servo
 
 STATUS_REGISTER = 0x1003
 POSITION_REGISTER = 0x602C
@@ -185,7 +185,7 @@ async def test_finger_trace_records_every_poll_and_the_same_state_is_returned(
 async def test_a_stale_exit_is_flagged_and_close_and_safe_open_are_traced(
     mock_controller, monkeypatch
 ):
-    monkeypatch.setattr(hardware.servo, "STALE_OBJ_WINDOW_S", 0.0)
+    monkeypatch.setattr(hardware.motors.servo, "STALE_OBJ_WINDOW_S", 0.0)
     servo = servo_with_states(
         mock_controller, (0xF1, 0xFD, 0), (0x39, 0x80, 0), (0xF1, 0xFD, 0)
     )
@@ -203,7 +203,7 @@ async def test_a_stale_exit_is_flagged_and_close_and_safe_open_are_traced(
 
 @pytest.mark.asyncio
 async def test_each_activation_advances_the_epoch(mock_controller, monkeypatch):
-    monkeypatch.setattr(hardware.servo, "DEACTIVATE_HOLD_S", 0.0)
+    monkeypatch.setattr(hardware.motors.servo, "DEACTIVATE_HOLD_S", 0.0)
     servo = servo_with_states(mock_controller, *[(0x31, 0, 0)] * 4)
     before = servo.read_state
 
@@ -425,7 +425,7 @@ async def test_x_reads_no_following_error_and_writes_no_move_end(
 async def test_telemetry_off_a_move_makes_only_the_reads_motion_needs_and_writes_nothing(
     motor_id, motor_name, monkeypatch, motion_log_stays_out_of_the_runtime_data_dir
 ):
-    monkeypatch.setattr(hardware.motion_log, "ENABLED", False)
+    monkeypatch.setattr(hardware.motors.motion_log, "ENABLED", False)
     positions = [60.0, 100.0, 130.0, 160.0, 171.9, 171.95]
     bus = DriveBus(motor_id, 16.0, positions, complete_after=5)
     motor = moving_motor(

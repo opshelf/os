@@ -7,7 +7,7 @@ import json
 import logging
 
 import pytest
-from hardware.servo import GripState
+from hardware.motors.servo import GripState
 
 from openshelf_os.exceptions import (
     GRIP_DROPPED_CODE,

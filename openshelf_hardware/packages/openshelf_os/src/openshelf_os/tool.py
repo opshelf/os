@@ -23,14 +23,14 @@ from openshelf_os.common import Motor as MotorConfig
 from hardware.controller import SharedModbusController as Controller
 from hardware.exceptions import HardwareError
 from hardware.laser import LaserSensor
-from hardware.motor import (
+from hardware.motors.motor import (
     Motor,
     MotorStatus,
     MOTOR_WAIT_TIMEOUT,
     TERMINAL_MOTOR_STATUSES,
     SETTLED_ON_TARGET_TOLERANCE_MM,
 )
-from hardware.servo import GripState, Servo
+from hardware.motors.servo import GripState, Servo
 from openshelf_os.common import load_config_file
 from openshelf_os.config.motor_models import MotorName, RotateLoc, RotatePosition, XRotation
 from openshelf_os.grip_telemetry import GripEvent, safe_open_fields, tray_clear_fields

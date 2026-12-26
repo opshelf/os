@@ -12,7 +12,7 @@ import logging
 import time
 from typing import Callable, Optional
 
-from hardware.servo import GripState, Servo
+from hardware.motors.servo import GripState, Servo
 
 from openshelf_os.exceptions import (
     GRIP_DROPPED_CODE,

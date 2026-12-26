@@ -5,9 +5,9 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from enum import IntEnum
 
-from hardware import motion_log, motion_start
 from hardware.controller import SharedModbusController, port_priority
 from hardware.exceptions import MotorError, MotorTimeoutError
+from hardware.motors import motion_log, motion_start
 
 logger = logging.getLogger(__name__)
 

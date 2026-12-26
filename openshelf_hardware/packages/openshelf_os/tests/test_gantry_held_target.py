@@ -8,7 +8,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
-from hardware.motor import Motor, MotorStatus
+from hardware.motors.motor import Motor, MotorStatus
 from openshelf_os.common import AxisCoordinate
 from openshelf_os.tool import Tool
 
