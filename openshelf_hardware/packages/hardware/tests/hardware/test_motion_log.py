@@ -4,8 +4,8 @@ import os
 import time
 from types import SimpleNamespace
 
-from hardware import motion_log
-from hardware.motion_log import MotionLog
+from hardware.motors import motion_log
+from hardware.motors.motion_log import MotionLog
 
 
 def _records(directory):
@@ -143,7 +143,7 @@ def _messages(caplog, text):
 
 
 def test_a_failing_disk_warns_once_per_streak(tmp_path, monkeypatch, caplog):
-    caplog.set_level(logging.INFO, logger="hardware.motion_log")
+    caplog.set_level(logging.INFO, logger="hardware.motors.motion_log")
     disk = _FlakyDisk(monkeypatch)
     disk.failing = True
     log = MotionLog(tmp_path, fsync_interval_s=0)
@@ -156,7 +156,7 @@ def test_a_failing_disk_warns_once_per_streak(tmp_path, monkeypatch, caplog):
 
 
 def test_a_new_failure_after_recovery_warns_again(tmp_path, monkeypatch, caplog):
-    caplog.set_level(logging.INFO, logger="hardware.motion_log")
+    caplog.set_level(logging.INFO, logger="hardware.motors.motion_log")
     disk = _FlakyDisk(monkeypatch)
     disk.failing = True
     log = MotionLog(tmp_path, fsync_interval_s=0)

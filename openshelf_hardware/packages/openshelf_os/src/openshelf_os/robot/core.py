@@ -21,10 +21,10 @@ from typing import (
     Union,
 )
 
-from hardware import motion_log
+from hardware.motors import motion_log
 from hardware.controller import SharedModbusController as Controller
 from hardware.curtain import MotionSafetyInterlock
-from hardware.motor import MotorStatus
+from hardware.motors.motor import MotorStatus
 from hardware.scale.scale_configs import (
     ScaleCalibrationParams,
     ScaleCalibrationResult,
@@ -138,7 +138,7 @@ except Exception:
     _GpioManager = None
 
 if TYPE_CHECKING:
-    from hardware.motor import Motor
+    from hardware.motors.motor import Motor
 
 
 logger = logging.getLogger(__name__)

@@ -7,7 +7,7 @@ import pytest
 
 from hardware.gpio import GpioManager
 from hardware.gpio.types import GpioPinSpec
-from hardware.motor import MotorStatus
+from hardware.motors.motor import MotorStatus
 from openshelf_os.exceptions import MotorError
 from openshelf_os.robot import core
 from openshelf_os.robot.core import Robot

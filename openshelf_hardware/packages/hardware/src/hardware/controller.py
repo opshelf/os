@@ -546,3 +546,100 @@ class SharedModbusController:
                     client.ctx.comm_params.timeout_connect = previous_timeout
             if busy_after_s > 0:
                 self.hold_unit(unit_id, busy_after_s)
+
+    async def write_register_block(
+        self,
+        unit_id: int,
+        address: int,
+        values: Sequence[int],
+        *,
+        attempts: int = 2,
+        modbus_retries: int | None = None,
+        modbus_timeout_s: float | None = None,
+    ) -> None:
+        """Write consecutive registers in one frame (function 16).
+
+        A write that only loses its reply has still landed, so the defaults (a reconnect retry and
+        the client's own retries) re-send it. For a write that starts a relative move, where a
+        second copy moves the device twice, pass attempts=1 and modbus_retries=0: then the write
+        is sent once and a lost reply raises.
+        """
+        self._require_connected()
+
+        if not values:
+            raise ValueError("values must not be empty")
+
+        attempts = max(1, int(attempts))
+        bound = transaction_bound_s.get()
+        if bound is not None and modbus_timeout_s is None:
+            attempts, modbus_retries, modbus_timeout_s = 1, 0, bound
+
+        async def write_operation(client: AsyncModbusSerialClient) -> None:
+            result = await client.write_registers(
+                address=address,
+                values=[int(value) for value in values],
+                device_id=int(unit_id),
+            )
+
+            self._validate_modbus_response(
+                result,
+                no_response_message=(
+                    f"No response from unit {unit_id} while writing "
+                    f"{len(values)} register(s) starting at {address}"
+                ),
+                error_message=f"Write error to unit {unit_id}, register {address}",
+            )
+
+        async with self._port_for_unit(unit_id):
+            client = self._require_connected()
+            previous_retries = client.ctx.retries
+            previous_timeout = client.ctx.comm_params.timeout_connect
+            try:
+                if modbus_retries is not None:
+                    client.ctx.retries = modbus_retries
+                if modbus_timeout_s is not None:
+                    client.ctx.comm_params.timeout_connect = modbus_timeout_s
+                await self._run_with_reconnect_retry(
+                    write_operation,
+                    attempts=attempts,
+                    failure_message="Modbus write failed after reconnect",
+                    unexpected_message=f"Unexpected error writing to unit {unit_id}",
+                )
+            finally:
+                client.ctx.retries = previous_retries
+                client.ctx.comm_params.timeout_connect = previous_timeout
+
+    async def send_without_reply(
+        self,
+        unit_id: int,
+        address: int,
+        value: int,
+        *,
+        quiet_s: float = 0.1,
+        busy_after_s: float = 0.0,
+    ) -> None:
+        """Send one register write (function 6) exactly once and do not wait for a reply.
+
+        For a command after which the device stops answering, such as a driver restart: the
+        normal write would wait out its timeout and send it again. The port stays quiet for
+        `quiet_s` in case the device answers anyway, so that answer cannot be taken for the
+        reply to the next request. `busy_after_s` keeps frames to this unit back as in
+        write_single_register.
+        """
+        self._require_connected()
+        unit_id = int(unit_id)
+
+        async with self._port_for_unit(unit_id):
+            client = self._require_connected()
+            try:
+                await client.write_register(
+                    address=address, value=value, device_id=unit_id, no_response_expected=True
+                )
+            except Exception as e:
+                raise ModbusError(f"Could not send to unit {unit_id}, register {address}: {e}") from e
+            finally:
+                # A frame may have gone out even when the call raised.
+                self._quiet_unit = unit_id
+                self._quiet_until = max(self._quiet_until, time.monotonic() + quiet_s)
+                if busy_after_s > 0:
+                    self.hold_unit(unit_id, busy_after_s)

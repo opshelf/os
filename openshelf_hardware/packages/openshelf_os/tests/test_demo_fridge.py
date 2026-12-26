@@ -6,7 +6,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, call
 
 import pytest
-from hardware.servo import GripState
+from hardware.motors.servo import GripState
 
 import openshelf_os.fridge as fridge_module
 from openshelf_os.common import AxisCoordinate, RootConfig

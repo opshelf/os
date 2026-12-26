@@ -10,7 +10,7 @@ import openshelf_os.common as c
 from hardware.controller import SharedModbusController as Controller
 from hardware.curtain import CurtainMonitor, CurtainSensor
 from hardware.exceptions import MotorError as HardwareMotorError
-from hardware.motor import Motor
+from hardware.motors.motor import Motor
 from openshelf_os.common import load_config_file
 from openshelf_os.config.motor_models import MotorName
 from openshelf_os.exceptions import ConfigError, IOBoxError, IODoorClearanceError, MotorError

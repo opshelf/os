@@ -3,7 +3,7 @@ from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 from fastapi import HTTPException
-from hardware.servo import GripState
+from hardware.motors.servo import GripState
 from openshelf_os.exceptions import MotorError, MovementError
 
 from openshelf_os_server.routers import calibration

@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from hardware.motor import Motor, MotorStatus, MotionAlarmState, MotionSnapshot, MotionWaitState
+from hardware.motors.motor import Motor, MotorStatus, MotionAlarmState, MotionSnapshot, MotionWaitState
 from hardware.exceptions import MotorError
 
 
@@ -259,7 +259,7 @@ def test_motion_fault_detects_stall_when_no_progress_is_observed(mock_controller
     snapshot = MotionSnapshot(status_word=70, is_complete=False, has_fault_bit=False)
     alarm_state = MotionAlarmState(alarm_code=0, is_active=False)
 
-    monkeypatch.setattr("hardware.motor.time.monotonic", lambda: 5.1)
+    monkeypatch.setattr("hardware.motors.motor.time.monotonic", lambda: 5.1)
 
     fault_state = motor._detect_motion_fault(
         snapshot,
@@ -276,7 +276,7 @@ def test_motion_fault_detects_stall_when_no_progress_is_observed(mock_controller
 async def test_homing_seek_stops_when_it_keeps_driving_on_an_engaged_home_switch(mock_controller, monkeypatch):
     """A slipping coupling keeps the drive turning while the axis sits on its switch; the seek
     must stop on the switch instead of grinding into the stop until the 30 s no-progress fault."""
-    import hardware.motor as motor_module
+    import hardware.motors.motor as motor_module
 
     monkeypatch.setattr(motor_module, "HOME_LIMIT_OVERRUN_S", 0.05)
     motor = Motor(mock_controller, make_motor_params(), home_limit_input=Mock(read=Mock(return_value=True)))

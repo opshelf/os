@@ -11,7 +11,7 @@ from pythonjsonlogger.json import JsonFormatter
 
 from pathlib import Path
 
-from hardware.motion_log import MotionLog
+from hardware.motors.motion_log import MotionLog
 from openshelf_os.correlation import correlation_id_var
 from openshelf_os.operating_mode import is_service_process
 

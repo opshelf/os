@@ -6,7 +6,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, call
 
 import pytest
-from hardware.servo import GripState
+from hardware.motors.servo import GripState
 
 from openshelf_os.exceptions import GRIP_IO_BOX_FAILED_CODE
 from openshelf_os.common import AxisCoordinate

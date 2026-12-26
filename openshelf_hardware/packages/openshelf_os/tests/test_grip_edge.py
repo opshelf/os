@@ -3,7 +3,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from hardware.servo import GripState
+from hardware.motors.servo import GripState
 from openshelf_os.common import AxisCoordinate
 from openshelf_os.exceptions import GripVerificationError
 from openshelf_os.laser_calibration.grip_edge import (

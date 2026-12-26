@@ -9,16 +9,13 @@ Modules:
 controller
     Shared Modbus controller for serial communication with hardware devices
 
-motor
-    Motor control interface for servo motors using Modbus protocol
-
-motor_helpers
-    Motor register definitions and constants
+motors
+    Motor and gripper drivers, their register map, the motion start lock and the motion log
 """
 
 from .controller import SharedModbusController
-from .motor import MotorStatus
-from .servo import Servo
+from .motors.motor import MotorStatus
+from .motors.servo import Servo
 from .laser import LaserSensor
 from .uvc_camera import UvcCamera
 from .tof import ToFReading, ToFSensorBus

@@ -5,9 +5,9 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-import hardware.servo
+import hardware.motors.servo
 from hardware.curtain import MotionSafetyInterlock
-from hardware.servo import Servo
+from hardware.motors.servo import Servo
 from openshelf_os.cabinet import Cabinet
 from openshelf_os.config.motor_models import MotorName
 from openshelf_os.robot.commands import HomeCommand, InitializeCommand, RecoverCommand
@@ -245,7 +245,7 @@ def with_real_gripper(robot: Robot, bus: GripperBus) -> Tool:
 
 @pytest.fixture
 def worker_for(monkeypatch):
-    monkeypatch.setattr(hardware.servo, "DEACTIVATE_HOLD_S", 0)
+    monkeypatch.setattr(hardware.motors.servo, "DEACTIVATE_HOLD_S", 0)
     monkeypatch.setattr(RobotWorker, "_instance", None)
     return RobotWorker
 

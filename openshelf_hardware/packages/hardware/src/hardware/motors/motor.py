@@ -15,12 +15,12 @@ from enum import Enum
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NoReturn
 
-from hardware import motion_log, motion_start, motor_helpers
 from hardware.controller import (
     SharedModbusController,
     bounded_transactions,
     port_priority,
 )
+from hardware.motors import motion_log, motion_start, motor_helpers
 
 if TYPE_CHECKING:
     from hardware.curtain import MotionSafetyInterlock

@@ -10,7 +10,7 @@ import pytest
 
 import openshelf_os.common as c
 from hardware.exceptions import MotorLimitError
-from hardware.motor import Motor
+from hardware.motors.motor import Motor
 from openshelf_os.tool import _create_motor_if_enabled as create_tool_motor
 
 TOOL_PARAMETERS = {

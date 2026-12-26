@@ -5,7 +5,7 @@ import logging
 from typing import Awaitable, Callable, Literal, Optional
 
 from hardware.controller import SharedModbusController as Controller
-from hardware.motor import Motor
+from hardware.motors.motor import Motor
 from openshelf_os.config.settings import DemoFridgeCellSettings, DemoFridgeSettings
 from openshelf_os.config.motor_models import MotorName
 from openshelf_os.exceptions import ConfigError, FridgeSafetyError, MotorError

@@ -45,7 +45,7 @@ import logging
 from openshelf_os.robot.core import POWER_CYCLE_HOLD_S, V24_POWER_RAILS
 from openshelf_os.robot.y_descent_trial import run_descent_trial
 from hardware.exceptions import MotorConfigError
-from hardware.motor import Motor, Y_MIN_TARGET_MM
+from hardware.motors.motor import Motor, Y_MIN_TARGET_MM
 from hardware.scale.scale_configs import (
     ScaleCalibrationParams,
     ScaleCalibrationResult,

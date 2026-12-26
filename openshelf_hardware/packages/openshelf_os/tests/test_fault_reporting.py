@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from hardware.curtain import MotionSafetyInterlock
-from hardware.motor import MotorStatus
+from hardware.motors.motor import MotorStatus
 from openshelf_os.common import AxisCoordinate
 from openshelf_os.exceptions import MovementError
 from openshelf_os.tool import Tool, run_together
