@@ -82,6 +82,8 @@ export const zhStatus: Record<string, string> = {
 	'The scale bus did not connect. Check its cable and power.': '电子秤总线未连接。检查其线缆和电源。',
 	'The laser bus did not connect. Check its cable and power.': '激光总线未连接。检查其线缆和电源。',
 	'The cabinet did not start. Check its connection.': '机柜未启动。检查其连接。',
+	'The cherry picker did not start. Check its power and cables.': '挑管机未启动。检查其电源和线缆。',
+	'The cherry picker bus did not connect. Check its cable and power.': '挑管机总线未连接。检查其线缆和电源。',
 	'The camera is not set up.': '摄像头未配置。',
 	'The camera did not start. Check its cable.': '摄像头未启动。检查其线缆。',
 	'The barcode scanner did not connect.': '扫码枪未连接。',

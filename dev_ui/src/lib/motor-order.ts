@@ -37,7 +37,21 @@ export function orderSectionMoves(
 
 // The tool's own home sequence: Z and the stage pull in before X, rotate needs all three
 // clear (and re-homes X itself), and Y goes last. The doors home once the tool is retracted.
-const HOME_ORDER = ['z_axis', 'stage', 'x_axis', 'rotate', 'y_axis', 'door', 'fridge_door'];
+// The cherry picker follows on its own bus: Z homes upward, then Y and X and the tube gripper,
+// which all need Z up.
+const HOME_ORDER = [
+	'z_axis',
+	'stage',
+	'x_axis',
+	'rotate',
+	'y_axis',
+	'door',
+	'fridge_door',
+	'cp_z',
+	'cp_y',
+	'cp_x',
+	'cp_tube_gripper'
+];
 
 export function orderForHoming(motors: string[]): string[] {
 	const rank = (name: string): number => {

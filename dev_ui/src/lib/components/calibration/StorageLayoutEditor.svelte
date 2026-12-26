@@ -23,6 +23,8 @@
 		updateTrayLayout,
 		assignTray,
 		unassignTray,
+		setCellEmpty,
+		setCellLabware,
 		printPrinterLabel,
 		startCalibrationTestQueue,
 		formatFailure,
@@ -36,6 +38,7 @@
 		getRotationAngles,
 		rotateToAngle,
 		type StorageBin,
+		type CellLocation,
 		type StorageModuleSide,
 		type StorageGrid,
 		type Shelf,
@@ -528,6 +531,17 @@
 	);
 
 	let bins = $state<StorageBin[]>([]);
+	// cells of bin type Empty: no item and no bin of their own (the cherry picker's shelf)
+	let emptyCells = $state<CellLocation[]>([]);
+	// cells of bin type Labware: each stores one cherry picker rack, and only a rack
+	let labwareCells = $state<CellLocation[]>([]);
+
+	async function refreshBins(): Promise<void> {
+		const binList = await getBins();
+		bins = binList.bins;
+		emptyCells = binList.empty_cells;
+		labwareCells = binList.labware_cells;
+	}
 
 	const selectedSingle = $derived(selectedCells.length === 1 ? selectedCells[0] : null);
 
@@ -556,6 +570,36 @@
 		return null;
 	});
 
+	// A cell's bin type: regular takes one item (or is a multi-item bin's home), labware stores
+	// one cherry picker rack, empty stays vacant.
+	type CellType = 'regular' | 'labware' | 'empty';
+
+	function isSelectedCell(location: CellLocation, shelfIdx: number, cellIdx: number): boolean {
+		return (
+			sideIndex(location.side) === sideIndex(selectedSide) &&
+			location.shelf_idx === shelfIdx &&
+			location.cell_idx === cellIdx
+		);
+	}
+
+	// the single selected cell's saved bin type
+	const currentCellType = $derived.by((): CellType => {
+		if (selectedSingle === null) {
+			return 'regular';
+		}
+		const { shelfIdx, cell } = selectedSingle;
+		if (emptyCells.some((location) => isSelectedCell(location, shelfIdx, cell.cell_idx))) {
+			return 'empty';
+		}
+		if (labwareCells.some((location) => isSelectedCell(location, shelfIdx, cell.cell_idx))) {
+			return 'labware';
+		}
+		return 'regular';
+	});
+
+	// the Bin Type select; a multi-item bin's home is always regular
+	let cellType = $state<CellType>('regular');
+
 	let trayEnabled = $state<boolean>(false);
 	let trayBarcode = $state<string>('');
 	let trayRows = $state<string>('');
@@ -563,6 +607,9 @@
 	let isPrintingTrayLabel = $state<boolean>(false);
 
 	function trayDirty(): boolean {
+		if (cellType !== currentCellType) {
+			return true;
+		}
 		const current = currentTray;
 		if (trayEnabled !== (current !== null)) {
 			return true;
@@ -583,6 +630,9 @@
 		if (!trayEnabled) {
 			return true;
 		}
+		if (cellType !== 'regular') {
+			return false;
+		}
 		if (trayBarcode.trim().length === 0 || trayBarcode.trim().length > 255) {
 			return false;
 		}
@@ -596,6 +646,7 @@
 		}
 		return true;
 	}
+
 
 	async function didPrintTrayLabel(): Promise<void> {
 		// Belt and braces: POST /print has no idempotency key.
@@ -685,6 +736,7 @@
 		}
 		editorValues = values;
 		lockValue = normalizeLock(selectionIsManual);
+		cellType = currentCellType;
 
 		if (currentTray === null) {
 			trayEnabled = false;
@@ -934,33 +986,47 @@
 			if (selectedSingle !== null && trayDirty()) {
 				const { shelfIdx, cell } = selectedSingle;
 				const cellIdx = cell.cell_idx;
+				// a Labware or Empty cell takes no bin: set it back to Regular before any bin is
+				// assigned below
+				const previousType = currentCellType;
+				if (cellType !== previousType && previousType === 'empty') {
+					await setCellEmpty(selectedSide, shelfIdx, cellIdx, false);
+				} else if (cellType !== previousType && previousType === 'labware') {
+					await setCellLabware(selectedSide, shelfIdx, cellIdx, false);
+				}
 				const current = currentTray;
 				const barcode = trayBarcode.trim();
 				const rows = Number(trayRows.trim());
 				const columns = Number(trayCols.trim());
 				const layoutChanged =
-				trayRows.trim() !== (current !== null && current.compartment_layout !== null
+					trayRows.trim() !== (current !== null && current.compartment_layout !== null
 						? String(current.compartment_layout.rows)
 						: '') ||
-				trayCols.trim() !== (current !== null && current.compartment_layout !== null
-					? String(current.compartment_layout.columns)
-					: '');
+					trayCols.trim() !== (current !== null && current.compartment_layout !== null
+						? String(current.compartment_layout.columns)
+						: '');
 
 				if (trayEnabled && current === null) {
 					await assignTray(selectedSide, shelfIdx, cellIdx, { barcode, rows, columns });
-			} else if (trayEnabled && current !== null) {
-				if (barcode !== current.barcode) {
+				} else if (trayEnabled && current !== null) {
+					if (barcode !== current.barcode) {
+						await unassignTray(selectedSide, shelfIdx, cellIdx);
+						await assignTray(selectedSide, shelfIdx, cellIdx, { barcode, rows, columns });
+					} else if (layoutChanged) {
+						await updateTrayLayout(selectedSide, shelfIdx, cellIdx, { rows, columns });
+					}
+				} else if (current !== null) {
 					await unassignTray(selectedSide, shelfIdx, cellIdx);
-					await assignTray(selectedSide, shelfIdx, cellIdx, { barcode, rows, columns });
-			} else if (layoutChanged) {
-				await updateTrayLayout(selectedSide, shelfIdx, cellIdx, { rows, columns });
+				}
+				// and set the new type once any bin there is gone
+				if (cellType !== previousType && cellType === 'empty') {
+					await setCellEmpty(selectedSide, shelfIdx, cellIdx, true);
+				} else if (cellType !== previousType && cellType === 'labware') {
+					await setCellLabware(selectedSide, shelfIdx, cellIdx, true);
+				}
 			}
-		} else if (current !== null) {
-			await unassignTray(selectedSide, shelfIdx, cellIdx);
-		}
-		}
 
-			bins = (await getBins()).bins;
+			await refreshBins();
 			storageGrid = await getStorageGrid();
 		} catch (err) {
 			fail(err, t('Failed to save cells.'));
@@ -968,7 +1034,7 @@
 			// unassign succeeded but assign was rejected); refresh so the overlay
 			// reflects reality instead of the stale bins.
 			try {
-				bins = (await getBins()).bins;
+				await refreshBins();
 				storageGrid = await getStorageGrid();
 			} catch {
 				/* best-effort refresh; keep the error set above */
@@ -1002,6 +1068,7 @@
 				await deleteCell(selectedSide, target.shelfIdx, target.cellIdx);
 			}
 			storageGrid = await getStorageGrid();
+			await refreshBins();
 			clearCurrentSideSelection();
 			closeOverlay();
 		} catch (err) {
@@ -1010,6 +1077,7 @@
 			// deleted ones don't linger as ghosts and a retry isn't blocked by them.
 			try {
 				storageGrid = await getStorageGrid();
+				await refreshBins();
 				pruneSelection();
 			} catch {
 				/* best-effort refresh; keep the error set above */
@@ -1231,7 +1299,7 @@
 	}
 
 	function didReceiveScannedLabel(barcode: string): void {
-		if (busy === false && overlayOpen && selectedSingle !== null) {
+		if (busy === false && overlayOpen && selectedSingle !== null && cellType === 'regular') {
 			trayEnabled = true;
 			trayBarcode = barcode;
 			trayRows = '2';
@@ -1630,6 +1698,8 @@
 			const [grid, binList] = await Promise.all([getStorageGrid(), getBins()]);
 			storageGrid = grid;
 			bins = binList.bins;
+			emptyCells = binList.empty_cells;
+			labwareCells = binList.labware_cells;
 		} catch (err) {
 			loadError = err instanceof Error ? err.message : t('Failed to load storage grid.');
 		} finally {
@@ -1757,6 +1827,7 @@
 		try {
 			await deleteShelf(selectedSide, shelfIdx);
 			storageGrid = await getStorageGrid();
+			await refreshBins();
 			remapSelectionAfterShelfDelete(shelfIdx);
 		} catch (err) {
 			fail(err, t('Failed to delete shelf.'));
@@ -1991,12 +2062,20 @@
 			</div>
 			{#if selectedSingle !== null}
 				<hr class="editor-hr" />
+				<label class="editor-row">
+					<span>{t('Bin Type')}</span>
+					<select bind:value={cellType} disabled={busy === true || trayEnabled}>
+						<option value="regular">{t('Regular')}</option>
+						<option value="labware">{t('Labware')}</option>
+						<option value="empty">{t('Empty')}</option>
+					</select>
+				</label>
 				<label class="editor-row editor-row-tray">
 					<input
 						type="checkbox"
 						bind:checked={trayEnabled}
-						disabled={busy === true}
-				/>
+						disabled={busy === true || cellType !== 'regular'}
+					/>
 					<span>{t('multi-item bin')}</span>
 				</label>
 				{#if trayEnabled}
@@ -2365,6 +2444,7 @@
 		height: 1.2em;
 		margin: 0;
 	}
+
 
 	.editor-row-tray input {
 		flex: none;

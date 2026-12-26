@@ -219,7 +219,10 @@ async function readErrorDetail(
 				if (detail && typeof detail === 'object') {
 					const detailObject = detail as ApiErrorDetail;
 					const message = typeof detailObject.message === 'string' ? detailObject.message : fallback;
-					return { message: errorText(detailObject.code, message, detailObject.params), detail: detailObject };
+					return {
+						message: errorText(detailObject.code, message, detailObject.params),
+						detail: detailObject
+					};
 				}
 			}
 		}
@@ -305,14 +308,20 @@ export async function addShelf(side: StorageModuleSide): Promise<{ success: bool
 }
 
 export async function addCell(side: StorageModuleSide, shelfIdx: number): Promise<{ success: boolean }> {
-	const params = new URLSearchParams({ side: toDeviceSide(side), shelf_idx: String(shelfIdx) });
+	const params = new URLSearchParams({
+		side: toDeviceSide(side),
+		shelf_idx: String(shelfIdx)
+	});
 	return apiFetch<{ success: boolean }>(`/storage/grid/cell?${params}`, {
 		method: 'POST'
 	});
 }
 
 export async function deleteShelf(side: StorageModuleSide, shelfIdx: number): Promise<{ success: boolean }> {
-	const params = new URLSearchParams({ side: toDeviceSide(side), shelf_idx: String(shelfIdx) });
+	const params = new URLSearchParams({
+		side: toDeviceSide(side),
+		shelf_idx: String(shelfIdx)
+	});
 	return apiFetch<{ success: boolean }>(`/storage/grid/shelf?${params}`, {
 		method: 'DELETE'
 	});
@@ -360,15 +369,20 @@ export interface CompartmentLayout {
 	columns: number;
 }
 
+// A cell's bin type: regular cells take one item each; Labware cells store one cherry picker
+// rack each, and only racks; Empty cells stay vacant (the cherry picker's shelf). A multi-item
+// bin's home is a regular cell.
+export interface CellLocation {
+	// The side arrives in the device vocabulary; compare via sideIndex().
+	side: string;
+	shelf_idx: number;
+	cell_idx: number;
+}
+
 export interface StorageBin {
 	id: number;
 	barcode: string;
-	home_location: {
-		// The side arrives in the device vocabulary; compare via sideIndex().
-		side: string;
-		shelf_idx: number;
-		cell_idx: number;
-	};
+	home_location: CellLocation;
 	max_items: number;
 	compartment_layout: CompartmentLayout | null;
 	status: string;
@@ -376,8 +390,50 @@ export interface StorageBin {
 	item_count: number;
 }
 
-export async function getBins(): Promise<{ bins: StorageBin[] }> {
-	return apiFetch<{ bins: StorageBin[] }>('/storage/bins');
+export interface BinList {
+	bins: StorageBin[];
+	// cells of bin type Empty, kept vacant with no item and no bin of their own
+	empty_cells: CellLocation[];
+	// cells of bin type Labware, each storing one cherry picker rack and only a rack
+	labware_cells: CellLocation[];
+}
+
+export async function getBins(): Promise<BinList> {
+	return apiFetch<BinList>('/storage/bins');
+}
+
+// Set a cell's bin type to Empty, or with empty false back to Regular.
+export async function setCellEmpty(
+	side: StorageModuleSide,
+	shelfIdx: number,
+	cellIdx: number,
+	empty: boolean
+): Promise<{ success: boolean }> {
+	const params = new URLSearchParams({
+		side: toDeviceSide(side),
+		shelf_idx: String(shelfIdx),
+		cell_idx: String(cellIdx)
+	});
+	return apiFetch<{ success: boolean }>(`/storage/cells/empty?${params}`, {
+		method: empty ? 'POST' : 'DELETE'
+	});
+}
+
+// Set a cell's bin type to Labware, or with labware false back to Regular.
+export async function setCellLabware(
+	side: StorageModuleSide,
+	shelfIdx: number,
+	cellIdx: number,
+	labware: boolean
+): Promise<{ success: boolean }> {
+	const params = new URLSearchParams({
+		side: toDeviceSide(side),
+		shelf_idx: String(shelfIdx),
+		cell_idx: String(cellIdx)
+	});
+	return apiFetch<{ success: boolean }>(`/storage/cells/labware?${params}`, {
+		method: labware ? 'POST' : 'DELETE'
+	});
 }
 
 export async function updateTrayLayout(
@@ -449,7 +505,11 @@ export async function moveToCell(
 	return apiFetch<Position>('/calibration/move', {
 		method: 'POST',
 		headers: { 'Content-Type': 'application/json' },
-		body: JSON.stringify({ side: toDeviceSide(side), shelf_idx: shelfIdx, cell_idx: cellIdx })
+		body: JSON.stringify({
+			side: toDeviceSide(side),
+			shelf_idx: shelfIdx,
+			cell_idx: cellIdx
+		})
 	});
 }
 
@@ -465,7 +525,11 @@ export async function testGripper(side: StorageModuleSide, shelfIdx: number, cel
 	await apiFetch('/calibration/test', {
 		method: 'POST',
 		headers: { 'Content-Type': 'application/json' },
-		body: JSON.stringify({ side: toDeviceSide(side), shelf_idx: shelfIdx, cell_idx: cellIdx })
+		body: JSON.stringify({
+			side: toDeviceSide(side),
+			shelf_idx: shelfIdx,
+			cell_idx: cellIdx
+		})
 	});
 }
 
@@ -485,7 +549,11 @@ export async function runCalibrationCycleTest(
 	await apiFetch('/calibration/test/cycle', {
 		method: 'POST',
 		headers: { 'Content-Type': 'application/json' },
-		body: JSON.stringify({ side: toDeviceSide(side), shelf_idx: shelfIdx, cell_idx: cellIdx })
+		body: JSON.stringify({
+			side: toDeviceSide(side),
+			shelf_idx: shelfIdx,
+			cell_idx: cellIdx
+		})
 	});
 }
 
@@ -598,11 +666,15 @@ export async function getCycleTest(): Promise<CycleTestSnapshot> {
 }
 
 export async function continueCycleTest(): Promise<CycleTestSnapshot> {
-	return apiFetch<CycleTestSnapshot>('/calibration/cycle-test/continue', { method: 'POST' });
+	return apiFetch<CycleTestSnapshot>('/calibration/cycle-test/continue', {
+		method: 'POST'
+	});
 }
 
 export async function abortCycleTest(): Promise<CycleTestSnapshot> {
-	return apiFetch<CycleTestSnapshot>('/calibration/cycle-test/abort', { method: 'POST' });
+	return apiFetch<CycleTestSnapshot>('/calibration/cycle-test/abort', {
+		method: 'POST'
+	});
 }
 
 export type RobotCommandReceipt = {
@@ -624,7 +696,11 @@ export async function storeItem(
 			command: 'store_item',
 			item: {
 				...item,
-				location: { side: toDeviceSide(side), shelf_idx: shelfIdx, cell_idx: cellIdx }
+				location: {
+					side: toDeviceSide(side),
+					shelf_idx: shelfIdx,
+					cell_idx: cellIdx
+				}
 			}
 		})
 	});
@@ -640,7 +716,11 @@ export async function retrieveItem(
 		headers: { 'Content-Type': 'application/json' },
 		body: JSON.stringify({
 			command: 'retrieve_item',
-			location: { side: toDeviceSide(side), shelf_idx: shelfIdx, cell_idx: cellIdx }
+			location: {
+				side: toDeviceSide(side),
+				shelf_idx: shelfIdx,
+				cell_idx: cellIdx
+			}
 		})
 	});
 }
@@ -961,7 +1041,9 @@ export async function saveLaserZStallEnabled(enabled: boolean): Promise<boolean>
 
 export async function abortLaserAutoCalibration(): Promise<LaserAutoCalibrationSnapshot> {
 	return normalizeLaserAutoCalibrationSnapshot(
-		await apiFetch<Record<string, unknown>>('/calibration/laser/abort', { method: 'POST' })
+		await apiFetch<Record<string, unknown>>('/calibration/laser/abort', {
+			method: 'POST'
+		})
 	);
 }
 
@@ -1168,7 +1250,10 @@ export async function setSizerConfig(config: SizerConfig): Promise<{ success: bo
 	});
 }
 
-export async function measureSizer(): Promise<{ success: boolean; measurement: SizerMeasurement }> {
+export async function measureSizer(): Promise<{
+	success: boolean;
+	measurement: SizerMeasurement;
+}> {
 	return apiFetch<{ success: boolean; measurement: SizerMeasurement }>('/iobox/sizer/measure', {
 		method: 'POST'
 	});
@@ -1182,7 +1267,10 @@ export async function calibrateSizerTofBlank(samples = 20): Promise<{ success: b
 	});
 }
 
-export async function captureSizerCameraBlank(): Promise<{ success: boolean; blank_frame_path: string }> {
+export async function captureSizerCameraBlank(): Promise<{
+	success: boolean;
+	blank_frame_path: string;
+}> {
 	return apiFetch<{ success: boolean; blank_frame_path: string }>('/iobox/sizer/calibration/camera-blank', {
 		method: 'POST'
 	});
@@ -1341,7 +1429,9 @@ export interface MotorLimitSwitchState {
 	error: string | null;
 }
 
-export async function getMotorLimitSwitches(): Promise<{ results: MotorLimitSwitchState[] }> {
+export async function getMotorLimitSwitches(): Promise<{
+	results: MotorLimitSwitchState[];
+}> {
 	return apiFetch<{ results: MotorLimitSwitchState[] }>('/robot/debug/motors/limit_switches');
 }
 
@@ -1358,6 +1448,561 @@ export async function moveMotor(
 		method: 'POST',
 		headers: { 'Content-Type': 'application/json' },
 		body: JSON.stringify(motorMoveBody(positionMm, options))
+	});
+}
+
+export type CherryPickerMotorName = 'cp_x' | 'cp_y' | 'cp_z' | 'cp_tube_gripper' | 'cp_revolute';
+
+export type CherryPickerMotorUnit = 'mm' | 'percent' | 'degrees';
+
+export interface CherryPickerMotor {
+	name: CherryPickerMotorName;
+	unit: CherryPickerMotorUnit;
+	connected: boolean;
+	// null when the drive did not answer or the gripper is not homed
+	position: number | null;
+	// null for the revolute, which has no home
+	homed: boolean | null;
+	minimum: number;
+	maximum: number;
+}
+
+export interface CherryPickerMotors {
+	enabled: boolean;
+	// a cherry picker motion is running, so the motors were not read
+	busy: boolean;
+	motors: CherryPickerMotor[];
+}
+
+export async function getCherryPickerMotors(): Promise<CherryPickerMotors> {
+	return apiFetch<CherryPickerMotors>('/cherry-picker/motors');
+}
+
+// zGuard false lets X and Y move with Z lowered, for this move only
+export async function moveCherryPickerMotor(
+	motorName: CherryPickerMotorName,
+	position: number,
+	zGuard = true
+): Promise<{ success: boolean }> {
+	return apiFetch<{ success: boolean }>(`/cherry-picker/motors/${motorName}/move`, {
+		method: 'POST',
+		headers: { 'Content-Type': 'application/json' },
+		body: JSON.stringify({ position, z_guard: zGuard })
+	});
+}
+
+// zGuard false lets X and Y move with Z lowered, for this jog only
+export async function jogCherryPickerMotor(
+	motorName: CherryPickerMotorName,
+	delta: number,
+	zGuard = true
+): Promise<{ success: boolean }> {
+	return apiFetch<{ success: boolean }>(`/cherry-picker/motors/${motorName}/jog`, {
+		method: 'POST',
+		headers: { 'Content-Type': 'application/json' },
+		body: JSON.stringify({ delta, z_guard: zGuard })
+	});
+}
+
+export interface CherryPickerHoming {
+	enabled: boolean;
+	// motors with a home that are not homed, in the order to home them one by one
+	unhomed: CherryPickerMotorName[];
+}
+
+export async function getCherryPickerHoming(): Promise<CherryPickerHoming> {
+	return apiFetch<CherryPickerHoming>('/cherry-picker/homing');
+}
+
+// zGuard false lets X, Y or the tube gripper home with Z lowered, for this home only
+export async function homeCherryPickerMotor(
+	motorName: CherryPickerMotorName,
+	zGuard = true
+): Promise<{ success: boolean }> {
+	const query = zGuard ? '' : '?z_guard=false';
+	return apiFetch<{ success: boolean }>(`/cherry-picker/motors/${motorName}/home${query}`, { method: 'POST' });
+}
+
+export async function homeCherryPicker(): Promise<{ success: boolean }> {
+	return apiFetch<{ success: boolean }>('/cherry-picker/home', {
+		method: 'POST'
+	});
+}
+
+export type CherryPickerCommand = 'safe-move' | 'pick' | 'place';
+
+// Safe move: Z up, X and Y, then Z down. Pick grips at the end, place opens; both then raise Z.
+export async function runCherryPickerCommand(
+	command: CherryPickerCommand,
+	// an axis left null stays where it is
+	position: { x_mm: number | null; y_mm: number | null; z_mm: number | null }
+): Promise<{ success: boolean }> {
+	return apiFetch<{ success: boolean }>(`/cherry-picker/${command}`, {
+		method: 'POST',
+		headers: { 'Content-Type': 'application/json' },
+		body: JSON.stringify(position)
+	});
+}
+
+export type CherryPickerTubeCommand = 'pick-tube' | 'place-tube';
+
+// Pick the tube in, or place the held tube in, a well of the labware on a shelf slot. A null
+// well is the next one in reading order: the first holding a tube for a pick, the first empty
+// one for a place. Returns the well used.
+export async function runCherryPickerTubeCommand(
+	command: CherryPickerTubeCommand,
+	target: { slot_id: number; well: string | null }
+): Promise<{ success: boolean; well: string }> {
+	return apiFetch<{ success: boolean; well: string }>(`/cherry-picker/${command}`, {
+		method: 'POST',
+		headers: { 'Content-Type': 'application/json' },
+		body: JSON.stringify(target)
+	});
+}
+
+// Pick a tube from one well and place it in another, as one motion.
+export async function cherryPickTube(move: {
+	from_slot_id: number;
+	from_well: string;
+	to_slot_id: number;
+	to_well: string;
+}): Promise<{ success: boolean }> {
+	return apiFetch<{ success: boolean }>('/cherry-picker/cherry-pick', {
+		method: 'POST',
+		headers: { 'Content-Type': 'application/json' },
+		body: JSON.stringify(move)
+	});
+}
+
+type CherryPickerPoint = [number, number, number];
+
+// The laser calibration being set up: gantry X, Y, Z (mm) with the tube gripper, then with the
+// laser, over one mark; and where the laser sits now in the gantry's frame.
+export interface CherryPickerLaserCalibration {
+	enabled: boolean;
+	gantry: CherryPickerPoint | null;
+	laser: CherryPickerPoint | null;
+	laser_reading_mm: number | null;
+	laser_position: CherryPickerPoint | null;
+}
+
+export async function getCherryPickerLaserCalibration(): Promise<CherryPickerLaserCalibration> {
+	return apiFetch<CherryPickerLaserCalibration>('/cherry-picker/laser-calibration');
+}
+
+export type CherryPickerLaserCalibrationStep = 'gantry' | 'laser-manual' | 'save';
+
+// Record the gantry side, record the laser side (the server reads the laser), or calculate
+// and save.
+export async function runCherryPickerLaserCalibrationStep(
+	step: CherryPickerLaserCalibrationStep
+): Promise<CherryPickerLaserCalibration> {
+	return apiFetch<CherryPickerLaserCalibration>(`/cherry-picker/laser-calibration/${step}`, {
+		method: 'POST'
+	});
+}
+
+// One laser sweep: fly X or Y from start to end (mm) with the other axis held at fixed_mm.
+// The server raises Z first and homes the gantry after.
+export interface CherryPickerLaserSweepRequest {
+	axis: 'cp_x' | 'cp_y';
+	start_mm: number;
+	end_mm: number;
+	fixed_mm: number;
+	feed_mm_s: number;
+}
+
+export interface CherryPickerLaserSweepSample {
+	// encoder position read just after the laser reading
+	position_mm: number;
+	// where the beam was for the reading: the encoder position corrected for the read lag
+	beam_position_mm: number;
+	// null when the laser saw nothing in range
+	depth_mm: number | null;
+	elapsed_s: number;
+}
+
+export interface CherryPickerLaserSweep {
+	axis: CherryPickerMotorName;
+	start_mm: number;
+	end_mm: number;
+	fixed_mm: number;
+	feed_mm_s: number;
+	rpm: number;
+	capture_latency_s: number;
+	dropped_slow_reads: number;
+	// readings skipped because a reply on the bus was garbled or missing
+	failed_reads: number;
+	duration_s: number;
+	samples: CherryPickerLaserSweepSample[];
+}
+
+// Waits for the whole sweep and the home after it: up to a couple of minutes.
+export async function recordCherryPickerLaserSweep(
+	request: CherryPickerLaserSweepRequest
+): Promise<CherryPickerLaserSweep> {
+	return apiFetch<CherryPickerLaserSweep>('/cherry-picker/laser-sweep', {
+		method: 'POST',
+		headers: { 'Content-Type': 'application/json' },
+		body: JSON.stringify(request)
+	});
+}
+
+// Shelf calibration: Y sweep lines find the shelf's front edge, X sweep lines find the slot
+// dividers, and Save places the shelf and its slots where they say. Every line runs high to low.
+export interface CherryPickerShelfEdgeLine {
+	line: number;
+	x_mm: number;
+	// gantry Y where the laser first met the shelf; null when it did not
+	edge_y_mm: number | null;
+	surface_mm: number | null;
+	samples: CherryPickerLaserSweepSample[];
+}
+
+export interface CherryPickerSlotDivider {
+	// gantry X of the face the sweep left the divider by, where the reading increases: where the next slot starts
+	falling_mm: number | null;
+	// gantry X of the face the sweep met the divider by, where the reading drops
+	rising_mm: number | null;
+	width_mm: number | null;
+	// both faces stood next to shelf floor, so the width can be judged
+	width_checked: boolean;
+}
+
+export interface CherryPickerDividerLine {
+	line: number;
+	y_mm: number;
+	floor_mm: number | null;
+	dividers: CherryPickerSlotDivider[];
+	samples: CherryPickerLaserSweepSample[];
+}
+
+export interface CherryPickerShelfFit {
+	x_mm: number;
+	y_mm: number;
+	// the front edge's turn off the gantry's -X; positive turns the shelf's +Y towards the gantry's -Y
+	rotation_deg: number;
+	// that turn as a 2D rotation matrix in gantry X, Y
+	rotation: number[][];
+	num_slots: number;
+	pitch_mm: number;
+	expected_pitch_mm: number;
+	residuals_mm: number[];
+	// the shelf floor's laser reading: Save makes it the shelf's Z
+	floor_mm: number;
+	// farthest an edge line's point lies from the fitted front edge
+	edge_residual_mm: number;
+	line_spread_mm: number;
+	agreement_tolerance_mm: number;
+	// the first divider's turn off square to the front edge
+	divider_skew_deg: number | null;
+	widths_ok: boolean;
+}
+
+export interface CherryPickerSavedShelf {
+	x_mm: number;
+	y_mm: number;
+	z_mm: number;
+	rotation_deg: number;
+	num_slots: number;
+	pitch_mm: number;
+	slots: { id: number; y_mm: number; occupied: boolean }[];
+}
+
+export interface CherryPickerShelfCalibration {
+	enabled: boolean;
+	edge_lines: CherryPickerShelfEdgeLine[];
+	divider_lines: CherryPickerDividerLine[];
+	// null until the lines are enough to save
+	fit: CherryPickerShelfFit | null;
+	shelf: CherryPickerSavedShelf | null;
+}
+
+export async function getCherryPickerShelfCalibration(): Promise<CherryPickerShelfCalibration> {
+	return apiFetch<CherryPickerShelfCalibration>('/cherry-picker/shelf-calibration');
+}
+
+interface CherryPickerShelfSweepLine {
+	line: number;
+	// high end; the sweep runs down to end_mm
+	start_mm: number;
+	end_mm: number;
+	feed_mm_s: number;
+}
+
+// One Y sweep at gantry X x_mm. Waits for the sweep and the home after it.
+export async function findCherryPickerShelfEdge(
+	request: CherryPickerShelfSweepLine & { x_mm: number }
+): Promise<CherryPickerShelfCalibration> {
+	return apiFetch<CherryPickerShelfCalibration>('/cherry-picker/shelf-calibration/edge', {
+		method: 'POST',
+		headers: { 'Content-Type': 'application/json' },
+		body: JSON.stringify(request)
+	});
+}
+
+// One X sweep at gantry Y y_mm. Waits for the sweep and the home after it.
+export async function findCherryPickerSlotDividers(
+	request: CherryPickerShelfSweepLine & { y_mm: number }
+): Promise<CherryPickerShelfCalibration> {
+	return apiFetch<CherryPickerShelfCalibration>('/cherry-picker/shelf-calibration/dividers', {
+		method: 'POST',
+		headers: { 'Content-Type': 'application/json' },
+		body: JSON.stringify(request)
+	});
+}
+
+export async function saveCherryPickerShelfCalibration(): Promise<CherryPickerShelfCalibration> {
+	return apiFetch<CherryPickerShelfCalibration>('/cherry-picker/shelf-calibration/save', { method: 'POST' });
+}
+
+// The shelf's slots: each origin in shelf frame and in the gantry's frame, and its labware.
+export interface CherryPickerSlotLabware {
+	// the definition it was placed from; null when that file has changed since
+	key: string | null;
+	rows: number;
+	columns: number;
+	pitch_mm: number;
+	tube: string;
+	// one cell per well, rows A, B, ... each holding columns 1, 2, ...: 1 occupied, 0 empty
+	occupancy_grid: number[][];
+}
+
+export interface CherryPickerSlot {
+	id: number;
+	shelf_x_mm: number;
+	shelf_y_mm: number;
+	// where Move takes X and Y (Z stays up)
+	gantry_x_mm: number;
+	gantry_y_mm: number;
+	gantry_z_mm: number;
+	labware: CherryPickerSlotLabware | null;
+}
+
+export interface CherryPickerSlots {
+	enabled: boolean;
+	// labware definition names, for Add Labware
+	labware: string[];
+	slots: CherryPickerSlot[];
+}
+
+export async function getCherryPickerSlots(): Promise<CherryPickerSlots> {
+	return apiFetch<CherryPickerSlots>('/cherry-picker/slots');
+}
+
+// Raise Z, then move X and Y over the slot's origin.
+export async function moveCherryPickerToSlot(slotId: number): Promise<CherryPickerSlots> {
+	return apiFetch<CherryPickerSlots>(`/cherry-picker/slots/${slotId}/move`, {
+		method: 'POST'
+	});
+}
+
+// Raises Z, then moves X and Y over `well` (such as "A1") of the labware in the slot; Z stays up.
+export async function moveCherryPickerToWell(slotId: number, well: string): Promise<CherryPickerSlots> {
+	return apiFetch<CherryPickerSlots>(`/cherry-picker/slots/${slotId}/wells/${encodeURIComponent(well)}/move`, {
+		method: 'POST'
+	});
+}
+
+// Places `labware` in the slot; `replace` takes out the labware already there in the same save.
+export async function addCherryPickerSlotLabware(
+	slotId: number,
+	labware: string,
+	replace = false
+): Promise<CherryPickerSlots> {
+	return apiFetch<CherryPickerSlots>(`/cherry-picker/slots/${slotId}/labware`, {
+		method: 'POST',
+		headers: { 'Content-Type': 'application/json' },
+		body: JSON.stringify({ labware, replace })
+	});
+}
+
+export async function removeCherryPickerSlotLabware(slotId: number): Promise<CherryPickerSlots> {
+	return apiFetch<CherryPickerSlots>(`/cherry-picker/slots/${slotId}/labware`, {
+		method: 'DELETE'
+	});
+}
+
+// Mark a well of a slot's labware occupied or empty; the shelf is saved with it.
+export async function setCherryPickerWellOccupancy(
+	slotId: number,
+	well: string,
+	occupied: boolean
+): Promise<CherryPickerSlots> {
+	return apiFetch<CherryPickerSlots>(
+		`/cherry-picker/slots/${slotId}/wells/${encodeURIComponent(well)}/occupancy`,
+		{ method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ occupied }) }
+	);
+}
+
+// Mark every well of a slot's labware occupied (full) or empty, in one save of the shelf.
+export async function setCherryPickerLabwareOccupancy(slotId: number, occupied: boolean): Promise<CherryPickerSlots> {
+	return apiFetch<CherryPickerSlots>(`/cherry-picker/slots/${slotId}/occupancy`, {
+		method: 'PUT',
+		headers: { 'Content-Type': 'application/json' },
+		body: JSON.stringify({ occupied })
+	});
+}
+
+// The front-module shelf assigned to the cherry picker, its cells, and the cell under each slot.
+export interface CherryPickerShelfAssignment {
+	enabled: boolean;
+	side: string;
+	// null until a shelf is assigned
+	shelf_idx: number | null;
+	// the top front shelf (largest index): the default, assigned at startup when none is and it is free
+	top_shelf_idx: number | null;
+	cells: number[];
+	// the cherry picker's calibrated slots; null without a running cherry picker
+	slot_count: number | null;
+	// cell under each slot, by slot id; null unless there is one cell per slot
+	slot_cells: Record<string, number> | null;
+}
+
+export async function getCherryPickerShelfAssignment(): Promise<CherryPickerShelfAssignment> {
+	return apiFetch<CherryPickerShelfAssignment>('/cherry-picker/shelf-assignment');
+}
+
+// Give the cherry picker a front-module shelf; its cells then take docked trays only. Slot 1
+// sits over the shelf's first cell.
+export async function assignCherryPickerShelf(shelfIdx: number): Promise<CherryPickerShelfAssignment> {
+	return apiFetch<CherryPickerShelfAssignment>('/cherry-picker/shelf-assignment', {
+		method: 'PUT',
+		headers: { 'Content-Type': 'application/json' },
+		body: JSON.stringify({ shelf_idx: shelfIdx })
+	});
+}
+
+export async function clearCherryPickerShelf(): Promise<CherryPickerShelfAssignment> {
+	return apiFetch<CherryPickerShelfAssignment>('/cherry-picker/shelf-assignment', { method: 'DELETE' });
+}
+
+// A labware rack with its own barcode. Its tray is stored like an item with the rack's barcode,
+// but only in a Labware cell; dock and undock move it to the cherry picker's shelf and back.
+export interface CherryPickerRack {
+	barcode: string;
+	labware: string;
+	// rows A, B, ... each holding columns 1, 2, ...: 1 occupied, 0 empty
+	occupancy_grid: number[][];
+	// the Labware cell its tray is stored in; null when not stored
+	home: CellLocation | null;
+	// docking, docked, undocking or transfer_failed while away for the cherry picker; null when not
+	dock_status: string | null;
+	// the cherry picker slot its tray is docked under, or moving to or from
+	docked_slot_id: number | null;
+}
+
+export interface CherryPickerRacks {
+	racks: CherryPickerRack[];
+}
+
+export async function getCherryPickerRacks(): Promise<CherryPickerRacks> {
+	return apiFetch<CherryPickerRacks>('/cherry-picker/racks');
+}
+
+// Register a rack with every well holding a tube (filled) or every well empty.
+export async function registerCherryPickerRack(
+	barcode: string,
+	labware: string,
+	filled: boolean
+): Promise<CherryPickerRacks> {
+	return apiFetch<CherryPickerRacks>('/cherry-picker/racks', {
+		method: 'POST',
+		headers: { 'Content-Type': 'application/json' },
+		body: JSON.stringify({ barcode, labware, filled })
+	});
+}
+
+export async function deleteCherryPickerRack(barcode: string): Promise<CherryPickerRacks> {
+	return apiFetch<CherryPickerRacks>(`/cherry-picker/racks/${encodeURIComponent(barcode)}`, { method: 'DELETE' });
+}
+
+// Queue the robot to store the rack's tray from the IO box: the server sends it to the first
+// free Labware cell.
+export async function storeCherryPickerRack(barcode: string): Promise<RobotCommandReceipt> {
+	return apiFetch<RobotCommandReceipt>('/robot/commands', {
+		method: 'POST',
+		headers: { 'Content-Type': 'application/json' },
+		body: JSON.stringify({ command: 'store_item', item: { barcode } })
+	});
+}
+
+// Queue the robot to bring the rack's tray from its Labware cell to the IO box.
+export async function retrieveCherryPickerRack(home: CellLocation): Promise<RobotCommandReceipt> {
+	return apiFetch<RobotCommandReceipt>('/robot/commands', {
+		method: 'POST',
+		headers: { 'Content-Type': 'application/json' },
+		body: JSON.stringify({
+			command: 'retrieve_item',
+			location: { side: home.side, shelf_idx: home.shelf_idx, cell_idx: home.cell_idx }
+		})
+	});
+}
+
+// A queued robot command's lifecycle; result is null until it ends, and a failed one carries the
+// operator sentence in result.error.
+export interface RobotCommandState {
+	command_id: string;
+	status: 'queued' | 'running' | 'succeeded' | 'failed';
+	result: { message?: string; error?: string; code?: string } | null;
+}
+
+export async function getRobotCommand(commandId: string): Promise<RobotCommandState> {
+	return apiFetch<RobotCommandState>(`/robot/commands/${encodeURIComponent(commandId)}`);
+}
+
+// Queue the robot to carry the rack's tray from its Labware cell to the cell under the slot.
+export async function dockCherryPickerRack(barcode: string, slotId: number): Promise<CherryPickerRacks> {
+	return apiFetch<CherryPickerRacks>(`/cherry-picker/racks/${encodeURIComponent(barcode)}/dock`, {
+		method: 'POST',
+		headers: { 'Content-Type': 'application/json' },
+		body: JSON.stringify({ slot_id: slotId })
+	});
+}
+
+// Queue the robot to carry the rack's docked tray back to its Labware cell.
+export async function undockCherryPickerRack(barcode: string): Promise<CherryPickerRacks> {
+	return apiFetch<CherryPickerRacks>(`/cherry-picker/racks/${encodeURIComponent(barcode)}/undock`, {
+		method: 'POST'
+	});
+}
+
+// Record that a person put the rack's tray back in its Labware cell after a dock or undock
+// that failed or never finished.
+export async function putCherryPickerRackHome(barcode: string): Promise<CherryPickerRacks> {
+	return apiFetch<CherryPickerRacks>(`/cherry-picker/racks/${encodeURIComponent(barcode)}/put-home`, {
+		method: 'POST'
+	});
+}
+
+// The cherry picker laser's distance now, or why there is none.
+export interface CherryPickerLaser {
+	enabled: boolean;
+	// the config turns the laser on
+	fitted: boolean;
+	// a cherry picker motion runs, so the laser was not read
+	busy: boolean;
+	connected: boolean;
+	distance_mm: number | null;
+	// a real return, within the laser's range
+	in_range: boolean;
+}
+
+export async function getCherryPickerLaser(): Promise<CherryPickerLaser> {
+	return apiFetch<CherryPickerLaser>('/cherry-picker/laser');
+}
+
+// Place the laser at an X, Y, Z offset in the gantry's frame, entered by hand in place of a
+// measured calibration, and save it.
+export async function setCherryPickerLaserOffset(offset: {
+	x_mm: number;
+	y_mm: number;
+	z_mm: number;
+}): Promise<CherryPickerLaserCalibration> {
+	return apiFetch<CherryPickerLaserCalibration>('/cherry-picker/laser-calibration/offset', {
+		method: 'POST',
+		headers: { 'Content-Type': 'application/json' },
+		body: JSON.stringify(offset)
 	});
 }
 
@@ -1598,15 +2243,20 @@ export async function moveIOBoxDoor(
 	position: 'close' | 'open',
 	close: number,
 	open: number
-): Promise<{ success: boolean; position: 'close' | 'open'; position_mm: number }> {
-	return apiFetch<{ success: boolean; position: 'close' | 'open'; position_mm: number }>(
-		'/calibration/iobox/door/move',
-		{
-			method: 'POST',
-			headers: { 'Content-Type': 'application/json' },
-			body: JSON.stringify({ position, close, open })
-		}
-	);
+): Promise<{
+	success: boolean;
+	position: 'close' | 'open';
+	position_mm: number;
+}> {
+	return apiFetch<{
+		success: boolean;
+		position: 'close' | 'open';
+		position_mm: number;
+	}>('/calibration/iobox/door/move', {
+		method: 'POST',
+		headers: { 'Content-Type': 'application/json' },
+		body: JSON.stringify({ position, close, open })
+	});
 }
 
 export async function saveIOBoxDoorPosition(

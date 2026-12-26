@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { homeMotor, homeRobot } from '$lib/api';
+	import { getCherryPickerHoming, homeCherryPickerMotor, homeMotor, homeRobot, type CherryPickerMotorName } from '$lib/api';
 	import { orderForHoming } from '$lib/motor-order';
 	import { robotInit, robotStatus } from '$lib/stores';
 	import { createToastSource, postToast, type ToastAction } from '$lib/toasts';
@@ -8,8 +8,14 @@
 	// The global /robot/status stream is the single source of truth: a motor
 	// crash publishes a snapshot with needs_home + needs_home_axes immediately,
 	// and a successful home clears the flag and republishes.
-	const needsHome = $derived($robotStatus?.needs_home === true);
-	const motors = $derived(needsHome ? orderForHoming($robotStatus?.needs_home_axes ?? []) : []);
+	const robotNeedsHome = $derived($robotStatus?.needs_home === true);
+	const robotMotors = $derived(robotNeedsHome ? ($robotStatus?.needs_home_axes ?? []) : []);
+	// The cherry picker's unhomed motors join the list. They stay out of needs_home_axes, which
+	// the worker's recovery reads as LB4A axes; the cherry picker reports its own.
+	const CHERRY_PICKER_POLL_MS = 3000;
+	let cherryPickerUnhomed = $state<string[]>([]);
+	const needsHome = $derived(robotNeedsHome || cherryPickerUnhomed.length > 0);
+	const motors = $derived(orderForHoming([...robotMotors, ...cherryPickerUnhomed]));
 	const reason = $derived($robotStatus?.needs_home_reason ?? '');
 	const motorsKey = $derived(motors.length > 0 ? motors.join(':') : `reason:${reason}`);
 	const message = $derived(motors.length === 1 ? t('A motor needs homing.') : t('Motors need homing.'));
@@ -74,8 +80,67 @@
 	const isRobotHoming = $derived($robotStatus != null && (isHomeCommand || trackerHoming.length > 0));
 	const isHoming = $derived(isQueueBusy || isCommandRequested || isRobotHoming);
 
+	const CHERRY_PICKER_LABELS: Record<string, string> = {
+		cp_x: 'cherry picker X',
+		cp_y: 'cherry picker Y',
+		cp_z: 'cherry picker Z',
+		cp_tube_gripper: 'cherry picker tube gripper'
+	};
+
+	function isCherryPickerMotor(motor: string): boolean {
+		return motor in CHERRY_PICKER_LABELS;
+	}
+
 	function motorLabel(motor: string): string {
-		return motor.replace(/_/g, ' ');
+		const cherryPicker = CHERRY_PICKER_LABELS[motor];
+		return cherryPicker === undefined ? motor.replace(/_/g, ' ') : t(cherryPicker);
+	}
+
+	// Read from the motors' homed flags in memory, so polling puts nothing on the bus. A failed
+	// read keeps the last list: a blip must not make the prompt flicker.
+	async function refreshCherryPicker(): Promise<void> {
+		try {
+			const result = await getCherryPickerHoming();
+			cherryPickerUnhomed = result.enabled === true ? result.unhomed : [];
+		} catch {
+			// the robot status stream reports an unreachable API
+		}
+	}
+
+	// Only while the status stream is live: the API is up and the session signed in, so a poll
+	// never sets off a sign-in or a session-expired toast.
+	const isStatusLive = $derived($robotStatus != null);
+	$effect(() => {
+		if (isStatusLive === false) {
+			return;
+		}
+		let isActive = true;
+		let timer: ReturnType<typeof setTimeout> | null = null;
+		async function poll(): Promise<void> {
+			await refreshCherryPicker();
+			if (isActive === true) {
+				timer = setTimeout(poll, CHERRY_PICKER_POLL_MS);
+			}
+		}
+		void poll();
+		return () => {
+			isActive = false;
+			if (timer !== null) {
+				clearTimeout(timer);
+			}
+		};
+	});
+
+	async function homeOne(motor: string): Promise<{ success: boolean }> {
+		if (isCherryPickerMotor(motor) === false) {
+			return homeMotor(motor);
+		}
+		try {
+			return await homeCherryPickerMotor(motor as CherryPickerMotorName);
+		} finally {
+			// the prompt drops the motor now, not at the next poll
+			await refreshCherryPicker();
+		}
 	}
 
 	function progressMessage(): string {
@@ -120,7 +185,7 @@
 			homingMotor = next;
 			let failure: string | null = null;
 			try {
-				const result = await homeMotor(next);
+				const result = await homeOne(next);
 				if (result?.success !== true) {
 					failure = '';
 				}
@@ -164,7 +229,8 @@
 	function toastActions(): ToastAction[] {
 		const bulkLabel = hasFailed ? t('retry') : t('home all');
 
-		if (motors.length === 0) {
+		// The robot needs a full home with no axes named; that home takes the cherry picker too.
+		if (robotNeedsHome === true && robotMotors.length === 0) {
 			return [{ label: bulkLabel, onClick: () => didHomeRobot() }];
 		}
 
