@@ -11,10 +11,12 @@ from openshelf_os.robot.worker import RobotWorker
 from openshelf_os_server.core.event_log import append_robot_event
 from openshelf_os_server.core.mass import apply_cycle_mass
 from openshelf_os_server.core.storage import StorageService
+from openshelf_os_server.core.storage_layout import StorageLayoutService
 from openshelf_os_server.core.bin_storage import BinStorageService, RobotEventPublisher
 from openshelf_os_server.core.import_jobs import notify_command_result
 from openshelf_os_server.database.models import Telemetry
 from openshelf_os_server.database.session import AsyncSessionLocal
+from openshelf_os_server.middleware.inventory_events import publish_inventory_changed
 
 logger = logging.getLogger(__name__)
 EVENT_DRAIN_TIMEOUT_S = 5.0
@@ -93,6 +95,9 @@ async def _apply_robot_event(
     payload: dict[str, Any], worker: Optional[RobotEventPublisher] = None
 ) -> None:
     active_worker = worker or robot_core.robot_worker
+    if await _apply_tray_move_event(payload):
+        await _refresh_status_after_commit(active_worker)
+        return
     if active_worker is not None and await _apply_bin_workflow_event(payload, active_worker):
         return
 
@@ -101,6 +106,22 @@ async def _apply_robot_event(
         await _apply_retrieve_item(payload, active_worker)
     elif command == "store_item":
         await _apply_store_item(payload, active_worker)
+
+
+async def _apply_tray_move_event(payload: dict[str, Any]) -> bool:
+    """Whether the event ended the move of a whole single-item tray, which is neither a bin nor an item."""
+    if payload.get("command") not in {"store_item", "retrieve_item"}:
+        return False
+    if payload.get("message") not in {"success", "failed"}:
+        return False
+    async with AsyncSessionLocal() as session:
+        if await StorageLayoutService(session).handle_robot_result(payload) is False:
+            return False
+    if payload.get("message") == "success":
+        await flush_telemetry(is_cycle=payload.get("command") == "store_item")
+    # The robot result is internal, so open inventory views only learn of the move from this.
+    await publish_inventory_changed()
+    return True
 
 
 async def _apply_bin_workflow_event(

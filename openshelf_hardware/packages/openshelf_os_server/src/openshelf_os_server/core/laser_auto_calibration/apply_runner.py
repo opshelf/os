@@ -12,12 +12,15 @@ from openshelf_os.config.laser_scan import (
     LaserScanXYOffsetConfig,
     LaserScanZOffsetModelConfig,
 )
+from openshelf_os.laser_calibration import tray_dimensions
+from openshelf_os_server.core.cell_states import cell_states, mark_positions_current
 from openshelf_os_server.core.storage import StorageService
 from openshelf_os_server.database.models import (
     Item,
     ItemLocation,
     StorageBin,
     StorageBinItem,
+    StorageCellState,
 )
 from openshelf_os_server.database.session import AsyncSessionLocal
 from sqlalchemy import delete, select, update
@@ -53,6 +56,19 @@ async def _kept_cells(side: StorageModuleSide) -> frozenset[tuple[int, int]]:
     )
 
 
+async def _side_has_records(side: StorageModuleSide) -> bool:
+    """Whether the side records something: an item location, an active bin, or a bin still in
+    the config (its database row may not exist yet)."""
+    if await _hidden_cells(side):
+        return True
+
+    storage_settings = getattr(get_root_config(), "storage", None)
+
+    return storage_settings is not None and any(
+        entry.home_location.side == side.value for entry in storage_settings.bins
+    )
+
+
 class _SideNotApplicable(Exception):
     """Planning refused one side's scan (no opening, no tray face); never raised by tool motion."""
 
@@ -64,6 +80,8 @@ class _ClearedInventory:
     item_locations: list[dict[str, Any]] = dataclasses.field(default_factory=list)
     # (bin row id, its members) for every active bin homed on the side
     bins: list[tuple[int, list[dict[str, Any]]]] = dataclasses.field(default_factory=list)
+    # Notes and blocks are kept per cell index, which the new layout gives to other cells.
+    cell_states: list[dict[str, Any]] = dataclasses.field(default_factory=list)
 
 
 async def _clear_side_inventory(
@@ -122,7 +140,22 @@ async def _clear_side_inventory(
                 }
             )
 
-        if record["item_locations"] or record["bins"]:
+        for (cell_side, shelf_idx, cell_idx), row in (await cell_states(session)).items():
+            if cell_side == side.value:
+                cleared.cell_states.append(
+                    {
+                        "side": cell_side,
+                        "shelf_idx": shelf_idx,
+                        "cell_idx": cell_idx,
+                        "note": row.note,
+                        "block": row.block,
+                        "position_stale": row.position_stale,
+                        "expected_shift_mm": row.expected_shift_mm,
+                    }
+                )
+        record["cell_states"] = cleared.cell_states
+
+        if record["item_locations"] or record["bins"] or record["cell_states"]:
             timestamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
             path = Path(_build_default_scans_dir()) / DEBUG_DIR_NAME / f"cleared-inventory-{timestamp}.json"
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -130,6 +163,7 @@ async def _clear_side_inventory(
             laser_module.print_status(f"layout_changed side={side.value} inventory_record={path}")
 
         await session.execute(delete(ItemLocation).where(ItemLocation.side == side.value))
+        await session.execute(delete(StorageCellState).where(StorageCellState.side == side.value))
 
         for bin_id, _ in cleared.bins:
             await session.execute(delete(StorageBinItem).where(StorageBinItem.bin_id == bin_id))
@@ -156,6 +190,12 @@ async def _restore_side_inventory(cleared: _ClearedInventory) -> None:
             for row in cleared.item_locations
             if (row["side"], row["shelf_idx"], row["cell_idx"]) not in present_cells
         )
+        present_states = await cell_states(session)
+        session.add_all(
+            StorageCellState(**row)
+            for row in cleared.cell_states
+            if (row["side"], row["shelf_idx"], row["cell_idx"]) not in present_states
+        )
         present_items = set((await session.execute(select(StorageBinItem.item_id))).scalars().all())
 
         for bin_id, members in cleared.bins:
@@ -172,10 +212,10 @@ async def _sync_reserved_bin_homes(worker: RobotWorker) -> None:
     if robot is None or not hasattr(robot, "set_reserved_cell_locations"):
         return
 
-    from openshelf_os_server.core.bin_storage import reserved_bin_locations  # noqa: PLC0415 (imports this package)
+    from openshelf_os_server.core.bin_storage import sync_robot_cell_locations  # noqa: PLC0415 (imports this package)
 
     async with AsyncSessionLocal() as session:
-        robot.set_reserved_cell_locations(await reserved_bin_locations(session))
+        await sync_robot_cell_locations(session, robot)
 
 
 def _get_x_axis_limit_mm(worker: RobotWorker) -> float | None:
@@ -330,6 +370,35 @@ def _keep_rescanned_sizes(before: list[Any], after: list[Any], hidden: set[int])
     return True
 
 
+def _max_shift_mm(before: list[Any], after: list[Any]) -> float:
+    points = {int(cell.cell_idx): cell.calibration_point for cell in after}
+    return max(
+        (
+            math.hypot(
+                float(cell.calibration_point.x) - float(points[int(cell.cell_idx)].x),
+                float(cell.calibration_point.y) - float(points[int(cell.cell_idx)].y),
+            )
+            for cell in before
+            if int(cell.cell_idx) in points
+        ),
+        default=0.0,
+    )
+
+
+async def _expected_shift_mm(side: StorageModuleSide, shelf_idx: int) -> float:
+    """How far size changes declared since the last calibration may have moved this shelf's trays."""
+    async with AsyncSessionLocal() as session:
+        states = await cell_states(session)
+    return max(
+        (
+            float(row.expected_shift_mm)
+            for (cell_side, shelf, _), row in states.items()
+            if cell_side == side.value and shelf == int(shelf_idx)
+        ),
+        default=0.0,
+    )
+
+
 def _shelf_cell_points(grid: Any, side: StorageModuleSide, shelf_idx: int) -> dict[int, Any]:
     return {
         int(cell.cell_idx): dataclasses.replace(cell.calibration_point)
@@ -421,6 +490,12 @@ def _report_unmeasured_shelves(
 
 class ApplyRunnerMixin:
     _change_report_sides: list[Any]
+
+    async def _reject_rescan(self, **result: Any) -> None:
+        """End an all-or-nothing run before anything is saved; the snapshot says why."""
+        rescan = LaserAutoCalibrationRescan(accepted=False, **result)
+        await self._update_snapshot(rescan=rescan)
+        raise ValueError(f"the scan does not match the stored cells: {rescan.model_dump()}")
 
     async def _resolve_z_delta_model(
         self,
@@ -742,7 +817,7 @@ class ApplyRunnerMixin:
             except Exception:
                 logger.error("laser_auto_calibration_grid_rollback_failed", exc_info=True)
 
-            if cleared.item_locations or cleared.bins:
+            if cleared.item_locations or cleared.bins or cleared.cell_states:
                 try:
                     await _restore_side_inventory(cleared)
                     await _sync_reserved_bin_homes(worker)
@@ -771,6 +846,70 @@ class ApplyRunnerMixin:
             change_report=LaserAutoCalibrationChangeReport(sides=list(self._change_report_sides))
         )
 
+    async def _measure_tray_dimensions(
+        self,
+        side: StorageModuleSide,
+        analysis: Any,
+        shelves: list[Any],
+        shelf_map: dict[int, int],
+        *,
+        measure_height: bool,
+    ) -> list[tray_dimensions.TrayDimensionsRow]:
+        """Write measured tray dims into `shelves` (not yet saved) and return the rows.
+
+        Runs before the caller saves, so the dims share that save and its rollback. A failure
+        only costs the dims: the calibration itself goes on. On a side with records, cells without a
+        complete size are kept as they are.
+        """
+        scan_config = get_root_config().robot.grid.scan
+
+        if scan_config.tray_dimensions_enabled is not True:
+            return []
+
+        stored = [[cell.dimensions for cell in shelf.cells] for shelf in shelves]
+        try:
+            # Decided before the commit deletes the records. A tray may still hold an item the
+            # records place elsewhere, so a side with records sizes only already sized cells.
+            skip_unsized = await _side_has_records(side)
+            measurements = tray_dimensions.measure_side_from_run(analysis, measure_height=measure_height)
+            return tray_dimensions.apply_measurements(
+                side=side,
+                shelves=shelves,
+                measurements=measurements,
+                shelf_map=shelf_map,
+                write_length=scan_config.tray_depth_write_enabled is True,
+                skip_unsized=skip_unsized,
+            )
+        except Exception as exc:
+            # All or nothing: a half-written side would be committed with the calibration.
+            for shelf, dimensions in zip(shelves, stored, strict=True):
+                for cell, cell_dimensions in zip(shelf.cells, dimensions, strict=True):
+                    cell.dimensions = cell_dimensions
+            logger.warning("laser_auto_calibration_tray_dimensions_failed", extra={"side": side.value}, exc_info=exc)
+            laser_module.print_status(f"tray_dimensions side={side.value} failed")
+            return []
+
+    async def _record_tray_dimensions(self, analysis: Any, rows: list[tray_dimensions.TrayDimensionsRow]) -> None:
+        """List committed rows in the snapshot (both sides) and next to the side's run metadata.
+
+        Runs after the side's commit: a failure here is logged and never stops the next side.
+        """
+        if not rows:
+            return
+
+        self._tray_dimension_rows = [*getattr(self, "_tray_dimension_rows", []), *rows]
+        try:
+            for row in rows:
+                laser_module.print_status(
+                    f"tray_dimensions side={row.side.value} shelf={row.shelf_idx} width={row.width_mm} "
+                    f"height={row.height_mm} length={row.length_mm} step={row.step_mm} "
+                    f"applied={','.join(row.applied) or 'none'} flags={','.join(row.flags) or 'none'}"
+                )
+            await self._update_snapshot(tray_dimensions=list(self._tray_dimension_rows))
+            tray_dimensions.write_rows(Path(analysis.metadata_path).parent, rows)
+        except Exception as exc:
+            logger.warning("laser_auto_calibration_tray_dimensions_record_failed", exc_info=exc)
+
     async def _persist_completed_results(
         self,
         worker: RobotWorker,
@@ -787,6 +926,7 @@ class ApplyRunnerMixin:
             current_stage="apply",
         )
         self._change_report_sides = []
+        self._tray_dimension_rows = []
         failures: list[tuple[StorageModuleSide, _SideNotApplicable]] = []
 
         for completed_result in completed_results:
@@ -801,7 +941,21 @@ class ApplyRunnerMixin:
                 failures.append((completed_result.side, exc))
                 continue
 
+            rows = await self._measure_tray_dimensions(
+                completed_result.side,
+                completed_result.analysis,
+                plan.shelves,
+                # Each detected shelf pairs with one grid shelf, so all its cells map to the same one.
+                {analysis_shelf: grid_shelf for (analysis_shelf, _), (grid_shelf, _) in plan.match.key_map.items()},
+                measure_height=True,
+            )
             await self._commit_side_plan(worker, plan)
+            await self._record_tray_dimensions(completed_result.analysis, rows)
+
+        # The kiosk reads cells from the status stream, which publishes only on commands and
+        # safety changes; without this a connected kiosk keeps the old sizes.
+        if any(row.applied for row in self._tray_dimension_rows):
+            await worker.get_status_snapshot(force_refresh=True)
 
         if failures:
             side, exc = failures[0]
@@ -813,6 +967,9 @@ class ApplyRunnerMixin:
         side: StorageModuleSide,
         analysis: Any,
         shelf_idx: int,
+        *,
+        expect_all: bool = False,
+        trays_returned: bool = False,
     ) -> None:
         await self._update_snapshot(
             state="applying",
@@ -824,6 +981,13 @@ class ApplyRunnerMixin:
         grid = laser_module.load_grid(grid_path)
         points_before = _shelf_cell_points(grid, side, shelf_idx)
         cells_before = [cell.model_copy(deep=True) for cell in _shelf_cells(grid, side, shelf_idx)]
+        found = sum(len(shelf.cells) for shelf in analysis.shelves)
+        expected = len(cells_before)
+
+        # Before the grip edge sweep: it would reach for trays that are not where they seem.
+        if expect_all is True and found != expected:
+            await self._reject_rescan(found=found, expected=expected, reason="count_mismatch")
+
         _clear_hand_set(grid, side, shelf_idx)
         # The side's constants are applied as they are; a rescan never learns or saves them.
         apply_config = _rescan_config(
@@ -839,7 +1003,7 @@ class ApplyRunnerMixin:
         )
 
         reach_geometry = await _live_side_geometry(worker, apply_config.robot.grid.scan, side)
-        laser_module.apply_single_shelf_analysis(
+        rescanned = laser_module.apply_single_shelf_analysis(
             analysis=analysis,
             grid=grid,
             grid_path=grid_path,
@@ -855,13 +1019,55 @@ class ApplyRunnerMixin:
             z_captured_stage_mm=None if z_delta_model is None else reach_geometry.stage_extension_mm,
         )
 
-        rescanned = laser_module.load_grid(grid_path)
-        hidden = {cell_idx for _, shelf, cell_idx in await _hidden_cells(side) if shelf == int(shelf_idx)}
-        layout_kept = _keep_rescanned_sizes(cells_before, _shelf_cells(rescanned, side, shelf_idx), hidden)
+        cells_after = _shelf_cells(rescanned, side, shelf_idx)
+        max_shift_mm = _max_shift_mm(cells_before, cells_after)
 
-        if layout_kept is True:
-            rescanned.save()
+        rows: list[tray_dimensions.TrayDimensionsRow] = []
 
+        if expect_all is True:
+            limit_mm = laser_module.GRID_MATCH_CELL_WINDOW_MM + await _expected_shift_mm(side, shelf_idx)
+            if max_shift_mm > limit_mm:
+                await self._reject_rescan(
+                    found=found, expected=expected, max_shift_mm=max_shift_mm, reason="moved_too_far"
+                )
+            # Every tray is accounted for, so each keeps its declared size however far it moved.
+            sizes = {int(cell.cell_idx): cell.dimensions for cell in cells_before}
+            for cell in cells_after:
+                cell.dimensions = sizes[int(cell.cell_idx)].model_copy(deep=True)
+            layout_kept = True
+        else:
+            hidden = {cell_idx for _, shelf, cell_idx in await _hidden_cells(side) if shelf == int(shelf_idx)}
+            layout_kept = _keep_rescanned_sizes(cells_before, cells_after, hidden)
+            # A shelf run flies no scout line, so it measures width and length only.
+            self._tray_dimension_rows = []
+            rows = await self._measure_tray_dimensions(
+                side,
+                analysis,
+                list(rescanned.get_side(side)),
+                {int(shelf.shelf_idx): int(shelf_idx) for shelf in analysis.shelves},
+                measure_height=False,
+            )
+
+        rescanned.save()
+        # First, so that a failure leaves the shelf blocked rather than in use at its old positions.
+        await _install_applied_grid(worker, grid_path)
+
+        if found == expected:
+            if trays_returned is True:
+                from openshelf_os_server.core.storage_layout import record_trays_found  # noqa: PLC0415 (imports this package)
+
+                await record_trays_found(side.value, int(shelf_idx))
+            async with AsyncSessionLocal() as session:
+                await mark_positions_current(
+                    session, [(side.value, int(shelf_idx), int(cell.cell_idx)) for cell in cells_after]
+                )
+            await _sync_reserved_bin_homes(worker)
+
+        await self._update_snapshot(
+            rescan=LaserAutoCalibrationRescan(
+                accepted=True, found=found, expected=expected, max_shift_mm=max_shift_mm
+            )
+        )
         laser_module.print_status(f"rescan_layout side={side.value} shelf={int(shelf_idx)} kept={layout_kept}")
         _report_rescan_deltas(
             side=side,
@@ -869,7 +1075,9 @@ class ApplyRunnerMixin:
             before=points_before,
             after=_shelf_cell_points(rescanned, side, shelf_idx),
         )
-        await _install_applied_grid(worker, grid_path)
+        await self._record_tray_dimensions(analysis, rows)
+        if any(row.applied for row in rows):
+            await worker.get_status_snapshot(force_refresh=True)
 
     async def _persist_single_cell_result(
         self,
@@ -878,6 +1086,9 @@ class ApplyRunnerMixin:
         analysis: Any,
         target: laser_module.SingleCellRescanTarget,
         candidate: laser_module.GapCandidateRegion,
+        *,
+        expect_all: bool = False,
+        trays_returned: bool = False,
     ) -> None:
         await self._update_snapshot(
             state="applying",
@@ -916,9 +1127,24 @@ class ApplyRunnerMixin:
             cell for cell in _shelf_cells(grid, side, target.shelf_idx) if int(cell.cell_idx) == int(target.cell_idx)
         ]
 
+        max_shift_mm = _max_shift_mm(cells_before, rescanned)
+
+        if expect_all is True and max_shift_mm > laser_module.GRID_MATCH_CELL_WINDOW_MM:
+            await self._reject_rescan(found=1, expected=1, max_shift_mm=max_shift_mm, reason="moved_too_far")
+
         # One cell that stayed within the margin keeps its size.
-        if _keep_rescanned_sizes(cells_before, rescanned, set()) is True and rescanned:
-            grid.save()
+        _keep_rescanned_sizes(cells_before, rescanned, set())
+        grid.save()
+        # First, so that a failure leaves the cell blocked rather than in use at its old position.
+        await _install_applied_grid(worker, grid_path)
+        if trays_returned is True:
+            from openshelf_os_server.core.storage_layout import record_trays_found  # noqa: PLC0415 (imports this package)
+
+            await record_trays_found(side.value, int(target.shelf_idx), int(target.cell_idx))
+            await _sync_reserved_bin_homes(worker)
+        await self._update_snapshot(
+            rescan=LaserAutoCalibrationRescan(accepted=True, found=1, expected=1, max_shift_mm=max_shift_mm)
+        )
 
         _report_rescan_deltas(
             side=side,
@@ -926,4 +1152,3 @@ class ApplyRunnerMixin:
             before=points_before,
             after=_shelf_cell_points(grid, side, target.shelf_idx),
         )
-        await _install_applied_grid(worker, grid_path)

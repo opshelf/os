@@ -3,11 +3,14 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Set
 from pathlib import Path
 
 from openshelf_os.common import AxisCoordinate
 from openshelf_os.storage import CellStatus, StorageModuleCellLocation
+
+from openshelf_os_server.core.cell_states import ungrippable_cell_locations
+from openshelf_os_server.database.session import AsyncSessionLocal
 
 from .models import *
 
@@ -46,9 +49,11 @@ async def calibrate_gripper_open_position(
     """
     tool = worker._robot._tool
     grid = worker._robot._grid
+    async with AsyncSessionLocal() as session:
+        excluded = await ungrippable_cell_locations(session)
     previous = int(tool._gs.open_position)
     result = LaserAutoCalibrationGripperResult(previous_open_position=previous)
-    measured = await _measure_sides(tool, grid, sides, result, should_abort)
+    measured = await _measure_sides(tool, grid, sides, result, should_abort, excluded)
     open_position = None
 
     if len(measured) > 0:
@@ -57,7 +62,7 @@ async def calibrate_gripper_open_position(
         unmeasured = [
             _side_to_short_name(side)
             for side in (StorageModuleSide.FRONT, StorageModuleSide.BACK)
-            if side not in measured_sides and gripper_probe_cell(grid, side) is not None
+            if side not in measured_sides and gripper_probe_cell(grid, side, excluded) is not None
         ]
 
         if unmeasured and open_position >= previous:
@@ -114,11 +119,13 @@ async def calibrate_gripper_open_position(
     return result
 
 
-def gripper_probe_cell(grid, side: StorageModuleSide) -> tuple[int, Any] | None:
+def gripper_probe_cell(
+    grid, side: StorageModuleSide, excluded: Set[tuple[str, int, int]] = frozenset()
+) -> tuple[int, Any] | None:
     """The side's lowest shelf's leftmost calibrated cell with a tray in it, or None.
 
     An empty tray is preferred; a tray holding an item presents the same hole, but a multi-item
-    bin may not give a steady grip.
+    bin may not give a steady grip. `excluded` holds the cells with no tray or a stale position.
     """
     if grid is None:
         return None
@@ -128,6 +135,7 @@ def gripper_probe_cell(grid, side: StorageModuleSide) -> tuple[int, Any] | None:
         for shelf in grid.get_side(side)
         for cell in shelf.cells
         if cell.status in (CellStatus.AVAILABLE, CellStatus.OCCUPIED)
+        and (side.value, int(shelf.shelf_idx), int(cell.cell_idx)) not in excluded
         and cell.calibration_point is not None
         and (float(cell.calibration_point.x), float(cell.calibration_point.y)) != (0.0, 0.0)
     ]
@@ -146,12 +154,13 @@ async def _measure_sides(
     sides: list[StorageModuleSide],
     result: LaserAutoCalibrationGripperResult,
     should_abort: Callable[[], bool] | None,
+    excluded: Set[tuple[str, int, int]] = frozenset(),
 ) -> list[tuple[LaserAutoCalibrationGripperSample, AxisCoordinate]]:
     measured: list[tuple[LaserAutoCalibrationGripperSample, AxisCoordinate]] = []
 
     for side in sides:
         side_name = _side_to_short_name(side)
-        probe = gripper_probe_cell(grid, side)
+        probe = gripper_probe_cell(grid, side, excluded)
 
         if probe is None:
             result.skipped.append(f"{side_name}: no calibrated cell with a tray")

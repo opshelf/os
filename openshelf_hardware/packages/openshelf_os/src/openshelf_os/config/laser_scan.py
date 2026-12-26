@@ -156,6 +156,12 @@ class LaserScanConfig(BaseModel):
     z_stall_anchor_enabled: bool = False
     z_stall_manual_agreement_mm: float = Field(1.0, gt=0)
 
+    # Tray dimensions per shelf from the lines a full calibration flies (lb4/lb4a shelves and the
+    # LB4 tray template only). Width and height are written when enabled; length only with the
+    # second switch, once the machine family passed the workshop check. Off: listed, not written.
+    tray_dimensions_enabled: bool = False
+    tray_depth_write_enabled: bool = False
+
     front_bounds_x_min_mm: float = 0.0
     front_bounds_x_max_mm: float = 950.0
     front_bounds_y_min_mm: float = 0.0

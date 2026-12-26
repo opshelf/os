@@ -12,11 +12,16 @@ from typing import Any
 
 from sqlalchemy import delete, func, select
 
+import openshelf_os.common as common
 from openshelf_os.config.motor_models import MotorName
-from openshelf_os_server.core.bin_storage import reserved_bin_locations
+from openshelf_os.faults import FAULT_MESSAGES
+from openshelf_os.storage import Cell, CellItem, CellStatus, Dimensions, Shelf, StorageGrid, StorageModuleCellLocation
+from openshelf_os_server.core.bin_storage import unavailable_cell_locations
+from openshelf_os_server.core.cell_states import OUT_OF_SERVICE, grid_cells, stale_cell_locations, storage_grid
 from openshelf_os_server.core.command_lifecycle import ensure_target_not_in_flight
 from openshelf_os_server.utils.audit_constants import record_enqueued_command
 from openshelf_os_server.core.event_log import append_robot_event
+from openshelf_os_server.core.occupancy_cache import get_occupied_cells
 from openshelf_os_server.database.models import (
 	Item,
 	ItemLocation,
@@ -24,6 +29,7 @@ from openshelf_os_server.database.models import (
 	StorageBinWorkflow,
 )
 from openshelf_os_server.database.session import AsyncSessionLocal
+from openshelf_os_server.settings import get_config_path, get_root_config
 
 logger = logging.getLogger(__name__)
 
@@ -60,17 +66,62 @@ def _deterministic_weight(barcode: str) -> float:
 	return float(100 + int.from_bytes(digest[:2], "big") % 4901)
 
 
-def mock_cell_fits(dimensions: dict[str, Any]) -> bool:
+def _new_grid_path() -> str:
+	"""Where a simulated grid is saved on its first edit; empty when a file there must stay as it is."""
 	try:
-		return all(
-			0 < float(dimensions[key]) <= MOCK_CELL_DIMENSIONS[key]
-			for key in ("width", "height", "length")
-		)
+		path = common.resolve_grid_path(get_root_config(), get_config_path())
+	except Exception:
+		return ""
+	return "" if os.path.exists(path) else path
+
+
+def mock_storage_grid() -> StorageGrid:
+	"""The machine's own shelf layout, or a simulated one where no layout is set up yet."""
+	try:
+		grid = storage_grid()
+	except Exception as exc:
+		logger.debug("No storage grid file; simulating one: %s", exc)
+		filename = _new_grid_path()
+	else:
+		if grid.front_module or grid.back_module:
+			return grid
+		filename = grid.filename
+	return StorageGrid(
+		**{
+			side: [
+				Shelf(
+					shelf_idx=shelf_idx,
+					cells=[
+						Cell(
+							cell_idx=cell_idx,
+							status=CellStatus.AVAILABLE,
+							item=None,
+							calibration_point=None,
+							dimensions=Dimensions(**MOCK_CELL_DIMENSIONS),
+						)
+						for cell_idx in range(MOCK_CELLS_PER_SHELF)
+					],
+				)
+				for shelf_idx in range(MOCK_SHELVES_PER_SIDE)
+			]
+			for side in MOCK_SIDES
+		},
+		filename=filename,
+	)
+
+
+def mock_item(dimensions: Any) -> CellItem | None:
+	"""The item to test against a cell, or None when it has no usable size."""
+	try:
+		size = Dimensions(**{key: float(dimensions[key]) for key in ("width", "height", "length")})
 	except (KeyError, TypeError, ValueError):
-		return False
+		return None
+	if min(size.width, size.height, size.length) <= 0:
+		return None
+	return CellItem(dimensions=size)
 
 
-def _parse_requested_location(raw: Any) -> tuple[str, int, int] | None:
+def _parse_requested_location(raw: Any, grid: StorageGrid) -> tuple[str, int, int] | None:
 	if not isinstance(raw, dict):
 		return None
 
@@ -85,7 +136,8 @@ def _parse_requested_location(raw: Any) -> tuple[str, int, int] | None:
 		or not isinstance(cell_idx, int)
 	):
 		return None
-	if not 0 <= shelf_idx < MOCK_SHELVES_PER_SIDE or not 0 <= cell_idx < MOCK_CELLS_PER_SHELF:
+	location = StorageModuleCellLocation(side=side, shelf_idx=shelf_idx, cell_idx=cell_idx)
+	if grid.get_cell_if_present(location) is None:
 		return None
 
 	return side, shelf_idx, cell_idx
@@ -432,15 +484,16 @@ class MockRobotRuntime:
 			else:
 				dimensions = item_payload.get("dimensions")
 
-			if not isinstance(dimensions, dict) or not mock_cell_fits(dimensions):
+			grid_item = mock_item(dimensions)
+			if grid_item is None:
 				raise MockCommandExecutionError("No open cell fits this item.")
 
 			occupied_result = await session.execute(
 				select(ItemLocation.side, ItemLocation.shelf_idx, ItemLocation.cell_idx)
 			)
 			occupied = {(row.side, row.shelf_idx, row.cell_idx) for row in occupied_result}
-			occupied.update(await reserved_bin_locations(session))
-			location = self._store_location(item_payload.get("location"), occupied)
+			occupied.update(await unavailable_cell_locations(session))
+			location = self._store_location(item_payload.get("location"), occupied, grid_item)
 
 			weight = item.weight if item is not None else item_payload.get("weight")
 			if (item is not None and item.tare_weight is not None) or (item is None and item_payload.get("tare_weight") is not None):
@@ -483,20 +536,20 @@ class MockRobotRuntime:
 
 	@staticmethod
 	def _store_location(
-		requested_location: Any, occupied: set[tuple[str, int, int]]
+		requested_location: Any, occupied: set[tuple[str, int, int]], item: CellItem
 	) -> tuple[str, int, int]:
+		grid = mock_storage_grid()
 		if requested_location is not None:
-			parsed_location = _parse_requested_location(requested_location)
+			parsed_location = _parse_requested_location(requested_location, grid)
 			if parsed_location is None:
 				raise MockCommandExecutionError("Invalid location")
-			if parsed_location in occupied:
+			cell = grid_cells(grid)[parsed_location]
+			if parsed_location in occupied or cell.status in OUT_OF_SERVICE:
 				raise MockCommandExecutionError("That cell is not available.")
 			return parsed_location
-		for side in MOCK_SIDES:
-			for shelf_idx in range(MOCK_SHELVES_PER_SIDE):
-				for cell_idx in range(MOCK_CELLS_PER_SHELF):
-					if (side, shelf_idx, cell_idx) not in occupied:
-						return side, shelf_idx, cell_idx
+		for key, cell in grid_cells(grid).items():
+			if key not in occupied and cell.status not in OUT_OF_SERVICE and grid.cell_fits_item(cell, item):
+				return key
 		raise MockCommandExecutionError("No open cell fits this item.")
 
 	async def _execute_retrieve(self, command_id: str, payload: dict[str, Any]) -> dict[str, Any]:
@@ -508,6 +561,8 @@ class MockRobotRuntime:
 		cell_idx = location.get("cell_idx")
 
 		async with AsyncSessionLocal() as session:
+			if (side, shelf_idx, cell_idx) in await stale_cell_locations(session):
+				raise MockCommandExecutionError(FAULT_MESSAGES["cell_needs_recalibration"])
 			result = await session.execute(
 				select(ItemLocation, Item)
 				.join(Item, Item.id == ItemLocation.item_id)
@@ -553,10 +608,6 @@ class MockRobotRuntime:
 					.order_by(MockRobotCommand.created_at, MockRobotCommand.command_id)
 				)
 			).scalars().all()
-			occupied_rows = await session.execute(
-				select(ItemLocation.side, ItemLocation.shelf_idx, ItemLocation.cell_idx)
-			)
-			occupied = {(row.side, row.shelf_idx, row.cell_idx) for row in occupied_rows}
 			active_bin_state = (
 				await session.execute(
 					select(StorageBinWorkflow.state)
@@ -576,24 +627,28 @@ class MockRobotRuntime:
 		running = next((row for row in commands if row.status == "running"), None)
 		queued = [row for row in commands if row.status == "queued"]
 		axis = {"position": 0, "homed": 1, "hard_stopped": 0, "status_flags": {"value": 0}, "error_flags": {"value": 0}}
-		storage: dict[str, list[dict[str, Any]]] = {}
-		for side in MOCK_SIDES:
-			storage[side] = [
+		occupied = await get_occupied_cells()
+		grid = mock_storage_grid()
+		storage: dict[str, list[dict[str, Any]]] = {
+			side: [
 				{
-					"shelf_idx": shelf_idx,
+					"shelf_idx": shelf.shelf_idx,
 					"cells": [
 						{
-							"cell_idx": cell_idx,
-							"status": "occupied" if (side, shelf_idx, cell_idx) in occupied else "available",
+							"cell_idx": cell.cell_idx,
+							"status": "occupied" if (side, shelf.shelf_idx, cell.cell_idx) in occupied
+							else "available" if cell.status == CellStatus.OCCUPIED else cell.status.value,
 							"item": None,
 							"calibration_point": None,
-							"dimensions": MOCK_CELL_DIMENSIONS,
+							"dimensions": cell.dimensions.model_dump(),
 						}
-						for cell_idx in range(MOCK_CELLS_PER_SHELF)
+						for cell in shelf.cells
 					],
 				}
-				for shelf_idx in range(MOCK_SHELVES_PER_SIDE)
+				for shelf in getattr(grid, side)
 			]
+			for side in MOCK_SIDES
+		}
 
 		payload = {
 			"mode": "mock",

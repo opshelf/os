@@ -45,6 +45,7 @@ class OccupiedScale:
     """A scale that reads an occupied IO box; the worker only starts, stops and reads it."""
 
     status = ScaleStatus(occupied=True)
+    holds_tray = False
 
     async def start(self, on_change=None) -> None:
         pass

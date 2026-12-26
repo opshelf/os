@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 from enum import IntEnum
 
 from hardware import motion_log, motion_start
-from hardware.controller import SharedModbusController
+from hardware.controller import SharedModbusController, port_priority
 from hardware.exceptions import MotorError, MotorTimeoutError
 
 logger = logging.getLogger(__name__)
@@ -33,6 +33,10 @@ DEFAULT_GRIP_FORCE = 0x30
 DEFAULT_RELEASE_FORCE = 0x80
 # Control reg held at 0 before the 1 write; the hand re-activation that fixed lb4a-9 (2026-12-12) used 1 s.
 DEACTIVATE_HOLD_S = 1.0
+# Control register stops (Homwing manual 6.2.1): rACT=0 stops an activation and leaves the drive
+# unactivated; clearing rGTO alone stops a preset move and keeps the activation.
+STOP_ACTIVATION = 0x0000
+STOP_MOVE = 0x0003
 
 
 class GripObject(IntEnum):
@@ -137,6 +141,9 @@ class Servo:
         self.reteach_owed = False
         # Activation was withheld because a tray may be on the tool; only a full configure() clears it.
         self.activation_deferred = False
+        # A safety input held back or cut short the activation of a tool known empty. Until a full
+        # configure() clears it, an unactivated drive is no sign of a tray and no pick may run.
+        self.activation_held = False
         # Called when holding turns True, before the fingers move, so the fact can be made durable.
         self.on_hold: Callable[[], None] | None = None
         # Last grip command: True from an open() (fingers may hold a tray) until a completed
@@ -193,6 +200,7 @@ class Servo:
                 self.reteach_owed = reactivate is False
                 if reactivate is True:
                     self.activation_deferred = False
+                    self.activation_held = False
 
             await self._controller.write_single_register(
                 self._motor_id,
@@ -224,12 +232,45 @@ class Servo:
             self._configured = True
 
             if state.position < RELEASE_POSITION - RETRACTED_MARGIN:
-                await self.close()
+                try:
+                    await self.close()
+                except asyncio.CancelledError:
+                    await self._stop_fingers(STOP_MOVE)
+                    raise
 
             self._emit_init("ready")
+        except asyncio.CancelledError:
+            # Whichever step the cancel cut short (the activation stroke, the preset writes or the
+            # retract), the drive may be unactivated or the fingers part way out: owe the configure.
+            # Only a tool known empty makes it a safety hold; with the contents unknown or a tray
+            # possible, a hold would let may_hold_tray count the unreadable gripper as empty.
+            self.hold_activation(held=reactivate is True or self.holding is False)
+            raise
         except Exception as e:
             self._emit_init("failed", detail="configure", code="servo_config_failed")
             raise MotorError(f"Failed to configure servo: {e!s}") from e
+
+    def hold_activation(self, held: bool = True) -> None:
+        """Owe a full configure() to a tool known empty; its fingers stay where they are. held=False
+        owes it without the safety hold, for a drive cut short while a tray may be on the tool."""
+        self._configured = False
+        self.reteach_owed = True
+        if held is True:
+            self.activation_held = True
+        self._emit_init("pending")
+
+    async def _stop_fingers(self, command: int) -> None:
+        """Cancelling a finger motion only stops the polling: the drive finishes it by itself."""
+        # A safety stop goes ahead of the reads and writes queued on the shared port.
+        priority = port_priority.set(True)
+        try:
+            await self._controller.write_single_register(
+                self._motor_id, self._control_reg, command
+            )
+        except Exception as e:
+            logger.warning("gripper stop failed; the fingers may finish: %s", e, exc_info=e)
+        finally:
+            port_priority.reset(priority)
 
     async def _activate(self, reason: str, before: GripState) -> GripState:
         # An activated drive keeps its activation bit until the 0 write lands; without the hold the
@@ -239,11 +280,15 @@ class Servo:
         )
         await asyncio.sleep(DEACTIVATE_HOLD_S)
         # Activation strokes the fingers to learn their travel: a motion start.
-        async with motion_start.start_slot("gripper"):
-            await self._controller.write_single_register(
-                self._motor_id, self._control_reg, 0x1
-            )
-        await self.wait_for_activate()
+        try:
+            async with motion_start.start_slot("gripper"):
+                await self._controller.write_single_register(
+                    self._motor_id, self._control_reg, 0x1
+                )
+            await self.wait_for_activate()
+        except asyncio.CancelledError:
+            await self._stop_fingers(STOP_ACTIVATION)
+            raise
         # Finger positions are relative to the travel each activation learns.
         self.activation_count += 1
         self.activated_at = time.monotonic()

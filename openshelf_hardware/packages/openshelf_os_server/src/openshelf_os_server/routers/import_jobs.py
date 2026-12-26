@@ -16,6 +16,7 @@ from openshelf_os_server.core.bin_storage import (
     BinWorkflowConflict,
     ensure_worker_homed_for_bin_motion,
     ensure_worker_queue_empty_for_bin_start,
+    ensure_bin_in_io_box,
     is_io_box_occupied,
 )
 from openshelf_os_server.core.import_jobs import (
@@ -175,6 +176,13 @@ class PlaceInTrayRequest(BaseModel):
         min_length=1,
         max_length=255,
         description="The label scanned for the unit; replaces a generated barcode",
+    )
+
+
+class ReturnTrayRequest(BaseModel):
+    placement_confirmed: bool = Field(
+        default=False,
+        description="The operator saw the tray in the IO box; needed when the scale does not answer",
     )
 
 
@@ -509,13 +517,15 @@ async def place_import_unit_in_tray(
 )
 async def return_import_tray(
     job_id: str,
+    body: ReturnTrayRequest | None = None,
     session: AsyncSession = Depends(get_db),
     _user: User = Depends(require_permissions("storage:write")),
 ) -> dict[str, Any]:
     """Return the import tray.
 
     Ends filling and stores the tray with every item it holds. Requires the tray in the
-    IO box and an idle, homed robot. Its units become `loaded` when the return succeeds;
+    IO box and an idle, homed robot. While the scale does not answer, `placement_confirmed`
+    says that the operator saw the tray in the IO box. Its units become `loaded` when the return succeeds;
     a failed return can be retried with this call. A stopped import's tray is returned
     with the usual tray barcode scan instead.
     """
@@ -544,9 +554,7 @@ async def return_import_tray(
                 async with robot_command_enqueue_guard():
                     ensure_worker_homed_for_bin_motion(worker)
                     await ensure_worker_queue_empty_for_bin_start(worker)
-                    # A machine without a scale (None) leaves it to the operator's confirmation in the UI.
-                    if await is_io_box_occupied(worker) is False:
-                        raise BinWorkflowConflict("bin_place_for_return")
+                    await ensure_bin_in_io_box(worker, body is not None and body.placement_confirmed)
                     returning = await service.begin_tray_return(job)
                     if returning is not None:
                         try:

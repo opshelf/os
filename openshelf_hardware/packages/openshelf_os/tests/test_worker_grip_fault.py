@@ -90,7 +90,10 @@ async def test_partial_home_homes_the_io_door_after_the_tool(extra_axis, homes_d
     robot = Robot.__new__(Robot)
     order: list[str] = []
     robot._operation_context = {}
-    robot._tool = SimpleNamespace(home=AsyncMock(side_effect=lambda **_: order.append("tool")))
+    robot._tool = SimpleNamespace(
+        home=AsyncMock(side_effect=lambda **_: order.append("tool")),
+        retract_held_fingers=AsyncMock(),
+    )
     robot._io = SimpleNamespace(home_door=AsyncMock(side_effect=lambda: order.append("door")))
 
     await robot.handle_command(HomeCommand(axes=["z_axis", "stage", extra_axis]))
@@ -108,6 +111,7 @@ async def test_recover_opens_the_gripper_before_the_tool_withdraws_and_homes_onl
         may_hold_tray=AsyncMock(return_value=False),
         clear_motion_trip=lambda: None,
         retract_empty=AsyncMock(side_effect=lambda: order.append("retract")),
+        wait_until_safe=AsyncMock(),
         reactivate_gripper=AsyncMock(side_effect=lambda reason: order.append(f"activate ({reason})")),
         home=AsyncMock(side_effect=lambda **kwargs: order.append(f"home {', '.join(kwargs['axes'])}")),
     )

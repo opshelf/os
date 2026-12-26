@@ -8,6 +8,7 @@ from fastapi import HTTPException
 
 from openshelf_os.laser_calibration.scan import ScanBounds
 from openshelf_os.robot.commands import HomeCommand
+from openshelf_os_server.core import robot as robot_core
 from openshelf_os_server.core.laser_auto_calibration import LaserAutoCalibrationManager
 from openshelf_os_server.core.laser_auto_calibration.models import LaserAutoCalibrationError
 from openshelf_os_server.routers import robot as robot_router
@@ -186,7 +187,7 @@ async def test_abort_during_grip_probe_with_contact_left_flags_needs_home() -> N
 
 
 @pytest.mark.asyncio
-async def test_failed_session_keeps_the_exception_out_of_the_client_snapshot(caplog) -> None:
+async def test_failed_session_keeps_the_exception_out_of_the_client_snapshot(caplog, monkeypatch) -> None:
     """Clients get the phase and the correlation id of the log line; the exception text,
     fault context and diagnostic snapshot stay in the log and the run metadata."""
     manager = LaserAutoCalibrationManager()
@@ -196,7 +197,9 @@ async def test_failed_session_keeps_the_exception_out_of_the_client_snapshot(cap
         set_needs_home=MagicMock(),
         get_status_snapshot=AsyncMock(return_value={'port': '/dev/ttyUSB0'}),
         refresh_tray_on_tool=AsyncMock(return_value=False),
+        publish_event=AsyncMock(),
     )
+    monkeypatch.setattr(robot_core, 'robot_worker', worker)
     failure = RuntimeError('motor 3 timed out on /dev/ttyUSB0')
     failure.fault_context = {'alarm_code': 24}
 
@@ -204,6 +207,8 @@ async def test_failed_session_keeps_the_exception_out_of_the_client_snapshot(cap
         with caplog.at_level('ERROR'):
             await manager._run_session(worker, 'laser-session')
 
+    # A failed run may already have saved a side, so open screens refetch.
+    worker.publish_event.assert_awaited_once_with({'kind': 'inventory_changed'})
     snapshot = manager._snapshot
     assert snapshot.state == 'failed'
     assert snapshot.error_detail is not None

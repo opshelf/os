@@ -1,6 +1,6 @@
 import logging
 import os
-from typing import Optional
+from typing import Any, Optional
 
 import sentry_sdk
 
@@ -29,7 +29,7 @@ from openshelf_os_server.core.crash_video_recorder import (
 from openshelf_os_server.core.printer_status import PrinterStatusProbeError, probe_printer_status
 from openshelf_os_server.core.robot_events import RobotEventListener
 from openshelf_os_server.core.storage import StorageService
-from openshelf_os_server.core.bin_storage import BinStorageService, reserved_bin_locations
+from openshelf_os_server.core.bin_storage import BinStorageService, sync_robot_cell_locations
 from openshelf_os_server.core.command_lifecycle import handle_worker_lifecycle, interrupted_mid_motion
 from openshelf_os_server.core.manual_motion import get_manual_motion_operation
 from openshelf_os_server.core import tray_clear, tray_latch
@@ -124,11 +124,24 @@ def _home_on_init_enabled() -> bool:
         return True
 
 
+async def _interrupted_tray_cells(session: Any) -> list[Any]:
+    from openshelf_os_server.core.storage_layout import interrupted_tray_cells  # noqa: PLC0415 (imports this module)
+
+    return await interrupted_tray_cells(session)
+
+
+async def _is_any_tray_out() -> bool:
+    from openshelf_os_server.core.storage_layout import is_any_tray_out  # noqa: PLC0415 (imports this module)
+
+    async with AsyncSessionLocal() as session:
+        return await is_any_tray_out(session)
+
+
 async def _has_active_bin_workflow() -> bool:
     """Read recovered durable bin state before configuring hardware that may move."""
     async with AsyncSessionLocal() as session:
         bin_storage = BinStorageService(session)
-        return await bin_storage.has_unfinished_motion()
+        return await bin_storage.has_unfinished_motion() or bool(await _interrupted_tray_cells(session))
 
 
 async def _interrupted_bin_crash_reason() -> Optional[str]:
@@ -138,10 +151,12 @@ async def _interrupted_bin_crash_reason() -> Optional[str]:
     that lists these trays, and nothing else lets the operator confirm them back on their shelves.
     """
     async with AsyncSessionLocal() as session:
-        interrupted = await BinStorageService(session).crash_interrupted_workflows()
+        interrupted = await BinStorageService(session).crash_interrupted_workflows() or await _interrupted_tray_cells(
+            session
+        )
     if not interrupted:
         return None
-    return "A bin move was interrupted. Check that every bin is on its shelf before resetting."
+    return "A tray or bin move was interrupted. Check that every tray and bin is on its shelf before resetting."
 
 
 def _apply_startup_needs_home(
@@ -285,8 +300,11 @@ async def init_robot_worker() -> None:
             occupied = await storage_service.get_all_occupied_cells()
             occupied_tuples = [(side, shelf_idx, cell_idx) for side, shelf_idx, cell_idx, _ in occupied]
             robot.sync_occupied_cells(occupied_tuples)
-            robot.set_reserved_cell_locations(await reserved_bin_locations(session))
+            await sync_robot_cell_locations(session, robot)
             logger.info("Synced %d occupied cells from database", len(occupied_tuples))
+
+        # It may still be in the IO box, until the scale reads empty.
+        robot.scale_manager.set_tray_left(await _is_any_tray_out())
 
         robot.set_tray_clear_check(tray_clear.check_after_place)
         tray_clear.register_health()

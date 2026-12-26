@@ -10,6 +10,7 @@ from typing import (
     AsyncIterator,
     Awaitable,
     Callable,
+    Coroutine,
     Dict,
     Iterable,
     Literal,
@@ -56,8 +57,11 @@ from openshelf_os.serial_ports import (
     SCALE_PORT_CANDIDATES,
 )
 from openshelf_os.faults import (
+    CELL_NEEDS_RECALIBRATION_CODE,
+    FRIDGE_OFF_CODE,
     EXECUTION_ERROR_CODE,
     RETRIEVE_FAILED_CODE,
+    FAULT_MESSAGES,
     STORE_FAILED_CODE,
     fault_failure,
 )
@@ -284,6 +288,7 @@ class Robot:
             )
             for entry in self._config.storage.bins
         }
+        self._stale_cell_locations: set[tuple[str, int, int]] = set()
 
         try:
             self._grid = StorageGrid.load_from_file(self._grid_path)
@@ -488,8 +493,8 @@ class Robot:
             gpio.apply_initial_outputs()
             gpio.observe_all_inputs()
 
-        # Homing waits until every sensor is live, so the startup home is watched by
-        # the same inputs that guard motion once the worker runs. Configure subsystems
+        # The gripper and homing wait until every sensor is live, so startup motion is
+        # watched by the same inputs that guard motion once the worker runs. Configure subsystems
         # concurrently so drives overlap their per-unit 0x1122 EEPROM busy windows.
         configure_tasks = [
             self._tool.configure(
@@ -509,12 +514,14 @@ class Robot:
             )
         await gather_settled(*configure_tasks)
 
-        if home_on_init is True:
-            if self._tool.is_tray_held is True:
+        if self._tool.is_tray_held is True:
+            if home_on_init is True:
                 # The tool may still be in a cell or the IO box, so the door stays put as well.
                 startup_home_skip_reason = STARTUP_HOME_SKIPPED_TRAY_ON_TOOL
-            else:
-                startup_home_skip_reason = await self._run_startup_home(isolate)
+        else:
+            hazard = await self._run_startup_gripper(isolate, tray_may_be_on_tool)
+            if home_on_init is True:
+                startup_home_skip_reason = await self._run_startup_home(isolate, hazard)
 
         for name in _INIT_MOTOR_COMPONENTS:
             motor = self._get_motor_by_name(name)
@@ -551,8 +558,50 @@ class Robot:
                 raise
             self._logger.warning("Cabinet configure failed", exc_info=exc)
 
-    async def _run_startup_home(self, isolate: bool) -> Optional[str]:
+    async def _run_startup_gripper(
+        self, isolate: bool, tray_may_be_on_tool: bool
+    ) -> Optional[str]:
+        """Activate the gripper, a full finger stroke, unless a safety input is tripped before
+        or during it. Returns the hazard that left the activation to the next full home, or None."""
+        hazard = self._startup_motion_hazard()
+        if hazard is None:
+            hazard = await self._run_until_hazard(
+                self._tool.startup_gripper(isolate, tray_may_be_on_tool)
+            )
+        if hazard is not None:
+            self._tool.hold_gripper_activation(hazard)
+        return hazard
+
+    async def _run_until_hazard(
+        self,
+        motion: Coroutine[Any, Any, None],
+        on_trip: Callable[[], None] = lambda: None,
+    ) -> Optional[str]:
+        """Run startup motion to its end, or cancel it once a safety input trips and return the
+        hazard. on_trip runs before the cancel."""
+        task = asyncio.create_task(motion, name="startup-motion")
+        watch = asyncio.create_task(
+            self._watch_startup_hazards(on_trip), name="startup-safety-watch"
+        )
+        try:
+            await asyncio.wait({task, watch}, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            for pending in (task, watch):
+                if pending.done() is False:
+                    pending.cancel()
+            await asyncio.gather(task, watch, return_exceptions=True)
+
+        if watch.cancelled() is True:
+            task.result()
+            return None
+        return watch.result()
+
+    async def _run_startup_home(
+        self, isolate: bool, hazard: Optional[str] = None
+    ) -> Optional[str]:
         """Home every axis unless a safety input is tripped before or during it.
+
+        hazard: one that already stopped the gripper activation, even if it has cleared since.
 
         The worker's guards and e-stop monitor only start after configure returns, so
         this watch is what stops the drives here. A trip blocks the interlock (moves
@@ -560,31 +609,18 @@ class Robot:
         for the worker to release once its own guards agree. Returns why the home was
         skipped or stopped, or None when it completed.
         """
-        hazard = self._startup_motion_hazard()
+        hazard = hazard or self._startup_motion_hazard()
         if hazard is not None:
             self.block_motion_for_safety()
             self._logger.warning("Startup homing skipped: %s", hazard)
             return f"Startup homing skipped because {hazard}"
 
-        home = asyncio.create_task(
-            self._startup_home_sequence(isolate), name="startup-home"
+        hazard = await self._run_until_hazard(
+            self._startup_home_sequence(isolate), on_trip=self.block_motion_for_safety
         )
-        watch = asyncio.create_task(
-            self._watch_startup_hazards(), name="startup-safety-watch"
-        )
-        try:
-            await asyncio.wait({home, watch}, return_when=asyncio.FIRST_COMPLETED)
-        finally:
-            for task in (home, watch):
-                if task.done() is False:
-                    task.cancel()
-            await asyncio.gather(home, watch, return_exceptions=True)
-
-        if watch.cancelled() is True:
-            home.result()
+        if hazard is None:
             return None
 
-        hazard = watch.result()
         # The cancelled home may have left a drive mid-move between interlock polls.
         stops = [self._tool.stop, self._io.stop_door]
         fridge = getattr(self, "_fridge", None)
@@ -621,11 +657,11 @@ class Robot:
                 raise
             self._logger.warning("init fridge home_door failed", exc_info=exc)
 
-    async def _watch_startup_hazards(self) -> str:
+    async def _watch_startup_hazards(self, on_trip: Callable[[], None]) -> str:
         while True:
             hazard = self._startup_motion_hazard()
             if hazard is not None:
-                self.block_motion_for_safety()
+                on_trip()
                 return hazard
             await asyncio.sleep(STARTUP_SAFETY_POLL_S)
 
@@ -1397,7 +1433,8 @@ class Robot:
         ):
             return RobotCommandError(
                 command=command_name,
-                error="This cell is behind the demo fridge door, and the fridge is disabled",
+                error=FAULT_MESSAGES[FRIDGE_OFF_CODE],
+                fault_code=FRIDGE_OFF_CODE,
             )
         return None
 
@@ -1443,6 +1480,25 @@ class Robot:
         would keep a since-removed bin's home reserved.
         """
         self._reserved_cell_locations = set(locations)
+
+    def set_stale_cell_locations(
+        self, locations: Iterable[tuple[str, int, int]]
+    ) -> None:
+        """Replace the cells whose taught position no longer matches the trays."""
+        self._stale_cell_locations = set(locations)
+
+    def _stale_cell_error(
+        self, command_name: str, location: StorageModuleCellLocation
+    ) -> RobotCommandError | None:
+        """Refuse a cell whose position is stale: the tool would miss the tray's hole."""
+        key = (location.side.value, location.shelf_idx, location.cell_idx)
+        if key not in getattr(self, "_stale_cell_locations", set()):
+            return None
+        return RobotCommandError(
+            command=command_name,
+            error=FAULT_MESSAGES[CELL_NEEDS_RECALIBRATION_CODE],
+            fault_code=CELL_NEEDS_RECALIBRATION_CODE,
+        )
 
     # ------------------------------------------------------------------ #
     #  Status
@@ -2080,7 +2136,9 @@ class Robot:
             action = "grip" if engaged else "release"
             raise rewrap_gripper_fault(exc, f"Bin {action} failed") from exc
 
-    async def deliver_tray(self, coord: AxisCoordinate) -> None:
+    async def deliver_tray(
+        self, coord: AxisCoordinate, location: StorageModuleCellLocation | None = None
+    ) -> None:
         """Leave the entire tray supported in the IO box, with the tool clear."""
         position = await self._tool.get_param("PICKUP_POSITION_MULTI_ITEM")
         if position is None:
@@ -2090,7 +2148,7 @@ class Robot:
         self.set_operation_context(
             phase="deliver_tray.pick_from_shelf", target_coordinate=coord
         )
-        await self._tool.pick(coord, loaded=True)
+        await self._access_storage_cell("pick", coord, location, loaded=True)
         self.set_operation_context(phase="deliver_tray.rotate_to_front")
         await self._tool.rotate_to_position(RotatePosition.FRONT, next_x_mm=float(position[0]))
         self.set_operation_context(phase="deliver_tray.move_to_io")
@@ -2099,22 +2157,29 @@ class Robot:
         await self._require_tray_held("bin delivery", GRIP_DROPPED_CODE)
         self.set_operation_context(phase="deliver_tray.open_door")
         await self._io.open_door()
-        async with self._tool_in_io_box():
-            self.set_operation_context(phase="deliver_tray.extend_into_io")
-            # Use the same supported pose for delivery and collection. No item-transfer
-            # Y motion: the tray itself stays here instead of lifting off its contents.
-            await self._tool.extend_IO_multi_item(loaded=True)
-            self.set_operation_context(phase="deliver_tray.release")
-            await self._set_tray_grip(engaged=False)
-            self.set_operation_context(phase="deliver_tray.retract_empty")
-            await self._tool.retract_empty()
+        try:
+            async with self._tool_in_io_box():
+                self.set_operation_context(phase="deliver_tray.extend_into_io")
+                # Use the same supported pose for delivery and collection. No item-transfer
+                # Y motion: the tray itself stays here instead of lifting off its contents.
+                await self._tool.extend_IO_multi_item(loaded=True)
+                self.set_operation_context(phase="deliver_tray.release")
+                await self._set_tray_grip(engaged=False)
+                self.set_operation_context(phase="deliver_tray.retract_empty")
+                await self._tool.retract_empty()
+        finally:
+            # Only now: the scale still reads empty while the tray is on its way in. Also after a
+            # failure, which may have left the tray here.
+            self.scale_manager.set_tray_left(True)
         self.set_operation_context(phase="deliver_tray.close_door")
         await self._io.close_door()
         self.set_operation_context(phase="deliver_tray.home_door")
         await self._io.home_door()
         await self._tool.clear_alarms()
 
-    async def return_tray(self, coord: AxisCoordinate) -> None:
+    async def return_tray(
+        self, coord: AxisCoordinate, location: StorageModuleCellLocation | None = None
+    ) -> None:
         """Collect the released tray at the delivery pose, then replace it at home."""
         position = await self._tool.get_param("PICKUP_POSITION_MULTI_ITEM")
         if position is None:
@@ -2138,12 +2203,13 @@ class Robot:
             self.set_operation_context(phase="return_tray.retract")
             await self._tool.retract(loaded=True)
             await self._require_tray_held("bin retract", GRIP_IO_BOX_FAILED_CODE)
+        self.scale_manager.set_tray_left(False)
         self.set_operation_context(phase="return_tray.close_door")
         await self._io.close_door()
         self.set_operation_context(
             phase="return_tray.place_at_home", target_coordinate=coord
         )
-        await self._tool.place(coord, loaded=True)
+        await self._access_storage_cell("place", coord, location, loaded=True)
         self.set_operation_context(phase="return_tray.home_door")
         await self._io.home_door()
         await self._tool.clear_alarms()
@@ -2203,11 +2269,10 @@ class Robot:
         if isinstance(location, RobotCommandError):
             return location
 
-        if (
-            tray is False
-            and (blocked := self._blocked_fridge_cell_error(command_name, location))
-            is not None
-        ):
+        if (stale := self._stale_cell_error(command_name, location)) is not None:
+            return stale
+
+        if (blocked := self._blocked_fridge_cell_error(command_name, location)) is not None:
             return blocked
 
         self._state.current_cell = location
@@ -2223,7 +2288,7 @@ class Robot:
             self._logger.info("Store: starting io_pick at %s", location)
             fridge = getattr(self, "_fridge", None)
             if tray:
-                await self.return_tray(coord.to_axis_coordinate())
+                await self.return_tray(coord.to_axis_coordinate(), location)
             elif fridge is not None and fridge.is_fridge_cell(location):
                 await self.io_pick(coord.to_axis_coordinate(), location=location)
             else:
@@ -2487,11 +2552,10 @@ class Robot:
         # instead would remove the wrong item's location.
         retrieved_barcode = self._retrieved_barcode(cached_item, barcode_hint)
 
-        if (
-            tray is False
-            and (blocked := self._blocked_fridge_cell_error(command_name, location))
-            is not None
-        ):
+        if (stale := self._stale_cell_error(command_name, location)) is not None:
+            return stale
+
+        if (blocked := self._blocked_fridge_cell_error(command_name, location)) is not None:
             return blocked
 
         self.set_operation_context(
@@ -2513,7 +2577,7 @@ class Robot:
 
             fridge = getattr(self, "_fridge", None)
             if tray:
-                await self.deliver_tray(coord)
+                await self.deliver_tray(coord, location)
             elif fridge is not None and fridge.is_fridge_cell(location):
                 await self.io_place(
                     coord, nudge_override=nudge_override, location=location
@@ -2553,6 +2617,7 @@ class Robot:
     # ------------------------------------------------------------------ #
 
     async def _home(self, command: HomeCommand) -> None:
+        await self._tool.retract_held_fingers()
         await self._tool.home(axes=command.axes)
         if command.axes is None or set(TOOL_AXES) <= set(command.axes):
             # The whole tool is home, so the fingers are out of any cell.
@@ -2792,6 +2857,7 @@ class Robot:
         """
         if await self._tool.may_hold_tray() is True:
             raise TrayOnToolError("Recover refused: the tool may hold a tray")
+        await self._tool.wait_until_safe()
         self._tool.clear_motion_trip()
         await self.release_gripper()
         await self._tool.retract_empty()
@@ -2816,6 +2882,10 @@ class Robot:
     @property
     def gripper_activation_pending(self) -> bool:
         return self._tool.gripper_activation_pending
+
+    @property
+    def gripper_activation_held(self) -> bool:
+        return self._tool.gripper_activation_held
 
     async def grip(self) -> None:
         await self._tool._gs.open()

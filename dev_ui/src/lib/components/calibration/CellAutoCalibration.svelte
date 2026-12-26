@@ -15,16 +15,21 @@
 		type LaserAutoCalibrationRequest,
 		type LaserAutoCalibrationSideChangeReport,
 		type LaserAutoCalibrationSnapshot,
-		type StorageGrid
+		type StorageGrid,
+		type TrayDimensionsAxis,
+		type TrayDimensionsRow
 	} from '$lib/api';
 	import { formatLaserFailure, normalizeLaserAutoCalibrationSnapshot } from '$lib/api';
-	import { activeVocabulary, activeVocabularyStore, sideIndex, sideLabel } from '$lib/side';
+	import { activeVocabulary, activeVocabularyStore, sideIndex, sideLabel, type SideIndex } from '$lib/side';
 	import { createReconnectingEventSource, type ReconnectingEventSource } from '$lib/sse';
 	import { developerPin, ensureValidToken, isAuthenticated, loginAsDeveloper } from '$lib/auth';
 	import { postToast } from '$lib/toasts';
 	import ErrorMessage from '$lib/components/ErrorMessage.svelte';
 	import StatusMessage from '$lib/components/StatusMessage.svelte';
 	import { t } from '$lib/i18n.svelte';
+
+	// Tray holes sit 40 to 46 mm above their shelf edge, and shelves are further apart than this.
+	const MAX_HOLE_HEIGHT_ABOVE_EDGE_MM = 75;
 
 	let vocabulary = $state(activeVocabulary());
 	$effect(() => activeVocabularyStore.subscribe((v) => {
@@ -95,12 +100,35 @@
 		)
 	);
 	const hasChangeReport = $derived(sideReports.some((report) => report !== null));
-	const shelvesWithoutCandidates = $derived.by(() => {
-		const bySide: [number[], number[]] = [[], []];
+	// The sides the run covers, front first: the results show no column for the other one.
+	const scannedSides = $derived.by((): SideIndex[] => {
+		const side = sideIndex(getSnapshotRequestedScope(snapshot).side ?? '');
+		return side === null ? [0, 1] : [side];
+	});
+	// Grouped front, back; within a side by grid shelf.
+	const trayDimensionSides = $derived.by(() => {
+		const bySide: [TrayDimensionsRow[], TrayDimensionsRow[]] = [[], []];
+		for (const row of snapshot?.tray_dimensions ?? []) {
+			const side = sideIndex(row.side);
+			if (side !== null) {
+				bySide[side].push(row);
+			}
+		}
+		return bySide
+			.map((rows, index) => ({
+				index: index as 0 | 1,
+				rows: [...rows].sort(
+					(a, b) => a.shelf_idx - b.shelf_idx || a.analysis_shelf_idx - b.analysis_shelf_idx
+				)
+			}))
+			.filter((group) => group.rows.length > 0);
+	});
+	const emptyShelves = $derived.by(() => {
+		const bySide: [string[], string[]] = [[], []];
 		for (const edge of snapshot?.shelf_edges ?? []) {
 			const side = sideIndex(edge.side);
 			if (edge.candidate_count === 0 && side !== null) {
-				bySide[side].push(edge.y_mm);
+				bySide[side].push(formatShelfAtEdge(side, edge.y_mm));
 			}
 		}
 		return bySide;
@@ -526,17 +554,72 @@
 		return cells.map((cell) => `${cell.shelf_idx}:${cell.cell_idx}`).join(', ');
 	}
 
+	function formatRunState(currentSnapshot: LaserAutoCalibrationSnapshot): string {
+		const { state, current_stage: stage } = currentSnapshot;
+
+		return stage === null || stage === state ? state : `${state}: ${stage}`;
+	}
+
+	// The scan reports a shelf by its edge height; the grid shelf is the one whose holes sit just above it.
+	// A shelf or cell run was asked for one shelf and records the hole centre as its edge, so it names that shelf.
+	function formatShelfAtEdge(side: SideIndex, edgeY: number): string {
+		const requestedShelf: unknown = getSnapshotRequestedScope(snapshot).shelf_idx;
+		if (typeof requestedShelf === 'number') {
+			return t('shelf {shelf}', { shelf: requestedShelf });
+		}
+
+		const shelves = getShelvesForSide(side === 1 ? 'back_module' : 'front_module');
+		const shelf = shelves.find((candidate) =>
+			candidate.cells.some((cell) => {
+				const height = (cell.calibration_point?.y ?? -Infinity) - edgeY;
+				return height > 0 && height < MAX_HOLE_HEIGHT_ABOVE_EDGE_MM;
+			})
+		);
+
+		return shelf === undefined
+			? t('shelf at y {y}', { y: edgeY.toFixed(0) })
+			: t('shelf {shelf}', { shelf: shelf.shelf_idx });
+	}
+
+	function formatCellCount(side: SideIndex): string {
+		const found =
+			(side === 0 ? snapshot?.front_detected_cell_count : snapshot?.back_detected_cell_count) ?? 0;
+
+		return hasChangeReport ? `${found} / ${sideReports[side]?.cell_count ?? '-'}` : String(found);
+	}
+
 	function formatLayout(report: LaserAutoCalibrationSideChangeReport | null): string {
 		if (report === null) {
 			return '-';
 		}
 
-		return report.layout_changed
-			? t('changed: sizes, item locations ({items}) and multi-item bins ({bins}) reset', {
-					items: report.cleared_item_location_count,
-					bins: report.cleared_bin_count ?? 0
-				})
-			: t('unchanged: sizes, statuses and items kept');
+		if (report.layout_changed === false) {
+			return t('unchanged');
+		}
+
+		const bins = report.cleared_bin_count ?? 0;
+		const changes = [t('sizes reset')];
+		if (report.cleared_item_location_count > 0) {
+			changes.push(t('item locations cleared: {count}', { count: report.cleared_item_location_count }));
+		}
+		if (bins > 0) {
+			changes.push(t('multi-item bins cleared: {count}', { count: bins }));
+		}
+
+		return changes.join(', ');
+	}
+
+	function formatMillimeters(value: number | null): string {
+		if (value === null) {
+			return '-';
+		}
+
+		return Number.isInteger(value) ? String(value) : value.toFixed(1);
+	}
+
+	// A measured value the stage did not write into the cells reads muted.
+	function isReportOnly(row: TrayDimensionsRow, axis: TrayDimensionsAxis, value: number | null): boolean {
+		return value !== null && row.applied.includes(axis) === false;
 	}
 
 	function formatGripperResult(result: GripperOpenPositionResult | null | undefined): string {
@@ -851,73 +934,66 @@
 	</div>
 
 	{#if snapshot && snapshot.session_id !== null}
-		<div class="scroll-x result-table">
+		<!-- The run and its tray dimensions, side by side when the screen allows. -->
+		<div class="scroll-x results">
 			<table>
 				<thead>
 					<tr>
 						<th>{t('auto results')}</th>
-						<th>{sideLabel(0, vocabulary).toLowerCase()} / x</th>
-						<th>{sideLabel(1, vocabulary).toLowerCase()} / y</th>
+						{#each scannedSides as side (side)}
+							<th>{sideLabel(side, vocabulary).toLowerCase()}</th>
+						{/each}
 					</tr>
 				</thead>
 				<tbody>
 					<tr>
 						<td>{t('state')}</td>
-						<td colspan="2">{snapshot?.state ?? 'idle'}</td>
+						<td colspan={scannedSides.length}>{formatRunState(snapshot)}</td>
 					</tr>
 					<tr>
 						<td>{t('requested scope')}</td>
-						<td colspan="2">{getSnapshotRequestedScope(snapshot).mode}</td>
+						<td colspan={scannedSides.length}>{getSnapshotRequestedScope(snapshot).mode}</td>
 					</tr>
 					<tr>
-						<td>{t('current stage')}</td>
-						<td colspan="2">{snapshot?.current_stage ?? '-'}</td>
+						<td>{t('shelves found')}</td>
+						{#each scannedSides as side (side)}
+							<td>{(side === 0 ? snapshot.front_scouted_shelf_count : snapshot.back_scouted_shelf_count) ?? 0}</td>
+						{/each}
 					</tr>
-					<tr>
-						<td>{t('scouted shelves')}</td>
-						<td>{snapshot?.front_scouted_shelf_count ?? 0}</td>
-						<td>{snapshot?.back_scouted_shelf_count ?? 0}</td>
-					</tr>
-					<tr>
-						<td>{t('candidate cells')}</td>
-						<td>{snapshot?.front_candidate_count ?? 0}</td>
-						<td>{snapshot?.back_candidate_count ?? 0}</td>
-					</tr>
-					{#if shelvesWithoutCandidates[0].length > 0 || shelvesWithoutCandidates[1].length > 0}
+					{#if scannedSides.some((side) => emptyShelves[side].length > 0)}
 						<tr class="warning">
-							<td>{t('shelves without candidates (y)')}</td>
-							<td>{shelvesWithoutCandidates[0].map((y) => y.toFixed(0)).join(', ') || '-'}</td>
-							<td>{shelvesWithoutCandidates[1].map((y) => y.toFixed(0)).join(', ') || '-'}</td>
+							<td>{t('no trays found on')}</td>
+							{#each scannedSides as side (side)}
+								<td>{emptyShelves[side].join(', ') || '-'}</td>
+							{/each}
 						</tr>
 					{/if}
 					<tr>
-						<td>{t('confirmed cells')}</td>
-						<td>{snapshot?.front_detected_cell_count ?? 0}</td>
-						<td>{snapshot?.back_detected_cell_count ?? 0}</td>
+						<td>{hasChangeReport ? t('cells found / stored') : t('cells found')}</td>
+						{#each scannedSides as side (side)}
+							<td>{formatCellCount(side)}</td>
+						{/each}
 					</tr>
 					{#if hasChangeReport}
 						<tr>
-							<td>{t('cells after calibration')}</td>
-							<td>{sideReports[0]?.cell_count ?? '-'}</td>
-							<td>{sideReports[1]?.cell_count ?? '-'}</td>
-						</tr>
-						<tr>
 							<td>{t('layout')}</td>
-							<td>{formatLayout(sideReports[0])}</td>
-							<td>{formatLayout(sideReports[1])}</td>
+							{#each scannedSides as side (side)}
+								<td>{formatLayout(sideReports[side])}</td>
+							{/each}
 						</tr>
 						{#each [
-							{ label: 'new cells, to be sized', cells: (report: LaserAutoCalibrationSideChangeReport | null) => report?.new_cells },
+							{ label: 'new cells', cells: (report: LaserAutoCalibrationSideChangeReport | null) => report?.new_cells },
 							{ label: 'removed cells', cells: (report: LaserAutoCalibrationSideChangeReport | null) => report?.removed_cells },
-							{ label: 'not found, kept for their item or bin', cells: (report: LaserAutoCalibrationSideChangeReport | null) => report?.kept_cells },
+							{ label: 'not found, kept', cells: (report: LaserAutoCalibrationSideChangeReport | null) => report?.kept_cells },
 							{ label: 'stored at the depth limit', cells: (report: LaserAutoCalibrationSideChangeReport | null) => report?.clamped_cells },
 							{ label: 'depth from the shelf median', cells: (report: LaserAutoCalibrationSideChangeReport | null) => report?.estimated_depth_cells }
 						] as row (row.label)}
 							{#if sideReports.some((report) => (row.cells(report)?.length ?? 0) > 0)}
 								<tr>
 									<td>{t(row.label)}</td>
-									<td>{formatCells(row.cells(sideReports[0]))}</td>
-									<td>{formatCells(row.cells(sideReports[1]))}</td>
+									{#each scannedSides as side (side)}
+										<td>{formatCells(row.cells(sideReports[side]))}</td>
+									{/each}
 								</tr>
 							{/if}
 						{/each}
@@ -925,11 +1001,51 @@
 					{#if gripperResult !== null}
 						<tr>
 							<td>{t('gripper open position')}</td>
-							<td colspan="2">{formatGripperResult(gripperResult)}</td>
+							<td colspan={scannedSides.length}>{formatGripperResult(gripperResult)}</td>
 						</tr>
 					{/if}
 				</tbody>
 			</table>
+
+			{#each trayDimensionSides as group (group.index)}
+				<table>
+					<thead>
+						<tr>
+							<th colspan="4">
+								{t('tray dimensions, {side} (mm)', { side: sideLabel(group.index, vocabulary).toLowerCase() })}
+							</th>
+						</tr>
+						<tr>
+							<th>{t('shelf')}</th>
+							<th class="number">{t('W')}</th>
+							<th class="number">{t('H')}</th>
+							<th class="number">{t('L')}</th>
+						</tr>
+					</thead>
+					<tbody>
+						{#each group.rows as row (`${row.shelf_idx}:${row.analysis_shelf_idx}`)}
+							<tr>
+								<td>{row.shelf_idx}</td>
+								{#each [
+									{ axis: 'width' as const, value: row.width_mm },
+									{ axis: 'height' as const, value: row.height_mm },
+									{ axis: 'length' as const, value: row.length_mm }
+								] as cell (cell.axis)}
+									{#if cell.axis === 'height' && row.height_source === 'manual'}
+										<td class="number">{t('manual')}</td>
+									{:else if isReportOnly(row, cell.axis, cell.value)}
+										<td class="number muted" title={t('measured, not written to the cells')}>
+											{formatMillimeters(cell.value)}
+										</td>
+									{:else}
+										<td class="number">{formatMillimeters(cell.value)}</td>
+									{/if}
+								{/each}
+							</tr>
+						{/each}
+					</tbody>
+				</table>
+			{/each}
 		</div>
 	{/if}
 
@@ -943,12 +1059,24 @@
 {/if}
 
 <style>
-	.result-table {
+	.results {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: flex-start;
+		gap: 1em;
 		margin-top: 1.5em;
+	}
+
+	.number {
+		text-align: right;
 	}
 
 	.warning td {
 		color: #c40000;
+	}
+
+	.muted {
+		color: rgba(0, 0, 0, 0.5);
 	}
 
 	.actions {

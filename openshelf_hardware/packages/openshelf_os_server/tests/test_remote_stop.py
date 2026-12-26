@@ -47,6 +47,7 @@ class _Robot:
 		self._motion_safety = MotionSafetyInterlock()
 		self._motors = {"x_axis": _Motor(self._motion_safety)}
 		self._tool = MagicMock()
+		self._tool.retract_held_fingers = AsyncMock()
 		self._fridge = None
 
 	def _get_motor_by_name(self, name: str):

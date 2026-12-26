@@ -76,6 +76,29 @@ CHANGE_REPORT_MOVER_MM = 3.0
 # change report. It asks for no decision: one cell's reading is not a shelf moving.
 CHANGE_REPORT_DEPTH_OUTLIER_MM = 2.0
 
+# Tray dimensions per shelf (tray_dimensions.py). Unlike the rest of this file these are lb4/lb4a
+# cabinet and tray-template facts, not fleet-wide tuning: machines with other shelves keep
+# robot.grid.scan.tray_dimensions_enabled off. Sources: lb4a cabinet CAD (Creo export 2026-07-07)
+# and the LB4 configurable tray template.
+# Board lip front face to the steel stop strip (lip 175.0, strip 334.0); caliper-checked sheet 1.5.
+LB4_POCKET_DEPTH_MM = 159.0
+# Template tray: magnet face past the rear wall, end walls (front + rear), side walls (both).
+LB4_TRAY_MAGNET_PROUD_MM = 1.5
+LB4_TRAY_END_WALLS_MM = 10.0
+LB4_TRAY_SIDE_WALLS_MM = 7.5
+# Hole pitch minus interior width: 9mm divider fin + 3.5mm play + the template's 7.5mm side walls.
+LB4_SLOT_ALLOWANCE_MM = 20.0
+# Boards sit on the side-frame hole grid; clearance = pitch - floor top to the next board's return.
+LB4_BOARD_GRID_MM = 50.0
+LB4_SHELF_CLEARANCE_LOSS_MM = 11.0
+# Divider fin top = tray floor + 20 = hole centre - 5; X rows above it cross only tray faces.
+LB4_FACE_ROW_MIN_ABOVE_HOLE_MM = -5.0
+LB4_FACE_ROW_MAX_ABOVE_HOLE_MM = 8.0
+# Vertical-line windows relative to the hole centre: lip flat face -33.9..-27.1, tray face flat
+# below the hole bevel (-18) and above the bottom fillet.
+LB4_LIP_WINDOW_MM = (-32.5, -28.0)
+LB4_FACE_WINDOW_MM = (-23.0, -18.5)
+
 # Z stall anchor probe: drive z down until the gripper pin stalls against the tray.
 Z_STALL_PROBE_START_MM = 5.0
 Z_STALL_PROBE_FAST_APPROACH_MM = 130.0

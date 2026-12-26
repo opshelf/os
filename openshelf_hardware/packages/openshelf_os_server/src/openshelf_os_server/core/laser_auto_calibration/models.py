@@ -13,6 +13,7 @@ from openshelf_os import laser_calibration as laser_module
 from openshelf_os.common import resolve_grid_path
 from openshelf_os.laser_calibration.apply_plan import SideChangeReport
 from openshelf_os.laser_calibration.scan import ScanBounds
+from openshelf_os.laser_calibration.tray_dimensions import TrayDimensionsRow
 from openshelf_os.storage import StorageModuleSide
 from openshelf_os.robot.worker import RobotWorker
 from openshelf_os.runtime_state import RuntimeStatePaths, paths_for_config_file
@@ -101,6 +102,11 @@ class LaserAutoCalibrationScope(BaseModel):
     cell_idx: int | None = None
     include_gripper_calibration: bool = False
     hold_y_enabled: bool = True
+    # Shelf and cell runs only: save the result only when every tray was found near its place.
+    expect_all: bool = False
+    # Such a run also takes the trays recorded as out for returned once it found every tray.
+    trays_returned: bool = False
+
 
 class LaserAutoCalibrationError(BaseModel):
     error_type: str
@@ -124,6 +130,16 @@ class LaserAutoCalibrationChangeReport(BaseModel):
 
     # One entry per side whose plan was applied, in scan order.
     sides: list[SideChangeReport] = Field(default_factory=list)
+
+
+class LaserAutoCalibrationRescan(BaseModel):
+    """What a shelf or cell run found, compared with the stored cells. Rejected: nothing was saved."""
+
+    accepted: bool
+    found: int
+    expected: int
+    max_shift_mm: float | None = None
+    reason: Literal["count_mismatch", "moved_too_far"] | None = None
 
 
 class LaserAutoCalibrationSnapshot(BaseModel):
@@ -150,6 +166,9 @@ class LaserAutoCalibrationSnapshot(BaseModel):
     detected_cells: list[LaserAutoCalibrationCell] = Field(default_factory=list)
     gripper_open_position: LaserAutoCalibrationGripperResult | None = None
     change_report: LaserAutoCalibrationChangeReport | None = None
+    rescan: LaserAutoCalibrationRescan | None = None
+    # Per-shelf tray dimensions measured during apply (both sides); see laser_calibration.tray_dimensions.
+    tray_dimensions: list[TrayDimensionsRow] = Field(default_factory=list)
     error: str | None = None
     error_detail: LaserAutoCalibrationErrorRef | None = None
 
@@ -371,6 +390,7 @@ __all__ = [
     "LaserAutoCalibrationGripperResult",
     "LaserAutoCalibrationScope",
     "LaserAutoCalibrationChangeReport",
+    "LaserAutoCalibrationRescan",
     "LaserAutoCalibrationSnapshot",
     "_SideState",
     "_CompletedSideResult",

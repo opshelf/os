@@ -231,14 +231,7 @@ def load_staged_scan_state(
 	if recorder.metadata_path.exists() is True:
 		metadata = load_json_file(recorder.metadata_path)
 		candidates = load_candidates_from_metadata(metadata)
-		shelf_edges = [
-			ShelfSurfaceEdge(
-				x_mm=float(edge["x_mm"]),
-				y_mm=float(edge["y_mm"]),
-				candidate_count=edge.get("candidate_count"),
-			)
-			for edge in metadata.get("shelf_edges", [])
-		]
+		shelf_edges = load_shelf_edges_from_metadata(metadata)
 		wall_depth_mm = float(metadata.get("wall_depth_mm", 0.0))
 		fine_entries = list(metadata.get("fine_scans", []))
 		scan_started_at = metadata.get("scan_started_at")
@@ -1302,7 +1295,6 @@ def apply_single_cell_rescan(
 		# As in a shelf rebuild (see _build_scan_cell), a recalibrated cell must be resized by hand.
 		target_cell.dimensions = Dimensions(width=0.0, height=0.0, length=0.0)
 
-	grid.save()
 	print_status(
 		f"single_cell_apply=updated side={side.value} "
 		f"cell={target.shelf_idx}:{target.cell_idx} "
@@ -1327,8 +1319,10 @@ def apply_single_shelf_analysis(
 	wall_depth_gain: float | None = None,
 	z_offset_max_mm: float | None = None,
 	z_captured_stage_mm: float | None = None,
-	) -> None:
-	"""`z_offset_max_mm` and `z_captured_stage_mm` apply to the z the scan rewrites, as on the full-side
+	) -> StorageGrid:
+	"""The grid with the scanned shelf in place; the caller saves it.
+
+	`z_offset_max_mm` and `z_captured_stage_mm` apply to the z the scan rewrites, as on the full-side
 	apply: a z past the reach limit is stored at it (the motor would clamp it silently anyway), and the
 	stamp says which shelf stage extension the new z was taken at."""
 	if z_delta_override_mm is not None and wall_depth_gain is None:
@@ -1482,9 +1476,8 @@ def apply_single_shelf_analysis(
 	else:
 		back_module = merged_shelves
 
-	storage_grid = StorageGrid(
+	return StorageGrid(
 		front_module=front_module,
 		back_module=back_module,
 		filename=grid.filename if grid.filename != "" else str(grid_path),
 	)
-	storage_grid.save()

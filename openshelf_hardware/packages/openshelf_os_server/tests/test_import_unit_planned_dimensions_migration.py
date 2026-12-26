@@ -6,7 +6,7 @@ from openshelf_os_server import main
 from openshelf_os_server.database.base import Base
 
 PREVIOUS_HEAD = "b6c7d8e9f0a1"
-CURRENT_HEAD = "5d6e7f8a9b0c"
+CURRENT_HEAD = "6e7f8a9b0c1d"
 LOGIN_BARCODE_COLUMN = "login_barcode"
 LOGIN_BARCODE_INDEX = "ix_users_login_barcode"
 

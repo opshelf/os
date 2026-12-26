@@ -36,6 +36,7 @@ from openshelf_os.config.motor_models import MotorName, RotateLoc, RotatePositio
 from openshelf_os.grip_telemetry import GripEvent, safe_open_fields, tray_clear_fields
 from openshelf_os.motion_invariants import (
     AXIS_MOVED_UNEXPECTEDLY_CODE,
+    CARRY_READ_TIMEOUT_S,
     CarryGuard,
     TripLatch,
     report_invariant,
@@ -429,6 +430,7 @@ class Tool:
     # Durable "a tray may be on the tool" flag, set by the API (see set_tray_latch).
     _tray_latch: Callable[[bool], None] | None = None
     tray_latched = False
+    _safety: Any = None
     # The robot's operation context for the grip records, set by the robot (see
     # set_operation_context_provider).
     _operation_context_provider: Callable[[], dict[str, Any]] | None = None
@@ -451,6 +453,7 @@ class Tool:
         self._motorcontroller = motorcontroller
         self._lasercontroller = lasercontroller
         self._params: c.Tool = params
+        self._safety = safety
         self._logger = logging.getLogger(__name__)
         self._init_reporter: Optional[
             Callable[[str, str, str, Optional[str]], None]
@@ -816,11 +819,58 @@ class Tool:
         if reactivate is False:
             self._gs.reteach_owed = True
 
+    async def startup_gripper(self, isolate: bool, tray_may_be_on_tool: bool) -> None:
+        """The finger motion configure() leaves out at startup, for a caller that watches the safety
+        inputs; not for a tool that holds a tray. A tool that may stand in a cell after a cut short
+        motion gets only its presets, and the re-teach waits for the home."""
+        if self._params.gripper.enabled is True:
+            await self._configure_gripper_isolated(
+                isolate, "startup", tray_may_be_on_tool is False
+            )
+
+    def hold_gripper_activation(self, hazard: str) -> None:
+        """Owe the startup activation to the next full home because of a safety input. Unlike
+        defer_gripper_activation the tool is known empty, so nothing asks for a tray release."""
+        if self._params.gripper.enabled is True:
+            self._gs.hold_activation()
+            self._logger.warning("gripper activation held until a full home: %s", hazard)
+
+    async def wait_until_safe(self) -> None:
+        """Hold a finger motion on the interlock, as every motor move holds itself: a command is
+        admitted with a door open, and the gripper drive knows nothing of the safety inputs."""
+        if self._safety is not None:
+            await self._safety.wait_clear()
+
     async def reactivate_gripper(self, reason: str) -> None:
         """Re-teach the finger travel; only with the tool known empty and out in free air."""
         if self._params.gripper.enabled is True:
             await self._gs.configure(reason)
             self._clear_tray_latch()
+
+    async def retract_held_fingers(self) -> None:
+        """Before a home with the activation held for safety: nothing touched the fingers at startup,
+        so retract splayed ones before the tool withdraws. The full re-teach still follows the home."""
+        if self.gripper_activation_held is False or self._gs.holding is True:
+            return
+        # One bounded read per try, never the retry loop: a silent gripper would hold the shared
+        # port for tens of seconds before every home. Three tries keep one dropped frame from
+        # skipping the retract of a healthy gripper.
+        for _ in range(3):
+            try:
+                state = await self._gs.read_state_bounded(CARRY_READ_TIMEOUT_S)
+                break
+            except Exception:
+                continue
+        else:
+            # The re-teach after the home raises the real fault.
+            return
+        if state.activated is False:
+            # Its stroke belongs after the home, in free air.
+            return
+        if self.is_grip_detection_enabled is True and state.holding is True:
+            return
+        await self.wait_until_safe()
+        await self._gs.configure("home", reactivate=False)
 
     async def reteach_gripper_if_owed(self, reason: str) -> None:
         """After a home: re-teach a travel learned with the tool's contents unknown, unless the tool
@@ -837,6 +887,7 @@ class Tool:
                 "gripper re-teach still owed after %s: the tool may hold a tray", reason
             )
             return
+        await self.wait_until_safe()
         await self._gs.configure(reason)
         self._clear_tray_latch()
 
@@ -857,6 +908,13 @@ class Tool:
         return (
             self._params.gripper.enabled is True
             and self._gs.activation_deferred is True
+        )
+
+    @property
+    def gripper_activation_held(self) -> bool:
+        """A safety input kept the gripper from being activated, and no full home has done it since."""
+        return (
+            self._params.gripper.enabled is True and self._gs.activation_held is True
         )
 
     async def _configure_laser_isolated(self, isolate: bool) -> None:
@@ -886,8 +944,9 @@ class Tool:
 
         tray_may_be_on_tool: durable state says a motion was cut short (a command running at the
         restart, an unfinished bin move), so a gripper that cannot read the tool empty may hold a tray.
-        Only a startup with the tool at rest re-teaches the finger travel before the home; otherwise
-        the tool may stand in a cell with the fingers in a tray window, so it waits for the home.
+        A startup never moves the fingers here: the safety inputs come up alongside, so the caller
+        runs startup_gripper() once they are live. Otherwise the tool may stand in a cell with the
+        fingers in a tray window, so the finger travel is re-taught only after the home.
         """
         try:
             configure_gripper = False
@@ -900,7 +959,10 @@ class Tool:
                     self.defer_gripper_activation("a motion was interrupted")
                     home_on_init = False
                 else:
-                    configure_gripper = True
+                    configure_gripper = reason != "startup"
+
+            if configure_gripper is True:
+                await self.wait_until_safe()
 
             # Configure gripper, tool motors and laser concurrently: each drive's
             # 0x1122 alarm-history reset holds only its own unit_id busy while the
@@ -911,9 +973,8 @@ class Tool:
             ]
             extra_tasks = [self._configure_laser_isolated(isolate)]
             if configure_gripper is True:
-                at_rest = reason == "startup" and tray_may_be_on_tool is False
                 extra_tasks.insert(
-                    0, self._configure_gripper_isolated(isolate, reason, at_rest)
+                    0, self._configure_gripper_isolated(isolate, reason, False)
                 )
 
             results = await gather_settled(*motor_tasks, *extra_tasks)
@@ -1010,15 +1071,22 @@ class Tool:
             return True
         if self.is_grip_detection_enabled is False:
             return False
+        # Held back for safety, the tool was known empty and nothing has gripped since: an
+        # unactivated or unreadable gripper is then no sign of a tray.
+        no_evidence_means_tray = self._gs.activation_held is False
         try:
             state = await self._gs.read_state()
         except Exception as e:
             self._logger.warning(
-                "Gripper read failed; the tool may hold a tray", exc_info=e
+                "Gripper read failed%s",
+                "; the tool may hold a tray" if no_evidence_means_tray is True else "",
+                exc_info=e,
             )
-            return True
-        # Until activated (e.g. after a power loss) gOBJ means nothing, so it proves no empty tool.
-        return state.activated is False or state.holding
+            return no_evidence_means_tray
+        if state.activated is False:
+            # gOBJ means nothing until activated (e.g. after a power loss), so it proves no empty tool.
+            return no_evidence_means_tray
+        return state.holding
 
     async def _reads_empty(self) -> bool:
         """Unlike may_hold_tray, object detection off proves nothing: no grip command ran since startup."""

@@ -57,7 +57,9 @@ from openshelf_os_server.core.laser_auto_calibration import (
 from openshelf_os_server.core.laser_auto_calibration.gripper_runner import calibrate_gripper_open_position, gripper_probe_cell
 from openshelf_os_server.core.manual_motion import manual_motion_guard
 from openshelf_os_server.core import tray_clear as tray_clear_check
-from openshelf_os_server.core.bin_storage import is_reserved_bin_location, reserved_bin_locations
+from openshelf_os_server.core.bin_storage import is_reserved_bin_location, reserved_bin_locations, sync_robot_cell_locations
+from openshelf_os_server.core.cell_states import ensure_cell_position_current, ensure_cell_tray_home, mark_positions_current, ungrippable_cell_locations
+from openshelf_os_server.core.storage_layout import ensure_calibration_allowed
 from openshelf_os_server.database.session import AsyncSessionLocal
 from openshelf_os_server.errors import CODE_MESSAGES, api_error, classify_hardware_error, error_detail, hardware_api_error, internal_error_detail, standardize_http_detail
 from openshelf_os_server.routers.auth_deps import get_current_user_for_stream, require_permissions_for_stream
@@ -190,13 +192,14 @@ async def _ensure_cell_is_testable(
 	if cell.status in UNTESTABLE_CELL_STATUSES:
 		raise api_error(status.HTTP_400_BAD_REQUEST, "calibration_cell_unavailable")
 
-	if not allow_tray_home:
-		# Grip tests exercise the tray in its home; single-item transfers would record a fake
-		# item there.
-		async with AsyncSessionLocal() as session:
-			if await is_reserved_bin_location(
-				(location.side.value, location.shelf_idx, location.cell_idx), session
-			):
+	key = (location.side.value, location.shelf_idx, location.cell_idx)
+	async with AsyncSessionLocal() as session:
+		await ensure_cell_position_current(session, key)
+		await ensure_cell_tray_home(session, key)
+		if not allow_tray_home:
+			# Grip tests exercise the tray in its home; single-item transfers would record a fake
+			# item there.
+			if await is_reserved_bin_location(key, session):
 				raise api_error(status.HTTP_400_BAD_REQUEST, "cell_bin_home")
 
 	return cell
@@ -208,7 +211,11 @@ def _build_laser_auto_calibration_scope(
 	cell_idx: int | None,
 	mode: Literal["all", "both"] | None,
 	include_gripper_calibration: bool | None = None,
+	expect_all: bool = False,
 ) -> LaserAutoCalibrationScope:
+	if expect_all is True and shelf_idx is None:
+		raise api_error(status.HTTP_400_BAD_REQUEST, "laser_scope_invalid", "")
+
 	if shelf_idx is not None and shelf_idx < 0:
 		raise api_error(status.HTTP_400_BAD_REQUEST, "negative_value_invalid", "", {"field": "shelf number"})
 
@@ -248,6 +255,7 @@ def _build_laser_auto_calibration_scope(
 			mode="shelf",
 			side=side,
 			shelf_idx=shelf_idx,
+			expect_all=expect_all,
 		)
 
 	return LaserAutoCalibrationScope(
@@ -255,6 +263,7 @@ def _build_laser_auto_calibration_scope(
 		side=side,
 		shelf_idx=shelf_idx,
 		cell_idx=cell_idx,
+		expect_all=expect_all,
 	)
 
 
@@ -1078,6 +1087,8 @@ async def stream_laser_auto_calibration(
 	mode: Literal["all", "both"] | None = None,
 	include_gripper_calibration: bool | None = None,
 	hold_y_enabled: bool | None = None,
+	expect_all: bool = False,
+	trays_returned: bool = False,
 	subscribe_only: bool = False,
 ) -> EventSourceResponse:
 	"""Start or observe automatic laser calibration.
@@ -1107,6 +1118,13 @@ async def stream_laser_auto_calibration(
 	configured z model), or when an unlearned z model is pinned to another Z_EXTENSION_PLACE.
 	A shelf rescan applies the same z model checks to a model it has, and keeps the stored z
 	when the side has none.
+
+	`expect_all=true` (shelf and cell runs) saves the result only when every stored tray was found
+	near its place, and keeps their sizes; the snapshot's `rescan` says what was found. The
+	run then needs every tray and bin in its scope in place; `trays_returned=true` says that those
+	recorded as out were put back, which is recorded once the scan found them. Returns `409` when the layout does
+	not allow the run: a side run while one of its shelves needs recalibration or a tray is out, a
+	cell run on a cell that needs recalibration.
 	"""
 	requested_scope = _build_laser_auto_calibration_scope(
 		side,
@@ -1114,9 +1132,11 @@ async def stream_laser_auto_calibration(
 		cell_idx,
 		mode,
 		include_gripper_calibration,
+		expect_all,
 	).model_copy(
 		update={
 			"hold_y_enabled": hold_y_enabled is not False,
+			"trays_returned": trays_returned and expect_all,
 		}
 	)
 	manager = get_laser_auto_calibration_manager()
@@ -1133,6 +1153,9 @@ async def stream_laser_auto_calibration(
 		if getattr(worker, "_current_command", None) is not None:
 			raise api_error(status.HTTP_409_CONFLICT, "robot_busy", "")
 
+		async with AsyncSessionLocal() as session:
+			await ensure_calibration_allowed(session, worker, requested_scope)
+
 		try:
 			# Reserve laser motion under the same gate as bin workflow creation.
 			# The manager records its task synchronously before this gate is released.
@@ -1144,7 +1167,9 @@ async def stream_laser_auto_calibration(
 	else:
 		snapshot = await manager.get_snapshot()
 
-		if snapshot.requested_scope.model_dump() != requested_scope.model_dump():
+		# Watching does not care how strictly the run judges its result.
+		ignored = {"expect_all", "trays_returned"} if subscribe_only is True else set()
+		if snapshot.requested_scope.model_dump(exclude=ignored) != requested_scope.model_dump(exclude=ignored):
 			raise api_error(status.HTTP_409_CONFLICT, "laser_calibration_scope_conflict")
 
 	queue, initial_snapshot = await manager.subscribe()
@@ -1214,6 +1239,9 @@ async def move_to_cell(request: MoveRequest) -> PositionResponse:
 
 	if cell.calibration_point is None:
 		raise api_error(status.HTTP_400_BAD_REQUEST, "cell_not_calibrated", "")
+
+	async with AsyncSessionLocal() as session:
+		await ensure_cell_position_current(session, (side_enum.value, request.shelf_idx, request.cell_idx))
 
 	cal_point = cell.calibration_point
 
@@ -1546,7 +1574,10 @@ async def calibrate_gripper_open_position_route(request: GripperOpenPositionRequ
 	grid = worker._robot._grid
 	sides = [StorageModuleSide.FRONT, StorageModuleSide.BACK] if request.side is None else [request.side]
 
-	if not any(gripper_probe_cell(grid, side) is not None for side in sides):
+	async with AsyncSessionLocal() as session:
+		excluded = await ungrippable_cell_locations(session)
+
+	if not any(gripper_probe_cell(grid, side, excluded) is not None for side in sides):
 		raise api_error(status.HTTP_400_BAD_REQUEST, "gripper_probe_cell_missing", "")
 
 	async with manual_motion_guard("calibration_gripper_open_position", worker=worker):
@@ -1939,6 +1970,10 @@ async def save_calibration(request: SaveRequest):
 
 	grid.save()
 
+	async with AsyncSessionLocal() as session:
+		if await mark_positions_current(session, [(side_enum.value, request.shelf_idx, request.cell_idx)]):
+			await sync_robot_cell_locations(session, worker._robot)
+
 	return {"success": True}
 
 
@@ -1973,6 +2008,7 @@ async def home_tool_motors() -> CalibrationStatusResponse:
 			allow_stopped_recovery=True,
 		):
 			tool.clear_motion_trip()
+			await tool.retract_held_fingers()
 			await tool._ms.home()
 			await tool._mg.home()
 	except (MotorError, HardwareMotorError) as e:
@@ -3211,6 +3247,7 @@ async def abort_calibration():
 			allow_tray_on_tool=True,
 			allow_stopped_recovery=True,
 		):
+			await tool.retract_held_fingers()
 			await tool.home()
 		worker.clear_needs_home_after_homing(list(TOOL_AXES))
 		await worker.get_status_snapshot(force_refresh=True)

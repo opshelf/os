@@ -63,6 +63,11 @@ _MAX_DECODE_AUS = 150
 _LIVE_FRAMES = 6
 _LIVE_MAX_GAP = 4.0
 _LIVE_MIN_PACE = 0.7
+# How long a snapshot tries the NALU ring before the MJPEG path: covers a refused run until the
+# next key frame (a GOP is about 1 s on the robot's cameras).
+SNAPSHOT_RING_WINDOW_SECONDS = 3.0
+# How long a new MJPEG viewer waits for a ring picture before the worker's first frame instead.
+MJPEG_PRIME_TIMEOUT_SECONDS = 1.0
 
 
 @dataclass(frozen=True)
@@ -73,8 +78,13 @@ class DecodedFrame:
 	access_units: int
 
 
-def _decode_last_gray(codec_name: str, extradata: Optional[bytes], access_units: list[bytes]) -> Optional[np.ndarray]:
-	"""Decode key frame + deltas, keep only the last picture's luma plane."""
+def _decode_last_picture(
+	codec_name: str,
+	extradata: Optional[bytes],
+	access_units: list[bytes],
+	pixel_format: str,
+) -> Optional[np.ndarray]:
+	"""Decode key frame + deltas, keep only the last picture, as `pixel_format` (gray or bgr24)."""
 	context = av.CodecContext.create(codec_name, "r")
 	# Frame threading delays output by a frame per thread and gained nothing on the Pi bench.
 	context.thread_count = 1
@@ -107,7 +117,33 @@ def _decode_last_gray(codec_name: str, extradata: Optional[bytes], access_units:
 	# One picture per unit, or the decoder dropped one and `last` is not the requested picture.
 	if last is None or decoded != len(access_units):
 		return None
-	return last.to_ndarray(format="gray")
+	return last.to_ndarray(format=pixel_format)
+
+
+def _decode_last_gray(codec_name: str, extradata: Optional[bytes], access_units: list[bytes]) -> Optional[np.ndarray]:
+	"""Decode key frame + deltas, keep only the last picture's luma plane."""
+	return _decode_last_picture(codec_name, extradata, access_units, "gray")
+
+
+def _decode_last_jpeg(
+	codec_name: str,
+	extradata: Optional[bytes],
+	access_units: list[bytes],
+	max_frame_width: int,
+	jpeg_quality: int,
+) -> Optional[bytes]:
+	"""Decode the last picture and encode it as the MJPEG path would: same width cap and quality."""
+	picture = _decode_last_picture(codec_name, extradata, access_units, "bgr24")
+	if picture is None:
+		return None
+	success, buffer = cv2.imencode(
+		".jpg",
+		_prepare_tool_camera_frame(picture, max_frame_width),
+		[cv2.IMWRITE_JPEG_QUALITY, jpeg_quality],
+	)
+	if success is False:
+		return None
+	return buffer.tobytes()
 
 
 def _view_backlog(entries: list[tuple[float, bytes, float]]) -> list[float]:
@@ -1108,6 +1144,87 @@ class ToolCameraStreamManager:
 		on the Pi. None when the stream delivers nothing within `timeout` seconds of `after` (of now,
 		when `after` has passed) or the ring holds no key frame.
 		"""
+		run = await self._view_run_after(after, timeout)
+		if run is None:
+			return None
+		codec_name, units, arrival = run
+		started = time.perf_counter()
+		gray = await asyncio.get_running_loop().run_in_executor(
+			_DECODE_EXECUTOR, _decode_last_gray, codec_name, self.nalu_extradata, units
+		)
+		if gray is None:
+			logger.warning("nalu_decode_incomplete", codec=codec_name, access_units=len(units))
+			return None
+		return DecodedFrame(
+			gray=gray,
+			arrival=arrival,
+			decode_ms=(time.perf_counter() - started) * 1000.0,
+			access_units=len(units),
+		)
+
+	async def decode_jpeg_after(self, after: float, timeout: float) -> Optional[bytes]:
+		"""The first view-stream picture taken at or after monotonic time `after`, as a JPEG.
+
+		Same picture choice and refusals as `decode_gray_after`, encoded at the MJPEG path's width
+		cap and quality. It costs one GOP decode on the shared decode thread, where the MJPEG
+		path has to spawn a worker and open its own RTSP session (about 5 s on lb4a-9).
+		"""
+		run = await self._view_run_after(after, timeout)
+		if run is None:
+			return None
+		codec_name, units, _arrival = run
+		jpeg = await asyncio.get_running_loop().run_in_executor(
+			_DECODE_EXECUTOR,
+			_decode_last_jpeg,
+			codec_name,
+			self.nalu_extradata,
+			units,
+			self.max_frame_width,
+			self.jpeg_quality,
+		)
+		if jpeg is None:
+			logger.warning("nalu_decode_incomplete", codec=codec_name, access_units=len(units))
+		return jpeg
+
+	async def _release_mjpeg_worker(self) -> None:
+		"""Stop the MJPEG decode worker once its last viewer leaves, and forget its last frame.
+
+		The manager keeps running for the NALU ring, so without the reset a viewer arriving within
+		`stale_frame_timeout` would find the MJPEG path "fresh", skip priming, and be served the
+		frame the previous viewer saw, from before its own request.
+		"""
+		self._stop_worker()
+		async with self.frame_lock:
+			self.latest_frame = None
+			self.last_frame_at = None
+
+	async def prime_mjpeg_frame(self, timeout: float) -> bool:
+		"""Seed the MJPEG path with a fresh picture from the NALU ring while its worker starts.
+
+		A new MJPEG viewer otherwise waits for the decode worker's spawn and RTSP session before
+		its first frame. The seed is a picture received after this call, so it is never older
+		than the request; the worker's own frames replace it as they arrive. Returns whether
+		a picture was seeded (False when the MJPEG path is already fresh).
+		"""
+		if self.mjpeg_path_stale() is False:
+			return False
+		jpeg = await self.decode_jpeg_after(time.monotonic(), timeout)
+		if jpeg is None:
+			return False
+		async with self.frame_lock:
+			# The worker may have delivered while the decode ran; never replace a newer frame.
+			if self.mjpeg_path_stale() is False:
+				return False
+			self.latest_frame = jpeg
+			self.last_frame_at = time.monotonic()
+		return True
+
+	async def _view_run_after(self, after: float, timeout: float) -> Optional[tuple[str, list[bytes], float]]:
+		"""The view-ring access units from the newest key frame through the first unit taken at or
+		after `after` (received since then, and not from the backlog of a stalled stream), with
+		the codec name and that unit's arrival; None when nothing arrives in time, no key frame
+		is in reach, or the queue lost a unit inside the run.
+		"""
 		deadline = max(time.monotonic(), after) + timeout
 		while True:
 			entries = list(self.nalu_view_ring)
@@ -1144,19 +1261,7 @@ class ToolCameraStreamManager:
 			logger.warning("nalu_decode_gap", codec=codec_name, access_units=target_entry + 1 - key)
 			return None
 		units = [entry[1] for entry in entries[key : target_entry + 1]]
-		started = time.perf_counter()
-		gray = await asyncio.get_running_loop().run_in_executor(
-			_DECODE_EXECUTOR, _decode_last_gray, codec_name, self.nalu_extradata, units
-		)
-		if gray is None:
-			logger.warning("nalu_decode_incomplete", codec=codec_name, access_units=len(units))
-			return None
-		return DecodedFrame(
-			gray=gray,
-			arrival=entries[target_entry][2],
-			decode_ms=(time.perf_counter() - started) * 1000.0,
-			access_units=len(units),
-		)
+		return codec_name, units, target_arrival
 
 	def get_nalu_window(self, seconds: float, source: str = "record") -> list[tuple[float, bytes]]:
 		if source == "record" and self.recording_url != "":
@@ -1309,7 +1414,7 @@ class ToolCameraStreamManager:
 			if want_mjpeg is True and self.process is None:
 				self._start_worker()
 			elif want_mjpeg is False and self.process is not None:
-				self._stop_worker()
+				await self._release_mjpeg_worker()
 
 			# NALU worker liveness, with escalating restart backoff. A failed
 			# spawn must never end the capture loop.
@@ -1560,6 +1665,43 @@ async def probe_camera_frames(camera_id: str) -> bool:
 
 	try:
 		return await manager.wait_for_fresh_frame(manager.first_frame_timeout)
+	finally:
+		await stop_camera_stream_by_id(camera_id)
+
+
+async def capture_snapshot_jpeg(camera_id: str) -> Optional[bytes]:
+	"""One current JPEG from a camera, or None when it delivers no picture in time.
+
+	An RTSP camera answers from its 24/7 NALU ring: one GOP decode of a picture received after
+	the call, instead of the MJPEG worker's spawn and RTSP session. A ring that gives no
+	picture within SNAPSHOT_RING_WINDOW_SECONDS (a worker still connecting, a damaged run), and
+	every other camera, fall back to the MJPEG path. Raises ValueError for an unknown camera.
+	"""
+	manager = camera_registry.get(camera_id)
+
+	if manager is None:
+		raise ValueError(f"Camera '{camera_id}' not found")
+
+	if isinstance(manager, ToolCameraStreamManager):
+		await start_nalu_stream_by_id(camera_id)
+		try:
+			deadline = time.monotonic() + SNAPSHOT_RING_WINDOW_SECONDS
+			while time.monotonic() < deadline:
+				jpeg = await manager.decode_jpeg_after(time.monotonic(), max(0.0, deadline - time.monotonic()))
+				if jpeg is not None:
+					return jpeg
+				# A refused run (lost or damaged unit) clears at the next key frame.
+				await asyncio.sleep(0.1)
+		finally:
+			await stop_nalu_stream_by_id(camera_id)
+		logger.warning("camera_snapshot_ring_unavailable", camera_id=camera_id)
+
+	await start_camera_stream_by_id(camera_id)
+
+	try:
+		if await manager.wait_for_fresh_frame(manager.first_frame_timeout) is False:
+			return None
+		return await manager.get_latest_frame()
 	finally:
 		await stop_camera_stream_by_id(camera_id)
 

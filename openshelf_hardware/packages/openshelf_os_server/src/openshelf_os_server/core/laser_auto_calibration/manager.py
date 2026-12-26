@@ -228,6 +228,11 @@ class LaserAutoCalibrationManager(
                     self._abort_requested = False
                     self._abort_stop_done = None
 
+            # Imported here: inventory_events reaches bin_storage, which imports this package.
+            from openshelf_os_server.middleware.inventory_events import publish_inventory_changed
+
+            # Failed runs too: one that covers several sides may have saved the first.
+            await publish_inventory_changed()
 
     async def _fail_session(self, worker: RobotWorker, exc: Exception) -> None:
         error_detail = await self._build_error_detail(worker, exc)

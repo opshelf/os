@@ -36,6 +36,7 @@ from openshelf_os.operating_mode import OperatingMode
 from openshelf_os.robot.core import DEMO_MAP_MISSING_SUFFIX
 from openshelf_os_server.core import robot as robot_core
 from openshelf_os_server.core.auth import AuthService
+from openshelf_os_server.core.cell_states import blocked_cell_locations, stale_cell_locations
 from openshelf_os_server.core.robot import get_robot_worker
 from openshelf_os_server.core.storage import StorageService
 from openshelf_os_server.database.base import engine
@@ -723,9 +724,11 @@ class CycleTestRunner:
 			self.log(f"Could not read the storage grid: {_failure(resp)[1]}")
 			return None
 		grid = resp.json()
+		async with AsyncSessionLocal() as db:
+			held = await blocked_cell_locations(db) | await stale_cell_locations(db)
 		locations: list[dict[str, Any]] = []
 		unsized: list[str] = []
-		skipped = {"disabled": 0, "maintenance": 0, "deleted": 0}
+		skipped = {"disabled": 0, "maintenance": 0, "deleted": 0, "blocked": 0}
 		for side, key in (("F", "front_module"), ("B", "back_module")):
 			for shelf_position, shelf in enumerate(grid.get(key) or []):
 				if not isinstance(shelf, dict):
@@ -752,6 +755,9 @@ class CycleTestRunner:
 					# robot refuses an item that does not fit, so it cannot be cycled.
 					if any(capacity[axis] <= 0 for axis in capacity):
 						unsized.append(f"{side}:{shelf_idx}:{cell_idx}")
+						continue
+					if (key, shelf_idx, cell_idx) in held:
+						skipped["blocked"] += 1
 						continue
 					locations.append({"side": side, "shelf": shelf_idx, "cell": cell_idx, "capacity": capacity})
 		for kind, count in skipped.items():

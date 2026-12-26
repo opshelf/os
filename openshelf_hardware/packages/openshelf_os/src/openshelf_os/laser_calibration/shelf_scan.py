@@ -67,6 +67,7 @@ def resolve_lower_boundary_shelf_edge(
 	return ShelfSurfaceEdge(
 		x_mm=edge_x_mm,
 		y_mm=seed_y_mm,
+		seeded=True,
 	)
 
 
@@ -101,6 +102,7 @@ def build_known_shelf_edges(
 		ShelfSurfaceEdge(
 			x_mm=edge_x_mm,
 			y_mm=float(y_mm),
+			seeded=True,
 		)
 		for y_mm in known_shelf_edge_y
 	]

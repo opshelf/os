@@ -55,6 +55,8 @@ class ScaleStatus(BaseModel):
     overload: bool = False
     zero: bool = False
     occupied: bool = False
+    # A whole tray was left in the IO box and the scale has not read empty since.
+    holds_tray: bool = False
     threshold_grams: float = 5.0
     decimal_position: int | None = None
     updated_at: str | None = None
@@ -80,6 +82,7 @@ class ScaleManager:
         self._generation = 0
         # Zeroes and calibrations running now; `zero_if_empty` stays out of their way.
         self._readings_changing = 0
+        self._tray_left = False
         self._status: ScaleStatus | None = None
         self._status_monotonic: float | None = None
         self._status_generation: int | None = None
@@ -302,6 +305,26 @@ class ScaleManager:
             return await self._scale.calibrate_weight(timeout=timeout)
 
     # ------------------------------------------------------------------ #
+    #  Whole trays
+    # ------------------------------------------------------------------ #
+
+    def set_tray_left(self, is_left: bool) -> None:
+        """Record that a whole tray was left in the IO box, or that the robot collected it.
+
+        The first stable empty reading also ends it: then a person took the tray.
+        """
+        self._tray_left = is_left
+
+    @property
+    def holds_tray(self) -> bool:
+        """Whether the IO box may still hold a whole tray, so nothing else can be brought there.
+
+        False while the scale cannot be read: nothing would ever end it, and the operator
+        confirms what is in the box then.
+        """
+        return self._tray_left and (self._status is None or self._status.error is None)
+
+    # ------------------------------------------------------------------ #
     #  Status polling and cache
     # ------------------------------------------------------------------ #
 
@@ -386,6 +409,9 @@ class ScaleManager:
             status = self._status_from_reading(data)
             if status.stable is False:
                 return False
+            if status.occupied is False:
+                self._tray_left = False
+            status.holds_tray = self._tray_left
             self._status_generation = generation
         except Exception as exc:
             # Polled every tick: log the failure when the scale goes down, not on every read.
@@ -461,6 +487,10 @@ class DisabledScaleManager:
     """
 
     enabled = False
+    holds_tray = False
+
+    def set_tray_left(self, is_left: bool) -> None:
+        """Nothing to record: without a scale nothing would tell that the tray is gone."""
 
     @property
     def status(self) -> ScaleStatus:

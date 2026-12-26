@@ -14,6 +14,7 @@ from openshelf_os.config.schema import CURRENT_SCHEMA_VERSION
 from openshelf_os.config.settings import DemoFridgeSettings
 from openshelf_os.exceptions import ConfigError, MotorError
 from openshelf_os.fridge import DemoFridge, FridgeSafetyError
+from openshelf_os.scale_manager import DisabledScaleManager
 from openshelf_os.robot.commands import HomeCommand
 from openshelf_os.robot.core import Robot
 from openshelf_os.robot.worker import RobotWorker
@@ -501,7 +502,11 @@ async def test_queued_home_safety_rejection_does_not_mark_hardware_fault(
 ) -> None:
     monkeypatch.setattr(RobotWorker, "_instance", None)
     robot = Robot.__new__(Robot)
-    robot._tool = SimpleNamespace(home=AsyncMock(), reteach_gripper_if_owed=AsyncMock())
+    robot._tool = SimpleNamespace(
+        home=AsyncMock(),
+        retract_held_fingers=AsyncMock(),
+        reteach_gripper_if_owed=AsyncMock(),
+    )
     robot._io = SimpleNamespace(home_door=AsyncMock())
     robot._fridge = SimpleNamespace(
         home_door=AsyncMock(
@@ -927,11 +932,55 @@ async def test_io_transfer_accesses_fridge_for_pick_and_carrier_return() -> None
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("cycle", "expected"),
+    [
+        ("deliver_tray", ["pick", "fridge open", "fridge close", "io open", "io close"]),
+        ("return_tray", ["io open", "io close", "place", "fridge open", "fridge close"]),
+    ],
+)
+async def test_a_whole_tray_passes_the_fridge_door_only_while_it_is_open(cycle: str, expected: list[str]) -> None:
+    robot, tool, fridge, location = robot_with_fridge_access()
+    events: list[str] = []
+
+    def access(name: str):
+        async def run(_coord, **kwargs) -> None:
+            events.append(name)
+            await kwargs["before_approach"]()
+            await kwargs["after_retract"]()
+
+        return run
+
+    tool.pick.side_effect = access("pick")
+    tool.place.side_effect = access("place")
+    fridge.open_for_cell.side_effect = lambda *_args, **_kwargs: events.append("fridge open")
+    fridge.close_door.side_effect = lambda: events.append("fridge close")
+    tool.get_param = AsyncMock(return_value=(40, 50))
+    for name in ("rotate_to_position", "move", "extend_IO_multi_item", "retract", "retract_empty", "clear_alarms"):
+        setattr(tool, name, AsyncMock())
+    robot._set_tray_grip = AsyncMock()
+    robot._require_tray_held = AsyncMock()
+    robot._tool_in_io_box = contextlib.nullcontext
+    robot._io = SimpleNamespace(
+        ensure_door_homed=AsyncMock(),
+        open_door=AsyncMock(side_effect=lambda: events.append("io open")),
+        close_door=AsyncMock(side_effect=lambda: events.append("io close")),
+        home_door=AsyncMock(),
+        scale=DisabledScaleManager(),
+    )
+
+    await getattr(robot, cycle)(AxisCoordinate(10, 20, 1), location)
+
+    assert events == expected
+
+
+@pytest.mark.asyncio
 async def test_home_command_homes_fridge_after_tool_and_io_door() -> None:
     events: list[str] = []
     robot = Robot.__new__(Robot)
     robot._tool = SimpleNamespace(
         home=AsyncMock(side_effect=lambda **_kwargs: events.append("tool")),
+        retract_held_fingers=AsyncMock(),
         reteach_gripper_if_owed=AsyncMock(),
     )
     robot._io = SimpleNamespace(
@@ -955,6 +1004,7 @@ async def test_home_command_propagates_fridge_retraction_guard_error(
     monkeypatch.setattr(fridge_module, "Motor", lambda *_args, **_kwargs: door)
     tool = SimpleNamespace(
         home=AsyncMock(),
+        retract_held_fingers=AsyncMock(),
         reteach_gripper_if_owed=AsyncMock(),
         is_fully_retracted=AsyncMock(return_value=False),
     )
@@ -1012,6 +1062,7 @@ def startup_robot(events: list[str], *, hazards: list[str | None]) -> Robot:
         configure=AsyncMock(
             side_effect=lambda **kwargs: events.append(f"tool:{kwargs['home_on_init']}")
         ),
+        startup_gripper=AsyncMock(),
         startup_home=tool_startup_home,
         stop=AsyncMock(side_effect=lambda: events.append("tool_stop")),
         mark_configured_motors_ready=lambda _failed: None,
@@ -1063,7 +1114,7 @@ async def test_startup_homes_fridge_door_only_after_tool_and_io_door() -> None:
 @pytest.mark.asyncio
 async def test_startup_safety_trip_stops_fridge_door_without_homing_it() -> None:
     events: list[str] = []
-    robot = startup_robot(events, hazards=[None, "the emergency stop was pressed"])
+    robot = startup_robot(events, hazards=[None, None, None, "the emergency stop was pressed"])
 
     reason = await robot.configure(home_on_init=True)
 

@@ -456,7 +456,7 @@ def check_side_taught(
     )
 
 
-def _is_placeholder(cell: Cell) -> bool:
+def is_placeholder(cell: Cell) -> bool:
     # A cell added in the layout editor carries a point at the origin until it is calibrated.
     point = cell.calibration_point
 
@@ -487,7 +487,7 @@ def match_detections_to_grid(
         ys = [
             float(cell.calibration_point.y) - frame_offset_y_mm
             for cell in shelf.cells
-            if not _is_placeholder(cell)
+            if not is_placeholder(cell)
         ]
 
         if ys:
@@ -527,7 +527,7 @@ def match_detections_to_grid(
 
     for shelf in existing_shelves:
         grid_idx = int(shelf.shelf_idx)
-        calibrated = [cell for cell in shelf.cells if not _is_placeholder(cell)]
+        calibrated = [cell for cell in shelf.cells if not is_placeholder(cell)]
 
         if grid_idx not in shelf_pairs:
             if calibrated:
@@ -684,7 +684,7 @@ def select_reference_cell(*, grid: StorageGrid, side: StorageModuleSide) -> Cell
             if (
                 int(cell.cell_idx) == REFERENCE_CELL_IDX
                 and cell.is_manual is True
-                and not _is_placeholder(cell)
+                and not is_placeholder(cell)
             ):
                 return cell
 
@@ -1159,7 +1159,7 @@ def plan_side_apply(
         for grid_key, existing in existing_cells.items()
         if grid_key not in match.matched
         and grid_key not in hidden_keys
-        and not _is_placeholder(existing)
+        and not is_placeholder(existing)
     ]
     layout_changed = (
         len(moved_keys) + len(gone_keys) + len(match.new_cells)
@@ -1207,7 +1207,7 @@ def plan_side_apply(
     def kept_point(existing: Cell, shelf_idx: int) -> CalibrationCoordinate | None:
         point = existing.calibration_point
 
-        if _is_placeholder(existing):
+        if is_placeholder(existing):
             # Never calibrated: there is no pose to move, and a stamp would make it look taught.
             return point
 

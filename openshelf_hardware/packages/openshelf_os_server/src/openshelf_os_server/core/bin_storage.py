@@ -30,6 +30,7 @@ from openshelf_os.exceptions import (
     GRIP_RELEASE_FAILED_CODE,
     TRAY_LEFT_ON_TOOL_CODE,
 )
+from openshelf_os.faults import CELL_NEEDS_RECALIBRATION_CODE, FRIDGE_OFF_CODE
 from openshelf_os.robot.commands import DeliverTrayCommand, ReturnTrayCommand
 
 
@@ -54,9 +55,15 @@ from openshelf_os_server.database.models import (
     StorageBin,
     StorageBinItem,
     StorageBinWorkflow,
+    StorageCellConversion,
 )
 
 
+from openshelf_os_server.core.cell_states import (
+    blocked_cell_locations,
+    out_of_service_cell_locations,
+    stale_cell_locations,
+)
 from openshelf_os_server.core.command_lifecycle import enqueue_internal
 
 
@@ -107,8 +114,10 @@ RESTART_INTERRUPTED_CODE = "command_interrupted"
 # never started either; a return refused the same way still has its tray in the IO box, so it is
 # not in this class. The same holds for a command discarded behind a failed scheduled home.
 HOME_REQUIRED_CODE = "home_required"
-TRAY_NEVER_LEFT_CODES = {GRIP_PICK_FAILED_CODE, TRAY_ON_TOOL_CODE, EMERGENCY_STOP_CODE, HOME_REQUIRED_CODE}
-REFUSED_BEFORE_START_CODES = {TRAY_ON_TOOL_CODE, EMERGENCY_STOP_CODE, HOME_REQUIRED_CODE}
+# The robot's own refusals of a cell. They arrive as the cause (`fault_code`) of a failed command.
+CELL_REFUSED_CODES = {CELL_NEEDS_RECALIBRATION_CODE, FRIDGE_OFF_CODE}
+REFUSED_BEFORE_START_CODES = {TRAY_ON_TOOL_CODE, EMERGENCY_STOP_CODE, HOME_REQUIRED_CODE} | CELL_REFUSED_CODES
+TRAY_NEVER_LEFT_CODES = {GRIP_PICK_FAILED_CODE} | REFUSED_BEFORE_START_CODES
 
 logger = logging.getLogger(__name__)
 
@@ -139,8 +148,8 @@ async def ensure_worker_queue_empty_for_bin_start(worker: RobotWorker) -> None:
 async def is_io_box_occupied(worker: RobotWorker) -> bool | None:
     """Read IO-box occupancy using the cached scale status when available.
 
-    None when the machine has no scale: nothing can read the box, so the operator confirms
-    the bin is in it in the UI. A scale that exists but fails to read counts as empty.
+    None when nothing can read the box, because the machine has no scale or its scale does not
+    answer: only the operator can say what is in it.
     """
     cached = worker.get_cached_scale_status()
     if cached is None and worker.scale_enabled is False:
@@ -160,12 +169,23 @@ async def is_io_box_occupied(worker: RobotWorker) -> bool | None:
     try:
         weight = (await worker.get_scale_data()).absolute_weight
     except Exception as exc:
-        logger.warning("Scale read failed during IO box check; treating as empty: %s", exc, exc_info=exc)
+        logger.warning("Scale read failed during IO box check: %s", exc, exc_info=exc)
         log_io_box_guard(logger, "bin", "read_failed")
-        return False
+        return None
     occupied = weight > SCALE_OCCUPIED_THRESHOLD_GRAMS
     log_io_box_guard(logger, "bin", "occupied" if occupied else "empty", weight_grams=weight)
     return occupied
+
+
+async def ensure_bin_in_io_box(worker: RobotWorker, placement_confirmed: bool = False) -> None:
+    """Refuse a return with no bin in the IO box.
+
+    On a machine without a scale the UI asks the operator before it sends the request. A scale that
+    does not answer needs that confirmation in the request.
+    """
+    occupied = await is_io_box_occupied(worker)
+    if occupied is False or (occupied is None and worker.scale_enabled and placement_confirmed is False):
+        raise BinWorkflowConflict("bin_place_for_return")
 
 
 def ensure_worker_homed_for_bin_motion(worker: RobotWorker) -> None:
@@ -253,6 +273,32 @@ async def reserved_bin_locations(session: AsyncSession) -> set[tuple[str, int, i
     return locations
 
 
+async def unavailable_cell_locations(session: AsyncSession) -> set[tuple[str, int, int]]:
+    """Every cell an ordinary store must avoid: bin homes, blocked cells and stale positions."""
+    return (
+        await reserved_bin_locations(session)
+        | await blocked_cell_locations(session)
+        | await stale_cell_locations(session)
+    )
+
+
+async def unusable_bin_homes(session: AsyncSession) -> set[tuple[str, int, int]]:
+    """Homes whose bin must stay where it is: stale position, maintenance or disabled."""
+    return await stale_cell_locations(session) | out_of_service_cell_locations()
+
+
+async def sync_robot_cell_locations(session: AsyncSession, robot: Any = None) -> None:
+    """Tell the live robot which cells to avoid; it otherwise only learns them at startup."""
+    if robot is None:
+        import openshelf_os_server.core.robot as robot_core  # noqa: PLC0415
+
+        robot = getattr(robot_core.robot_worker, "_robot", None)
+    if robot is None:
+        return
+    robot.set_reserved_cell_locations(await unavailable_cell_locations(session))
+    robot.set_stale_cell_locations(await stale_cell_locations(session))
+
+
 async def reserved_bin_barcodes(session: AsyncSession) -> set[str]:
     """Return identities of registered trays that application-created items cannot claim."""
     rows = (
@@ -319,14 +365,35 @@ class BinStorageService:
         self.session = session
 
     async def sync_config(self) -> None:
-        """Upsert configured bins and deactivate removed, unused definitions."""
+        """Upsert configured bins and deactivate removed, unused definitions.
+
+        A removed bin's row is history: a bin configured later with the same barcode gets a
+        row of its own, so it starts empty.
+        """
         configured = get_root_config().storage.bins
         configured_barcodes = configured_bin_barcodes()
         existing = {
             row.barcode: row
-            for row in (await self.session.execute(select(StorageBin))).scalars().all()
+            for row in (
+                await self.session.execute(select(StorageBin).where(StorageBin.active.is_(True)))
+            ).scalars()
         }
+        # A cell change under way owns its bin until it is finished; see core.storage_layout.
+        converting = {
+            (row.side, row.shelf_idx, row.cell_idx)
+            for row in await self.session.scalars(select(StorageCellConversion))
+        }
+        # Removed bins go first: a new one may take over their cell.
+        for barcode, row in existing.items():
+            if barcode in configured_barcodes or (row.side, row.shelf_idx, row.cell_idx) in converting:
+                continue
+            if await self._member_count(row.id) == 0 and row.status == "at_home":
+                row.active = False
+        await self.session.flush()
         for entry in configured:
+            home = entry.home_location
+            if (home.side, home.shelf_idx, home.cell_idx) in converting:
+                continue
             barcode_item = (
                 await self.session.execute(select(Item).where(Item.barcode == entry.barcode))
             ).scalar_one_or_none()
@@ -388,20 +455,9 @@ class BinStorageService:
                 for key, value in values.items():
                     setattr(row, key, value)
 
-        for barcode, row in existing.items():
-            if barcode not in configured_barcodes:
-                member_count = await self._member_count(row.id)
-                if member_count == 0 and row.status == "at_home":
-                    row.active = False
         await self.session.commit()
 
-        # Runtime assign/unassign must reach the live robot, which otherwise only learns
-        # bin homes at startup and would accept explicit stores into a new bin's cell.
-        import openshelf_os_server.core.robot as robot_core  # noqa: PLC0415
-
-        robot = getattr(robot_core.robot_worker, "_robot", None)
-        if robot is not None:
-            robot.set_reserved_cell_locations(await reserved_bin_locations(self.session))
+        await sync_robot_cell_locations(self.session)
 
     async def _member_count(self, bin_id: int) -> int:
         result = await self.session.execute(
@@ -485,6 +541,11 @@ class BinStorageService:
     async def serialize_bin(self, row: StorageBin) -> dict[str, Any]:
         members = await self._contents([int(row.id)])
         return self._serialize_bin_row(row, members.get(int(row.id), []))
+
+    async def serialize_bins(self, rows: Sequence[StorageBin]) -> list[dict[str, Any]]:
+        """Serialize several bins with their contents read in one query."""
+        contents = await self._contents([int(row.id) for row in rows])
+        return [self._serialize_bin_row(row, contents.get(int(row.id), [])) for row in rows]
 
     async def item_bin(self, item_id: int) -> Optional[StorageBin]:
         return (
@@ -668,6 +729,14 @@ class BinStorageService:
     @staticmethod
     def _compartment_span(inside: float, count: int) -> float:
         return max(0.0, (inside - (count - 1) * TRAY_DIVIDER_THICKNESS_MM) / count)
+
+    @classmethod
+    def has_usable_compartments(cls, inside: dict[str, float], layout: Optional[dict[str, int]]) -> bool:
+        """Whether the dividers leave room for an item."""
+        return layout is None or (
+            cls._compartment_span(inside["width"], layout["columns"]) > 0
+            and cls._compartment_span(inside["length"], layout["rows"]) > 0
+        )
 
     @classmethod
     def _compartment_dimensions(cls, bin_row: StorageBin) -> dict[str, float]:
@@ -924,6 +993,10 @@ class BinStorageService:
                 fitting.append(row)
         if not fitting:
             return None, self._no_fit_reason(item, bins)
+        unusable = await unusable_bin_homes(self.session)
+        fitting = [row for row in fitting if (row.side, row.shelf_idx, row.cell_idx) not in unusable]
+        if not fitting:
+            return None, "bins_out_of_service"
         if not any(row.status == "at_home" for row in fitting):
             return None, "bins_outside"
         roomy: list[tuple[StorageBin, list[Item]]] = []
@@ -1337,6 +1410,8 @@ class BinStorageService:
                 raise NoCompatibleBinError(reason)
         else:
             raise ValueError("Expected store or retrieve")
+        if (tray.side, tray.shelf_idx, tray.cell_idx) in await stale_cell_locations(self.session):
+            raise BinWorkflowConflict("cell_needs_recalibration")
         # Atomic per-tray reservation, not a global operation lock.
         claimed = await self.session.execute(
             update(StorageBin)
@@ -1630,6 +1705,8 @@ class BinStorageService:
         tray = await self.session.get(StorageBin, workflow.bin_id)
         if tray is None:
             raise BinWorkflowConflict("bin_gone")
+        if (tray.side, tray.shelf_idx, tray.cell_idx) in await stale_cell_locations(self.session):
+            raise BinWorkflowConflict("cell_needs_recalibration")
         workflow.resolution = {**(workflow.resolution or {}), "confirmed_item_ids": confirmed_ids}
         error = await self._return_contents_error(workflow, tray)
         if error:
@@ -1751,8 +1828,11 @@ class BinStorageService:
                 )
             )
         ).all()
+        unusable = await unusable_bin_homes(self.session)
         trays: list[tuple[StorageBin, int, int]] = []
         for row in bins:
+            if row.id != outside_id and (row.side, row.shelf_idx, row.cell_idx) in unusable:
+                continue
             room = await self.batch_room(row, access_level_id)
             if room is not None:
                 trays.append((row, *room))
@@ -1946,7 +2026,8 @@ class BinStorageService:
         if payload.get("command") != expected:
             return False
         if payload.get("message") != "success":
-            code = payload.get("code")
+            cause = payload.get("fault_code")
+            code = cause if cause in CELL_REFUSED_CODES else payload.get("code")
             error = str(payload.get("error") or "Bin motion failed")
             if code in TRAY_NEVER_LEFT_CODES and (
                 code not in REFUSED_BEFORE_START_CODES or workflow.state == "retrieving_bin"

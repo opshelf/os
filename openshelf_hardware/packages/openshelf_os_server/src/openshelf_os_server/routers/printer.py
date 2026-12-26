@@ -14,7 +14,7 @@ from pydantic import BaseModel, Field
 
 from openshelf_os.operating_mode import OperatingMode
 from openshelf_os.common import PrinterSettings, RootConfig
-from openshelf_os.config.settings import BARCODE_MAX_LENGTH
+from openshelf_os.config.settings import BARCODE_MAX_LENGTH, StorageBinLocationSettings
 
 from openshelf_os_server.core.label_printer import Symbology, build_label_job
 from openshelf_os_server.core.printer_status import (
@@ -72,6 +72,9 @@ class PrinterStatusResponse(BaseModel):
 
 class PrintLabelRequest(BaseModel):
     barcode: str = Field(min_length=1, max_length=BARCODE_MAX_LENGTH, pattern=r"^[\x20-\x7E]+$")
+    home_location: StorageBinLocationSettings | None = Field(
+        default=None, description="Prints the label of a new multi-item bin with this home cell, before the bin is saved."
+    )
     # Overrides printer.item_symbology for this label; bin labels are always Code 128.
     symbology: Symbology | None = None
 
@@ -272,10 +275,13 @@ def _bin_home_label(payload: str) -> str | None:
     """Home cell of the multi-item bin with this barcode, as ``F:shelf:cell``."""
     for bin_setting in get_root_config().storage.bins:
         if bin_setting.barcode == payload:
-            home = bin_setting.home_location
-            side = "F" if home.side == "front_module" else "B"
-            return f"{side}:{home.shelf_idx}:{home.cell_idx}"
+            return _home_label(bin_setting.home_location)
     return None
+
+
+def _home_label(home: StorageBinLocationSettings) -> str:
+    side = "F" if home.side == "front_module" else "B"
+    return f"{side}:{home.shelf_idx}:{home.cell_idx}"
 
 
 def _print_payload(
@@ -326,13 +332,17 @@ async def print_label(request: PrintLabelRequest) -> PrintLabelResponse:
     the barcode as text above them, `qr` prints a QR code at the left edge with the
     barcode wrapped beside it, so the label can be trimmed for small items. Item labels
     omit the text when `human_readable` is off in the printer config. A multi-item bin's
-    label is always Code 128 with text and adds its home cell (e.g. `F:0:0`). The response
+    label is always Code 128 with text and adds its home cell (e.g. `F:0:0`); send
+    `home_location` for a bin that is not saved yet. The response
     reports the symbology used. Mock mode simulates printing without a physical artifact.
     This operation has no idempotency key; a retry may print another label. A printer
     write failure returns `503`.
     """
     settings = get_root_config().printer
-    location = _bin_home_label(request.barcode)
+    if request.home_location is None:
+        location = _bin_home_label(request.barcode)
+    else:
+        location = _home_label(request.home_location)
     if location is None:
         symbology: Symbology = request.symbology or settings.item_symbology
         human_readable = settings.human_readable

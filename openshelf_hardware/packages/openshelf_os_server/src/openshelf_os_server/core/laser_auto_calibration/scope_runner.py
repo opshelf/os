@@ -374,7 +374,13 @@ class ScopeRunnerMixin:
             if requested_scope.shelf_idx is None:
                 raise ValueError("Single-shelf auto calibration requires a shelf index")
 
-            await self._run_single_shelf(worker, side, int(requested_scope.shelf_idx))
+            await self._run_single_shelf(
+                worker,
+                side,
+                int(requested_scope.shelf_idx),
+                expect_all=requested_scope.expect_all,
+                trays_returned=requested_scope.trays_returned,
+            )
 
             return
 
@@ -389,6 +395,8 @@ class ScopeRunnerMixin:
                     shelf_idx=int(requested_scope.shelf_idx),
                     cell_idx=int(requested_scope.cell_idx),
                 ),
+                expect_all=requested_scope.expect_all,
+                trays_returned=requested_scope.trays_returned,
             )
 
             return
@@ -458,6 +466,9 @@ class ScopeRunnerMixin:
         )
 
         if detected_cell is None:
+            await self._update_snapshot(
+                rescan=LaserAutoCalibrationRescan(accepted=False, found=0, expected=1, reason="count_mismatch")
+            )
             raise ValueError(
                 f"No detected cell matched calibration target {target.shelf_idx}:{target.cell_idx}"
             )
@@ -469,6 +480,9 @@ class ScopeRunnerMixin:
         worker: RobotWorker,
         side: StorageModuleSide,
         shelf_idx: int,
+        *,
+        expect_all: bool = False,
+        trays_returned: bool = False,
     ) -> None:
         config = get_root_config()
         scan_config = config.robot.grid.scan
@@ -524,6 +538,8 @@ class ScopeRunnerMixin:
             side,
             analysis,
             shelf_idx,
+            expect_all=expect_all,
+            trays_returned=trays_returned,
         )
 
     async def _run_single_cell(
@@ -531,6 +547,9 @@ class ScopeRunnerMixin:
         worker: RobotWorker,
         side: StorageModuleSide,
         target: laser_module.SingleCellRescanTarget,
+        *,
+        expect_all: bool = False,
+        trays_returned: bool = False,
     ) -> None:
         analysis, candidate, _ = await self._run_single_cell_scan(
             worker,
@@ -543,6 +562,8 @@ class ScopeRunnerMixin:
             analysis,
             target,
             candidate,
+            expect_all=expect_all,
+            trays_returned=trays_returned,
         )
 
     async def _home_after_abort(self, worker: RobotWorker) -> None:
