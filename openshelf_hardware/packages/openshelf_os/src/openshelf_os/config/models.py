@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 from typing import (
     Any,
     Iterable,
@@ -449,6 +450,18 @@ class RobotBus(BaseModel):
     motor: ModbusBusConfig
     scale: ModbusBusConfig
     laser: Optional[ModbusBusConfig] = None
+    # The fridge's SF-205R-A1 thermostat; absent on machines without a fridge.
+    fridge: Optional[ModbusBusConfig] = None
+
+    @model_validator(mode="after")
+    def _validate_fridge_port(self) -> "RobotBus":
+        """The thermostat has its own serial client, so sharing a port would garble motor frames."""
+        if self.fridge is None:
+            return self
+        used = [bus.port for bus in (self.motor, self.scale, self.laser) if bus is not None]
+        if os.path.realpath(self.fridge.port) in {os.path.realpath(port) for port in used}:
+            raise ValueError("robot.bus.fridge.port must not be shared with another bus")
+        return self
 
 
 class Parameters(BaseModel):

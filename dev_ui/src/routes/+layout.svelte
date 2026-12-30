@@ -8,6 +8,7 @@
 		consumeHandoff,
 		createReconnectingEventSource,
 		developerPin,
+		getFridge,
 		getSizerStatus,
 		isAuthenticated,
 		loginAsDeveloper,
@@ -33,6 +34,7 @@
 		href: string;
 		label: string;
 		requiresSizer?: boolean;
+		requiresFridge?: boolean;
 	};
 
 	const links: NavLink[] = [
@@ -48,6 +50,7 @@
 	const moreLinks: NavLink[] = [
 		{ href: '/scale', label: 'scale' },
 		{ href: '/sizer', label: 'sizer', requiresSizer: true },
+		{ href: '/fridge', label: 'fridge', requiresFridge: true },
 		{ href: '/scanner', label: 'scanner' },
 		{ href: '/printer', label: 'printer' },
 		{ href: '/wifi', label: 'wifi' }
@@ -66,6 +69,7 @@
 	let apiState = $state<'unknown' | 'down' | 'up'>('unknown');
 	let deviceLabel = $state('');
 	let isSizerEnabled = $state(false);
+	let isFridgeEnabled = $state(false);
 	let statusStream: ReturnType<typeof createReconnectingEventSource> | null = null;
 
 	const isMoreOpen = $derived(
@@ -93,6 +97,15 @@
 		}
 
 		isSizerEnabled = sizerStatus.status === 'fulfilled' && sizerStatus.value.enabled === true;
+	}
+
+	// On its own: an unplugged fridge takes seconds to time out and must not hold up the rest.
+	async function loadFridgeLink(): Promise<void> {
+		try {
+			isFridgeEnabled = (await getFridge()).enabled;
+		} catch {
+			isFridgeEnabled = false;
+		}
 	}
 
 	function setApiState(state: 'unknown' | 'down' | 'up'): void {
@@ -149,6 +162,7 @@
 
 			authReady = true;
 			void loadNavigationState();
+			void loadFridgeLink();
 
 			const stream = createReconnectingEventSource({
 				path: '/robot/status',
@@ -237,7 +251,7 @@
 	{#if isMoreOpen === true}
 		<ul>
 			{#each moreLinks as link}
-				{#if link.requiresSizer !== true || isSizerEnabled === true}
+				{#if (link.requiresSizer !== true || isSizerEnabled === true) && (link.requiresFridge !== true || isFridgeEnabled === true)}
 					<li>
 						<a
 							href={devicePath(link.href)}

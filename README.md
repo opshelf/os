@@ -111,7 +111,13 @@ the default modbus bus config prefers stable symlinks for the waveshare ch344l h
 /dev/openshelf-rs485-ch1  motor bus, 115200 baud
 /dev/openshelf-rs485-ch2  scale bus, 9600 baud
 /dev/openshelf-rs485-ch3  laser bus, 115200 baud
-/dev/openshelf-rs485-ch4  spare rs485 channel
+/dev/openshelf-rs485-ch4  fridge thermostat, 9600 baud (spare on machines without a fridge)
+```
+
+a machine with a fridge (sf-205r-a1 thermostat, unit 1) enables it by adding its bus to the config; the dev ui then shows a fridge page:
+
+```json
+"robot": { "bus": { "fridge": { "port": "/dev/openshelf-rs485-ch4", "baudrate": 9600, "timeout": 0.5 } } }
 ```
 
 the symlinks come from a udev rule, for example `/etc/udev/rules.d/99-openshelf-waveshare-rs485.rules`:

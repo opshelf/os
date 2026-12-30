@@ -546,3 +546,46 @@ class SharedModbusController:
                     client.ctx.comm_params.timeout_connect = previous_timeout
             if busy_after_s > 0:
                 self.hold_unit(unit_id, busy_after_s)
+
+    async def read_coils(self, unit_id: int, address: int, count: int) -> tuple[bool, ...]:
+        """Read `count` coils (function 01)."""
+        self._require_connected()
+
+        async def read_operation(client: AsyncModbusSerialClient) -> tuple[bool, ...]:
+            result = self._validate_modbus_response(
+                await client.read_coils(address=address, count=count, device_id=int(unit_id)),
+                no_response_message=f"No response from unit {unit_id} while reading {count} coil(s) at {address}",
+                error_message=f"Read error from unit {unit_id}, coil {address}",
+            )
+            # pymodbus pads the reply to whole bytes.
+            bits = list(result.bits)
+            if len(bits) < count:
+                raise ModbusError(f"Expected {count} coil(s) from unit {unit_id}, got {len(bits)}")
+            return tuple(bool(bit) for bit in bits[:count])
+
+        async with self._port_for_unit(unit_id):
+            return await self._run_with_reconnect_retry(
+                read_operation,
+                attempts=2,
+                failure_message="Modbus coil read failed after reconnect",
+                unexpected_message=f"Unexpected error reading coils from unit {unit_id}",
+            )
+
+    async def write_coil(self, unit_id: int, address: int, value: bool) -> None:
+        """Write one coil (function 05)."""
+        self._require_connected()
+
+        async def write_operation(client: AsyncModbusSerialClient) -> None:
+            self._validate_modbus_response(
+                await client.write_coil(address=address, value=value, device_id=int(unit_id)),
+                no_response_message=f"No response from unit {unit_id} while writing coil {address}",
+                error_message=f"Write error to unit {unit_id}, coil {address}",
+            )
+
+        async with self._port_for_unit(unit_id):
+            await self._run_with_reconnect_retry(
+                write_operation,
+                attempts=2,
+                failure_message="Modbus coil write failed after reconnect",
+                unexpected_message=f"Unexpected error writing a coil to unit {unit_id}",
+            )

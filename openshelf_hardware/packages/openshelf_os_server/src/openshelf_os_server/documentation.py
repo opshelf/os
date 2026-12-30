@@ -101,6 +101,7 @@ TAGS = [
             "demo",
             "Authenticated demonstration-cycle control. Requires configured cells and robot hardware.",
         ),
+        ("fridge", "Refrigerated cabinet: temperatures, switches, and thermostat settings. Independent of robot readiness."),
         ("wifi", "NetworkManager wireless configuration on the device."),
         (
             "onboarding",

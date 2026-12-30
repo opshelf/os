@@ -50,7 +50,7 @@ centrally in `api.ts`, so components keep showing `err.message` and need no wrap
   Wi-Fi, USB, IP, CAS, PIN, token.
 - Glossary, fixed across the whole UI:
   robot 机器人 · motor 电机 · axis 轴 · home/homing 回零 · reset 复位 · alarm 报警 ·
-  cell 仓位 · shelf 货架 · bin 料箱 · tray 托盘 · gripper 夹爪 · fridge door 冷藏门 ·
+  cell 仓位 · shelf 货架 · bin 料箱 · tray 托盘 · gripper 夹爪 · fridge door 冷藏门 · fridge 冷藏柜 ·
   calibration 校准 · cycle test 循环测试 · quick test 快速测试 · storage layout 存储布局 ·
   barcode 条码 · item 物品 · chemical 化学品 · sizer 尺寸测量仪 · scale 电子秤 ·
   scanner 扫码枪 · printer 标签打印机 · camera 摄像头 · power rail 电源轨 ·

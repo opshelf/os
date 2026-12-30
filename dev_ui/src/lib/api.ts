@@ -1194,6 +1194,53 @@ export const getIOBoxSizerConfig = getSizerConfig;
 export const setIOBoxSizerConfig = setSizerConfig;
 export const measureIOBoxSizer = measureSizer;
 
+export type FridgeSwitch = 'power' | 'light' | 'defog' | 'defrost';
+
+export interface FridgeReading {
+	cabinet_temp: number | null;
+	defrost_probe_temp: number | null;
+	power: boolean;
+	compressor: boolean;
+	fan: boolean;
+	light: boolean;
+	defog: boolean;
+	defrosting: boolean;
+	defrost_heater: boolean;
+	cabinet_probe_fault: boolean;
+	defrost_probe_fault: boolean;
+	high_alarm: boolean;
+	low_alarm: boolean;
+	settings: Record<string, number>;
+	limits: Record<string, { min: number; max: number; step: number }>;
+}
+
+export interface FridgeStatus {
+	enabled: boolean;
+	reading: FridgeReading | null;
+	error: string | null;
+	error_code: string | null;
+}
+
+export async function getFridge(): Promise<FridgeStatus> {
+	return apiFetch<FridgeStatus>('/fridge');
+}
+
+export async function setFridgeSwitch(name: FridgeSwitch, on: boolean): Promise<FridgeReading> {
+	return apiFetch<FridgeReading>(`/fridge/switches/${name}`, {
+		method: 'POST',
+		headers: { 'Content-Type': 'application/json' },
+		body: JSON.stringify({ on })
+	});
+}
+
+export async function setFridgeSetting(name: string, value: number): Promise<FridgeReading> {
+	return apiFetch<FridgeReading>(`/fridge/settings/${name}`, {
+		method: 'PUT',
+		headers: { 'Content-Type': 'application/json' },
+		body: JSON.stringify({ value })
+	});
+}
+
 export interface ScannerStatus {
 	connected: boolean;
 	enabled: boolean;

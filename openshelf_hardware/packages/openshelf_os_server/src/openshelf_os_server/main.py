@@ -136,6 +136,7 @@ from openshelf_os_server.routers import (
     chemicals,
     cycle_test,
     demo,
+    fridge,
     import_jobs,
     iobox_sizer,
     onboarding,
@@ -1504,6 +1505,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             await stop_robot_worker()
             logger.info("robot_worker_stopped")
             await stop_iobox_sizer()
+        await fridge.close_fridge_thermostat()
         if storage_override_set is True:
             app.dependency_overrides.pop(StorageService, None)
 
@@ -1692,6 +1694,7 @@ app.include_router(printer.router, prefix="/api/print")
 app.include_router(cycle_test.router)
 app.include_router(calibration.router)
 app.include_router(demo.router)
+app.include_router(fridge.router, prefix="/api/fridge")
 app.include_router(system.router, prefix="/api/system")
 app.include_router(wifi.router, prefix="/api/wifi")
 app.include_router(onboarding.router, prefix="/api/onboarding")
