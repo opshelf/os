@@ -187,8 +187,8 @@ UNPOWERED = 0x00
 
 
 class GripperBus:
-    """A gripper whose activation stroke ends when `stroke_done` is set and whose retract ends when
-    `retract_done` is set."""
+    """A gripper whose activation stroke ends when `stroke_done` is set and whose retract, which no
+    command stops, ends when `retract_done` is set."""
 
     def __init__(self, status: int) -> None:
         self.status = status
@@ -205,6 +205,8 @@ class GripperBus:
         self, _motor_id: int, _register: int, _count: int, **_options: object
     ) -> list[int]:
         moving = self.retracting.is_set() and not self.retract_done.is_set()
+        if self.retracting.is_set() and self.retract_done.is_set():
+            self.position = 0xFF
         return [self.status & 0x3F if moving else self.status, self.position << 8, 0]
 
     async def read_holding_registers(self, _motor_id: int, _register: int) -> int:
@@ -223,10 +225,6 @@ class GripperBus:
             self.stroking.set()
         elif value == 0x090B:
             self.retracting.set()
-            if self.retract_done.is_set():
-                self.position = 0xFF
-        elif value == 0x0003:
-            self.retracting.clear()
 
 
 def with_real_gripper(robot: Robot, bus: GripperBus) -> Tool:
@@ -414,9 +412,9 @@ async def test_an_estop_cancelled_finger_command_activation_is_owed_again(worker
     assert gripper.activation_held is False
 
 
-async def test_an_estop_cancelled_initialize_retract_leaves_the_fingers_owed(worker_for) -> None:
-    """A missed pick leaves the fingers splayed on an activated drive. The cancelled retract of an
-    Initialize must not let the next home withdraw the tool with the fingers still out."""
+async def test_an_estop_cancelled_initialize_retract_owes_the_activation(worker_for) -> None:
+    """A missed pick leaves the fingers splayed on an activated drive. The drive finishes the
+    cancelled retract of an Initialize unwatched, so the next home must re-teach the gripper."""
     robot = make_robot()
     bus = GripperBus(EMPTY)
     bus.position = 0x20
@@ -429,13 +427,13 @@ async def test_an_estop_cancelled_initialize_retract_leaves_the_fingers_owed(wor
     initialize.cancel()
     await asyncio.gather(initialize, return_exceptions=True)
 
-    assert bus.commands == [0x090B, 0x0003]
+    assert bus.commands == [0x090B]
     assert tool.gripper_activation_held is True
 
     bus.retract_done.set()
     robot._motion_safety.unblock()
     await robot.handle_command(HomeCommand())
 
-    assert bus.commands[2:] == [0x090B, "home", 0, 1]
+    assert bus.commands[1:] == ["home", 0, 1]
     assert tool.gripper_activation_held is False
     await robot._cabinet.stop()

@@ -33,10 +33,6 @@ DEFAULT_GRIP_FORCE = 0x30
 DEFAULT_RELEASE_FORCE = 0x80
 # Control reg held at 0 before the 1 write; the hand re-activation that fixed lb4a-9 (2026-12-12) used 1 s.
 DEACTIVATE_HOLD_S = 1.0
-# Control register stops (Homwing manual 6.2.1): rACT=0 stops an activation and leaves the drive
-# unactivated; clearing rGTO alone stops a preset move and keeps the activation.
-STOP_ACTIVATION = 0x0000
-STOP_MOVE = 0x0003
 
 
 class GripObject(IntEnum):
@@ -232,16 +228,14 @@ class Servo:
             self._configured = True
 
             if state.position < RELEASE_POSITION - RETRACTED_MARGIN:
-                try:
-                    await self.close()
-                except asyncio.CancelledError:
-                    await self._stop_fingers(STOP_MOVE)
-                    raise
+                # A cancel leaves the drive to finish this retract (<1 s): it ignores a cleared rGTO
+                # mid-move, whatever the manual says (lb4a-6, 2026-12-29).
+                await self.close()
 
             self._emit_init("ready")
         except asyncio.CancelledError:
             # Whichever step the cancel cut short (the activation stroke, the preset writes or the
-            # retract), the drive may be unactivated or the fingers part way out: owe the configure.
+            # retract), the drive may be unactivated or the fingers still out: owe the configure.
             # Only a tool known empty makes it a safety hold; with the contents unknown or a tray
             # possible, a hold would let may_hold_tray count the unreadable gripper as empty.
             self.hold_activation(held=reactivate is True or self.holding is False)
@@ -259,13 +253,14 @@ class Servo:
             self.activation_held = True
         self._emit_init("pending")
 
-    async def _stop_fingers(self, command: int) -> None:
-        """Cancelling a finger motion only stops the polling: the drive finishes it by itself."""
+    async def _stop_activation(self) -> None:
+        """Cancelling the activation only stops the polling: the drive finishes the stroke by itself
+        unless rACT is cleared, which leaves it unactivated."""
         # A safety stop goes ahead of the reads and writes queued on the shared port.
         priority = port_priority.set(True)
         try:
             await self._controller.write_single_register(
-                self._motor_id, self._control_reg, command
+                self._motor_id, self._control_reg, 0x0
             )
         except Exception as e:
             logger.warning("gripper stop failed; the fingers may finish: %s", e, exc_info=e)
@@ -287,7 +282,7 @@ class Servo:
                 )
             await self.wait_for_activate()
         except asyncio.CancelledError:
-            await self._stop_fingers(STOP_ACTIVATION)
+            await self._stop_activation()
             raise
         # Finger positions are relative to the travel each activation learns.
         self.activation_count += 1
