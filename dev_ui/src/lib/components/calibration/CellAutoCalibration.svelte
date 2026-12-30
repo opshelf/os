@@ -38,6 +38,8 @@
 
 	let snapshot = $state<LaserAutoCalibrationSnapshot | null>(null);
 	let storageGrid = $state<StorageGrid | null>(null);
+	// The grid as the shown run started: a shelf found empty is dropped from `storageGrid` when the run completes.
+	let runStartGrid = $state<StorageGrid | null>(null);
 	let error = $state<string>('');
 	let message = $state<string>('');
 	let isLoading = $state<boolean>(true);
@@ -179,6 +181,7 @@
 			}
 
 			storageGrid = nextStorageGrid;
+			runStartGrid = nextStorageGrid;
 			syncScopeSelection(getSnapshotRequestedScope(nextSnapshot));
 
 			if (shouldAutoConnect(nextSnapshot) === true) {
@@ -568,7 +571,7 @@
 			return t('shelf {shelf}', { shelf: requestedShelf });
 		}
 
-		const shelves = getShelvesForSide(side === 1 ? 'back_module' : 'front_module');
+		const shelves = (side === 1 ? runStartGrid?.back_module : runStartGrid?.front_module) ?? [];
 		const shelf = shelves.find((candidate) =>
 			candidate.cells.some((cell) => {
 				const height = (cell.calibration_point?.y ?? -Infinity) - edgeY;
@@ -670,6 +673,7 @@
 		}
 
 		activeRequestedScope = getRequestedScope();
+		runStartGrid = storageGrid;
 		measuredGripperResult = null;
 
 		didCloseStream();

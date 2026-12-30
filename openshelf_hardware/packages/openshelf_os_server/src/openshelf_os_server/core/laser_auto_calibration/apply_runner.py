@@ -897,7 +897,6 @@ class ApplyRunnerMixin:
         if not rows:
             return
 
-        self._tray_dimension_rows = [*getattr(self, "_tray_dimension_rows", []), *rows]
         try:
             for row in rows:
                 laser_module.print_status(
@@ -905,7 +904,7 @@ class ApplyRunnerMixin:
                     f"height={row.height_mm} length={row.length_mm} step={row.step_mm} "
                     f"applied={','.join(row.applied) or 'none'} flags={','.join(row.flags) or 'none'}"
                 )
-            await self._update_snapshot(tray_dimensions=list(self._tray_dimension_rows))
+            await self._update_snapshot(tray_dimensions=[*self._snapshot.tray_dimensions, *rows])
             tray_dimensions.write_rows(Path(analysis.metadata_path).parent, rows)
         except Exception as exc:
             logger.warning("laser_auto_calibration_tray_dimensions_record_failed", exc_info=exc)
@@ -926,7 +925,6 @@ class ApplyRunnerMixin:
             current_stage="apply",
         )
         self._change_report_sides = []
-        self._tray_dimension_rows = []
         failures: list[tuple[StorageModuleSide, _SideNotApplicable]] = []
 
         for completed_result in completed_results:
@@ -954,7 +952,7 @@ class ApplyRunnerMixin:
 
         # The kiosk reads cells from the status stream, which publishes only on commands and
         # safety changes; without this a connected kiosk keeps the old sizes.
-        if any(row.applied for row in self._tray_dimension_rows):
+        if any(row.applied for row in self._snapshot.tray_dimensions):
             await worker.get_status_snapshot(force_refresh=True)
 
         if failures:
@@ -1039,7 +1037,6 @@ class ApplyRunnerMixin:
             hidden = {cell_idx for _, shelf, cell_idx in await _hidden_cells(side) if shelf == int(shelf_idx)}
             layout_kept = _keep_rescanned_sizes(cells_before, cells_after, hidden)
             # A shelf run flies no scout line, so it measures width and length only.
-            self._tray_dimension_rows = []
             rows = await self._measure_tray_dimensions(
                 side,
                 analysis,

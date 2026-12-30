@@ -68,6 +68,10 @@ class Dimensions(BaseModel):
 	height: float
 
 
+def has_size(dimensions: Dimensions) -> bool:
+	return min(dimensions.width, dimensions.height, dimensions.length) > 0
+
+
 class CellStatus(str, Enum):
 	OCCUPIED = "occupied"
 	AVAILABLE = "available"

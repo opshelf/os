@@ -20,7 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 import openshelf_os_server.core.robot as robot_core
 from openshelf_os.config.settings import StorageBinSettings
 from openshelf_os.robot.commands import DeliverTrayCommand, ReturnTrayCommand
-from openshelf_os.storage import CellStatus, Dimensions, StorageModuleSide
+from openshelf_os.storage import CellStatus, Dimensions, StorageModuleSide, has_size
 from openshelf_os_server.core.bin_storage import (
     ACTIVE_STATES,
     CRASH_FAILURE_CODES,
@@ -124,10 +124,6 @@ class Conversion:
     release_items: bool
     barcode: Optional[str] = None
     compartments: Optional[dict[str, int]] = None
-
-
-def has_size(dimensions: Any) -> bool:
-    return min(dimensions.width, dimensions.height, dimensions.length) > 0
 
 
 def has_real_position(cell: Any) -> bool:

@@ -50,7 +50,7 @@ from openshelf_os.laser_calibration.recording import (
 )
 from openshelf_os.laser_calibration.scan import ScanAnalysisResult, ScanDetectedCell
 from openshelf_os.laser_calibration.shelf_scout import ShelfSurfaceEdge
-from openshelf_os.storage import Dimensions, Shelf, StorageModuleSide
+from openshelf_os.storage import Dimensions, Shelf, StorageModuleSide, has_size
 
 TRAY_DIMENSIONS_FILENAME = "tray_dimensions.json"
 
@@ -59,6 +59,9 @@ BIN_EDGE_FLAG_MM = 1.0
 # A face run ends at the first off-face sample this far past the last face sample: laser dropouts
 # inside a face are shorter, the tray-to-tray gap above the fins is 12.5mm.
 FACE_RUN_BRIDGE_MM = 2.0
+# Recorded stretches without samples inside a face reach 6.7mm; with under 10mm of the 12.5mm tray
+# gap missing, a sample past FACE_RUN_BRIDGE_MM still ends the face. A longer stretch hides the edge.
+FACE_RUN_MAX_UNSAMPLED_MM = 10.0
 # A sample is on the tray face when it reads within this of the face depth next to the hole.
 FACE_BAND_MM = 4.0
 # The face depth is taken this far either side of the hole centre (26mm hole, bevel included).
@@ -221,6 +224,9 @@ def _face_span(
             return None
         last = start
         for i in range(start + 1, len(ordered)):
+            if abs(ordered[i][0] - ordered[i - 1][0]) > FACE_RUN_MAX_UNSAMPLED_MM:
+                # No samples over the gap to the neighbour: its face is not this tray's.
+                return None
             if in_band(ordered[i][1]):
                 last = i
             elif abs(ordered[i][0] - ordered[last][0]) > FACE_RUN_BRIDGE_MM:
@@ -419,7 +425,11 @@ def _vertical_line_for(tray: ScanDetectedCell, lines: list[FlownLine]) -> FlownL
 
 
 def shelf_step(steps: list[float]) -> tuple[float | None, list[str]]:
-    """One step for a shelf from its trays' steps, using that unseating only reduces a step."""
+    """One step for a shelf from its trays' steps, using that unseating only reduces a step.
+
+    A tray sitting more than the margin behind the step returned means the median itself may be
+    unseated trays (most of the shelf pulled forward): no step, as for two trays that disagree.
+    """
     if not steps:
         return None, ["length_no_tray_read"]
     if len(steps) == 1:
@@ -430,6 +440,8 @@ def shelf_step(steps: list[float]) -> tuple[float | None, list[str]]:
         return (steps[0] + steps[1]) / 2.0, []
     center = median(steps)
     kept = [step for step in steps if step >= center - UNSEATED_STEP_MARGIN_MM]
+    if max(steps) - median(kept) > UNSEATED_STEP_MARGIN_MM:
+        return None, ["length_trays_disagree"]
     flags = (
         [f"length_unseated_trays_dropped={len(steps) - len(kept)}"]
         if len(kept) < len(steps)
@@ -457,14 +469,20 @@ def _measure_length(
     measurement.step_count = len(steps)
     if steps:
         measurement.step_spread_mm = round(max(steps) - min(steps), 2)
-    if step is None:
+    # Trays that disagree give no step, but unseating only reduces one: the largest is the best
+    # seated reading, so a shelf whose every tray is flush or proud still counts as non-template.
+    best = step if step is not None else max(steps, default=None)
+    if best is None:
         return
-    measurement.step_mm = round(step, 2)
-    if step < NON_TEMPLATE_STEP_MM:
+    if step is not None:
+        measurement.step_mm = round(step, 2)
+    if best < NON_TEMPLATE_STEP_MM:
         # Flush or proud: an OSCAR 159 tray, a non-template print, or a tray pulled out. The
         # template walls do not apply, so neither length nor width is written.
         measurement.flags.append("non_template_tray")
         measurement.width_mm = None
+        return
+    if step is None:
         return
     raw = LB4_POCKET_DEPTH_MM - LB4_TRAY_MAGNET_PROUD_MM - LB4_TRAY_END_WALLS_MM - step
     measurement.raw_length_mm = round(raw, 2)
@@ -531,10 +549,6 @@ def measure_side_from_run(
     )
 
 
-def _is_sized(dimensions: Dimensions) -> bool:
-    return min(dimensions.width, dimensions.height, dimensions.length) > 0
-
-
 def apply_measurements(
     *,
     side: StorageModuleSide,
@@ -564,7 +578,7 @@ def apply_measurements(
             "length": measurement.length_mm if write_length else None,
         }
         calibrated = [cell for cell in shelf.cells if not is_placeholder(cell)]
-        cells = [cell for cell in calibrated if not skip_unsized or _is_sized(cell.dimensions)]
+        cells = [cell for cell in calibrated if not skip_unsized or has_size(cell.dimensions)]
         for axis, value in values.items():
             if value is not None and cells:
                 applied.append(axis)

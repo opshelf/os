@@ -39,6 +39,7 @@ def _x_row(
     centers: list[float],
     outer_width: float,
     dropout_at: float | None = None,
+    no_samples: tuple[float, float] | None = None,
 ):
     samples = []
     x = 0.0
@@ -49,7 +50,8 @@ def _x_row(
                 depth = FACE_DEPTH
         if dropout_at is not None and abs(x - dropout_at) < 0.6:
             depth = 0.0
-        samples.append((round(x, 2), depth))
+        if no_samples is None or not no_samples[0] <= x <= no_samples[1]:
+            samples.append((round(x, 2), depth))
         x += 0.5
     return td.FlownLine(label=label, axis="x", fixed_mm=row_y, samples=tuple(samples))
 
@@ -140,6 +142,10 @@ def test_an_unseated_tray_never_raises_the_written_length() -> None:
     # Two trays that disagree cannot say which one is seated: nothing is written.
     assert td.shelf_step([7.5, 4.5]) == (None, ["length_two_trays_disagree"])
 
+    # Most trays pulled forward: the median lands on them, so nothing is dropped. Steps 4.5 would
+    # write 145 for a tray that is 140 (step 7.5): no step, the stored length stays.
+    assert td.shelf_step([7.5, 4.5, 4.5]) == (None, ["length_trays_disagree"])
+
 
 def test_a_flush_tray_writes_neither_length_nor_width() -> None:
     """Under 0.5 mm behind the lip the tray is not a template tray (OSCAR 159) or is pulled out:
@@ -157,10 +163,33 @@ def test_a_flush_tray_writes_neither_length_nor_width() -> None:
     assert shelf.length_mm is None and shelf.width_mm is None
     assert "non_template_tray" in shelf.flags
 
+    # Every tray proud of the lip but standing unevenly: the trays disagree, yet the largest step
+    # is still under the limit, so the shelf is non-template and gets no width either.
+    for i, step in enumerate([-1.5, -5.0, -5.0]):
+        lines[f"v{i}"] = _vertical_line(f"fine_{i}_v_seek_flying", xs[i], 300.0, step)
+    [shelf] = td.measure_side(
+        _analysis({0: (300.0, xs)}), lines, [], measure_height=False
+    )
+
+    assert shelf.length_mm is None and shelf.width_mm is None
+    assert "length_trays_disagree" in shelf.flags
+    assert "non_template_tray" in shelf.flags
+
 
 def test_width_bridges_a_laser_dropout_but_ends_at_the_tray_gap() -> None:
     xs = [100.0, 205.0, 310.0]
     rows = {"row": _x_row("shelf_1_offset_3", 302.0, xs, 92.5, dropout_at=140.0)}
+    [shelf] = td.measure_side(
+        _analysis({0: (300.0, xs)}), rows, [], measure_height=False
+    )
+
+    assert abs(shelf.face_span_mm - 92.5) < 1.0
+    assert shelf.width_mm == 85.0
+
+    # No samples over the 12.5 mm gap between the first two trays: the walk would go on through
+    # the neighbour's face and read two trays as one. Those edges are not seen, so only the third
+    # tray gives a span.
+    rows = {"row": _x_row("shelf_1_offset_3", 302.0, xs, 92.5, no_samples=(146.5, 158.5))}
     [shelf] = td.measure_side(
         _analysis({0: (300.0, xs)}), rows, [], measure_height=False
     )
