@@ -6,6 +6,7 @@ of silently letting every place through."""
 from collections import deque
 from types import SimpleNamespace
 
+import cv2
 import numpy as np
 import pytest
 
@@ -30,7 +31,10 @@ def tray_over_edge() -> np.ndarray:
 
 
 @pytest.fixture
-def camera(monkeypatch):
+def camera(monkeypatch, tmp_path):
+    monkeypatch.setattr(
+        tray_clear, "_bare_platform_path", lambda: tmp_path / "platform.png"
+    )
     saved = []
     tracker = RobotInitTracker()
     state = SimpleNamespace(
@@ -549,13 +553,21 @@ async def test_the_lip_overrules_a_hidden_edge_only_when_no_look_blocks(
 ):
     """LB4a-6 F:4:4: the trays one shelf below hide the platform edge while the placed tray is
     home. A tray showing in either look still stops the robot."""
-    for name in ("_lip_learning", "_surface_learning"):
+    for name in ("_lip_learning", "_platform_learning"):
         monkeypatch.setattr(tray_clear, name, deque(maxlen=tray_clear.LEARN_FRAMES))
+    scratches = cv2.GaussianBlur(
+        np.random.default_rng(99).normal(0, 60, (HEIGHT, WIDTH)), (0, 0), 2
+    )
     camera.cfg = TrayClearCheck(mode="enforce", shelf_lip_check="enforce")
     tray_clear.register_health()
 
+    def view(seed: int, proud: bool = False) -> np.ndarray:
+        frame = shelf_view(seed, proud=proud).astype(np.float64)
+        frame[int(0.88 * HEIGHT) :] += scratches[int(0.88 * HEIGHT) :]
+        return np.clip(frame, 0, 255).astype(np.uint8)
+
     def hidden(seed: int, proud: bool = False) -> np.ndarray:
-        frame = shelf_view(seed, proud=proud)
+        frame = view(seed, proud=proud)
         frame[int(0.80 * HEIGHT) : int(0.88 * HEIGHT), :] = 150
         return frame
 
@@ -565,13 +577,13 @@ async def test_the_lip_overrules_a_hidden_edge_only_when_no_look_blocks(
         return outcome.verdict, outcome.details["reason"], outcome.enforce
 
     for seed in range(tray_clear.LEARN_FRAMES):
-        await place(camera, shelf_view(seed))
-    assert camera.cfg.platform_surface == []
+        await place(camera, view(seed))
+    assert tray_clear.bare_platform() is None
     assert (await looks(hidden(500), hidden(501)))[0] == "blocked"
 
     for seed in range(tray_clear.LEARN_FRAMES):
-        await place(camera, shelf_view(600 + seed))
-    assert len(camera.cfg.platform_surface) == camera.cfg.bins
+        await place(camera, view(600 + seed))
+    assert tray_clear.bare_platform() is not None
 
     assert (await looks(hidden(502), hidden(503)))[:2] == ("clear", "edge_overruled")
     # The hidden edge is not noted as this cell's normal look.
@@ -581,4 +593,17 @@ async def test_the_lip_overrules_a_hidden_edge_only_when_no_look_blocks(
     assert (await looks(hidden(508)))[0] == "unknown"
 
     tray_clear.forget_calibration()
-    assert camera.cfg.platform_surface == []
+    assert tray_clear.bare_platform() is None
+
+
+@pytest.mark.asyncio
+async def test_the_bare_platform_is_learned_only_with_the_lip_enforced(camera):
+    camera.cfg = TrayClearCheck(mode="enforce", shelf_lip_check="shadow")
+    for seed in range(3 * tray_clear.LEARN_FRAMES):
+        await place(camera, shelf_view(seed))
+    assert is_learned(camera)
+    assert tray_clear.bare_platform() is None
+
+
+def is_learned(camera) -> bool:
+    return bool(camera.cfg.edge_rows and camera.cfg.lip_top_rows)

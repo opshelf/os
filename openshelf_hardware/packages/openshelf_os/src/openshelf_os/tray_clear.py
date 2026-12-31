@@ -16,8 +16,11 @@ one, a tray face both. A tray only 3 to 12 mm out hides both too, but its own lo
 the lip's bottom edge was and passes for it, so more than half the bins must show the top edge.
 
 What stands behind the platform edge can hide it with no tray on the tool: the trays one shelf
-below, a lit floor. A tray on the tool covers the lip as well, so an enforced lip in full view, over
-a platform surface that looks empty, overrules the edge.
+below, a lit floor. A full-size tray on the tool covers the lip as well, but a short one or a loose
+item may not, so an enforced lip in full view overrules the edge only while the platform just below
+it matches a learned picture of the bare one: the shading under its edge, its marks and reflections,
+all in place because camera and platform are both fixed to the tool. An object reaching less than
+about 8 mm onto the platform can still pass; no tray rests on it by so little.
 """
 
 from __future__ import annotations
@@ -46,18 +49,28 @@ LIP_SEARCH = (0.55, 0.82)
 LIP_ROI = (0.22, 0.84)
 LIP_BINS = 16
 LIP_JUDGE = (0.36, 0.70)
-# How far the lip may sit from its learned row (cells differ by about 15 px of 576 on LB4a-9), and
+# How far the lip may sit from its learned row (cells differ by about 20 px of 576 on LB4a-9), and
 # the row tolerance per bin once the frame's own lip height is known.
-LIP_FIND = 0.035
+LIP_FIND = 0.05
 LIP_TOLERANCE = 0.007
 # A lip whose top edge shows in this share of the judged bins or less has a tray over it. Staged
 # trays on LB4a-6 left at most 0.5 of it in view, seated ones at least 0.62 (LB4a-9).
 LIP_TOP_SHARE = 0.5
-# The platform's surface just below its edge, as fractions of the frame height from each bin's edge
-# row, and how far a bin's brightness may drift from the learned empty platform. Ambient light
-# moved LB4a-6's by 0.64 to 1.38.
-SURFACE_BAND = (0.012, 0.07)
-SURFACE_RATIO = (0.6, 1.4)
+# The lip beside a pale tray can show two to three times its learned strength. Past this factor that
+# is not the frame's light, and must not raise what the bins under the tray have to show.
+LIP_LIGHT_MAX = 1.5
+# The platform strip below the learned edge that must match the bare platform: its first row below
+# the edge and its last row as fractions of the frame height, and its tiles across.
+PLATFORM_BELOW_EDGE = 0.0105
+PLATFORM_BOTTOM = 0.985
+PLATFORM_TILES = 6
+PLATFORM_MIN_ROWS = 16
+# Every tile but one must correlate this well with the bare platform's fine detail. In 1,699
+# pictures of a covered LB4a-6 platform the second-worst tile reached 0.2 at most (full-size trays,
+# which the lip catches, aside); on the empty tool it is mostly above 0.5.
+PLATFORM_MATCH = 0.3
+# How far each bin's brightness may drift from the bare platform's, relative to the whole strip's.
+PLATFORM_EVENNESS = (0.7, 1.3)
 # The reason of a clear verdict where the lip overruled a hidden platform edge.
 EDGE_OVERRULED = "edge_overruled"
 
@@ -266,6 +279,46 @@ def calibrate_lip(frames: list[np.ndarray], cfg: Any) -> dict[str, list[float]] 
     return result
 
 
+def _lip_offsets(
+    steps: np.ndarray,
+    base: int,
+    rows: np.ndarray,
+    calibrated: np.ndarray,
+    cfg: Any,
+    height: int,
+) -> np.ndarray:
+    """How far each bin that shows this edge well sits from its learned row, in pixels. Empty when
+    too few bins show it to place the lip by."""
+    used = calibrated >= 2 * cfg.min_contrast
+    if int(used.sum()) < 4:
+        return np.empty(0)
+    image_rows = np.arange(steps.shape[0])[:, None] + base
+    expected = rows * height
+    window = np.where(
+        np.abs(image_rows - expected[None, :]) <= LIP_FIND * height, steps, -np.inf
+    )
+    offsets = window.argmax(axis=0) + base - expected
+    strength = window.max(axis=0) / np.maximum(calibrated, 1e-6)
+    # Relative to this frame's light, and beside the placed tray when they can: a tray standing
+    # proud covers the judged bins, and its own lower edge there must not set the height.
+    strong = used & (strength >= 0.5 * float(np.percentile(strength[used], 90)))
+    beside = strong & ~_lip_judged_bins()
+    if int(beside.sum()) >= 3:
+        return offsets[beside]
+    if int(strong.sum()) < max(3, int(used.sum()) // 4):
+        return np.empty(0)
+    return offsets[strong]
+
+
+def _lip_height(offsets: np.ndarray, height: int) -> float | None:
+    """The lip's offset from its learned rows in this frame: both edges move together, so it is
+    where most of their bins agree, and a bin that caught another line counts for nothing."""
+    if offsets.size == 0:
+        return None
+    near = np.abs(offsets[:, None] - offsets[None, :]) <= LIP_TOLERANCE * height
+    return float(np.median(offsets[near[near.sum(axis=1).argmax()]]))
+
+
 def _judge_lip_edge(
     steps: np.ndarray,
     base: int,
@@ -273,33 +326,18 @@ def _judge_lip_edge(
     calibrated: np.ndarray,
     cfg: Any,
     height: int,
+    offset: float,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray] | None:
-    """Pass/used per bin for one lip edge and the rows judged, or None when the frame shows the
-    edge in too few bins to place it."""
+    """Pass/used per bin for one lip edge and the rows judged, or None when it was not learned."""
     used = calibrated >= 2 * cfg.min_contrast
     if int(used.sum()) < 4:
         return None
     image_rows = np.arange(steps.shape[0])[:, None] + base
-    expected = rows * height
-    window = np.where(
-        np.abs(image_rows - expected[None, :]) <= LIP_FIND * height, steps, -np.inf
-    )
-    found = window.argmax(axis=0) + base
-    strength = window.max(axis=0) / np.maximum(calibrated, 1e-6)
-    # The lip's height in this frame, from the bins that show it best relative to this frame's
-    # light, beside the placed tray when they can: a tray standing proud covers the judged bins,
-    # and its own lower edge there must not set the height it is judged at.
-    strong = used & (strength >= 0.5 * float(np.percentile(strength[used], 90)))
-    beside = strong & ~_lip_judged_bins()
-    if int(beside.sum()) >= 3:
-        strong = beside
-    elif int(strong.sum()) < max(3, int(used.sum()) // 4):
-        return None
-    judged = expected + float(np.median((found - expected)[strong]))
+    judged = rows * height + offset
     near = np.abs(image_rows - judged[None, :]) <= max(2.0, LIP_TOLERANCE * height)
     peak = np.where(near, steps, -np.inf).max(axis=0)
     ratio = peak / np.maximum(calibrated, 1e-6)
-    light = float(np.percentile(ratio[used], 90))
+    light = min(LIP_LIGHT_MAX, float(np.percentile(ratio[used], 90)))
     ok = (
         used
         & (peak >= cfg.min_contrast)
@@ -327,8 +365,8 @@ def score_lip(gray: np.ndarray, cfg: Any) -> TrayClearScore:
         return TrayClearScore("unknown", "camera_blind")
     height = gray.shape[0]
     steps, base = _lip_edges(gray)
-    judged = [
-        _judge_lip_edge(
+    learned = [
+        (
             steps[edge],
             base,
             np.asarray(getattr(cfg, f"lip_{edge}_rows"), dtype=np.float64),
@@ -338,6 +376,10 @@ def score_lip(gray: np.ndarray, cfg: Any) -> TrayClearScore:
         )
         for edge in ("top", "bottom")
     ]
+    offset = _lip_height(np.concatenate([_lip_offsets(*e) for e in learned]), height)
+    if offset is None:
+        return TrayClearScore("unknown", "lip_not_found")
+    judged = [_judge_lip_edge(*edge, offset) for edge in learned]
     top_share = _lip_top_share(judged[0], cfg)
     judged = [j for j in judged if j is not None]
     if not judged:
@@ -367,41 +409,71 @@ def score_lip(gray: np.ndarray, cfg: Any) -> TrayClearScore:
 def _lip_top_share(
     top: tuple[np.ndarray, np.ndarray, np.ndarray] | None, cfg: Any
 ) -> float | None:
-    """Share of the judged bins showing the lip's top edge, 0 when the frame does not show that
-    edge at all. None when too few of those bins learned it to tell."""
+    """Share of the judged bins showing the lip's top edge. None when too few of them learned it to
+    tell."""
     learned = np.asarray(cfg.lip_top_contrast, dtype=np.float64)
     used = (learned >= 2 * cfg.min_contrast) & _lip_judged_bins()
-    if int(used.sum()) < 4:
+    if top is None or int(used.sum()) < 4:
         return None
-    return 0.0 if top is None else _coverage(top[0], used)[0]
+    return _coverage(top[0], used)[0]
 
 
-def platform_surface(gray: np.ndarray, cfg: Any) -> list[float] | None:
-    """Mean brightness per column bin of the platform just below its learned edge."""
+def platform_strip(gray: np.ndarray, cfg: Any) -> np.ndarray | None:
+    """The platform below its learned edge, cut out along the edge's bend."""
     bins = int(cfg.bins)
     if gray.ndim != 2 or len(cfg.edge_rows) != bins:
         return None
     height, width = gray.shape
-    edges = np.linspace(cfg.roi_x0 * width, cfg.roi_x1 * width, bins + 1).astype(int)
-    values = []
-    for row, a, b in zip(cfg.edge_rows, edges[:-1], edges[1:]):
-        top = int((row + SURFACE_BAND[0]) * height)
-        bottom = min(height, int((row + SURFACE_BAND[1]) * height))
-        if bottom <= top or b <= a:
-            return None
-        values.append(round(float(gray[top:bottom, a:b].mean()), 1))
-    return values
+    columns = np.arange(int(cfg.roi_x0 * width), int(cfg.roi_x1 * width))
+    if columns.size < bins:
+        return None
+    position = (columns / width - cfg.roi_x0) / (cfg.roi_x1 - cfg.roi_x0) * bins - 0.5
+    below = PLATFORM_BELOW_EDGE * height
+    first = (
+        np.interp(position, np.arange(bins), cfg.edge_rows) * height + below
+    ).astype(int)
+    rows = int((PLATFORM_BOTTOM - max(cfg.edge_rows)) * height - below)
+    if rows < PLATFORM_MIN_ROWS:
+        return None
+    return gray[first[None, :] + np.arange(rows)[:, None], columns[None, :]]
 
 
-def surface_empty(gray: np.ndarray, cfg: Any) -> bool:
-    """Whether every bin of the platform's surface looks like the learned empty platform. False
-    until that is learned."""
-    learned = np.asarray(cfg.platform_surface, dtype=np.float64)
-    current = platform_surface(gray, cfg)
-    if current is None or learned.size != len(current):
+def _fine_detail(strip: np.ndarray) -> np.ndarray:
+    """What is left of the strip without its shading and its pixel noise."""
+    strip = strip.astype(np.float32)
+    return cv2.GaussianBlur(strip, (0, 0), 1) - cv2.GaussianBlur(strip, (0, 0), 6)
+
+
+def platform_bare(gray: np.ndarray, cfg: Any, bare: np.ndarray | None) -> bool:
+    """Whether the platform below its edge shows the same surface as `bare`, a platform_strip of
+    the empty tool. False without one."""
+    strip = platform_strip(gray, cfg)
+    if strip is None or bare is None or bare.shape != strip.shape:
         return False
-    ratio = np.asarray(current) / np.maximum(learned, 1.0)
-    return bool(((ratio >= SURFACE_RATIO[0]) & (ratio <= SURFACE_RATIO[1])).all())
+    matches = []
+    for tile, learned in zip(
+        np.array_split(_fine_detail(strip), PLATFORM_TILES, axis=1),
+        np.array_split(_fine_detail(bare), PLATFORM_TILES, axis=1),
+    ):
+        tile, learned = tile - tile.mean(), learned - learned.mean()
+        norm = float(np.sqrt((tile**2).sum() * (learned**2).sum()))
+        matches.append(float((tile * learned).sum()) / max(norm, 1e-6))
+    # One tile may differ: a reflection, or an item seen past the platform's end.
+    if sorted(matches)[1] < PLATFORM_MATCH:
+        return False
+    light = np.array(
+        [
+            now.mean() / max(float(then.mean()), 1.0)
+            for now, then in zip(
+                np.array_split(strip, int(cfg.bins), axis=1),
+                np.array_split(bare, int(cfg.bins), axis=1),
+            )
+        ]
+    )
+    light /= max(float(np.median(light)), 1e-6)
+    return bool(
+        light.min() >= PLATFORM_EVENNESS[0] and light.max() <= PLATFORM_EVENNESS[1]
+    )
 
 
 def judge(
@@ -410,14 +482,15 @@ def judge(
     *,
     lip: Literal["off", "shadow", "enforce"],
     ignore: frozenset[int] = frozenset(),
+    bare: np.ndarray | None = None,
 ) -> TrayClearScore:
     """The platform edge's score, and unless `lip` is off the shelf lip's too: blocked when either
     is. A lip that cannot be judged makes a clear platform unknown only when the lip is enforced;
     in shadow it is reported in `lip` and changes nothing.
 
     An enforced lip with its whole top edge in view overrules a blocked platform edge
-    (`edge_overruled`) while the platform's surface looks empty: a tray on the tool hides the lip,
-    and anything lying flat on the platform changes its surface."""
+    (`edge_overruled`) while the platform matches `bare`, the empty tool's platform_strip: a
+    full-size tray on the tool hides the lip, anything smaller the platform's own surface."""
     platform = score(gray, cfg, ignore)
     if lip == "off" or (platform.verdict == "blocked" and lip == "shadow"):
         return platform
@@ -427,7 +500,7 @@ def judge(
         if (
             shelf.verdict == "clear"
             and shelf.top_share == 1.0
-            and surface_empty(gray, cfg)
+            and platform_bare(gray, cfg, bare)
         ):
             platform.verdict, platform.reason = "clear", EDGE_OVERRULED
         return platform

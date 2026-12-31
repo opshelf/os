@@ -1,6 +1,7 @@
 """The tool camera's post-place check must see a tray resting on the platform, wherever its end
 lands, and must pass the empty tool under changed light."""
 
+import cv2
 import numpy as np
 import pytest
 
@@ -20,6 +21,11 @@ def empty_tool_frame() -> np.ndarray:
     )
     for x in columns:
         frame[edge[x] :, x] = 150.0
+    # The platform's own scratches, the same in every frame.
+    scratches = cv2.GaussianBlur(
+        np.random.default_rng(99).normal(0, 60, frame.shape), (0, 0), 2
+    )
+    frame[int(0.885 * HEIGHT) :] += scratches[int(0.885 * HEIGHT) :]
     return np.clip(frame + rng.normal(0, 4, frame.shape), 0, 255).astype(np.uint8)
 
 
@@ -143,25 +149,72 @@ def hidden_edge(frame: np.ndarray) -> np.ndarray:
     return out
 
 
-def test_a_lip_in_full_view_overrules_a_hidden_edge_only_when_enforced_over_an_empty_platform(
-    shelf,
+def test_a_pale_trays_lip_passes_beside_a_brighter_one(shelf):
+    """LB4a-9: beside a pale tray the lip can show two to three times its learned strength, which
+    must not raise what the bins at the tray have to show."""
+    frame = shelf_frame(seed=24).astype(np.float64)
+    lip = int(0.69 * HEIGHT)
+    judged = slice(int(0.34 * WIDTH), int(0.72 * WIDTH))
+    frame[int(0.20 * HEIGHT) : lip - 4, :] = 15
+    frame[lip - 4 : lip + 5, :] = 250
+    frame[lip - 4 : lip + 5, judged] = 175
+    frame[int(0.20 * HEIGHT) : lip - 4, judged] = 175 - 0.8 * (175 - 115)
+    result = tray_clear.judge(frame.astype(np.uint8), shelf, lip="enforce")
+    assert result.verdict == "clear"
+    assert result.lip.top_share > tray_clear.LIP_TOP_SHARE
+
+
+def test_a_lip_27_px_from_its_learned_height_is_still_found(shelf):
+    """LB4a-9's top shelf stands 20 px off, more from other calibrations."""
+    frame = shelf_frame(lip_y=0.69 - 27 / HEIGHT, seed=25)
+    assert tray_clear.judge(frame, shelf, lip="enforce").verdict == "clear"
+
+
+def bare_platform(cfg: TrayClearCheck) -> np.ndarray:
+    return np.median(
+        [tray_clear.platform_strip(shelf_frame(seed=s), cfg) for s in range(9)], axis=0
+    ).astype(np.uint8)
+
+
+@pytest.mark.parametrize("light", [1.0, 0.6, 1.4])
+def test_an_enforced_lip_in_full_view_overrules_a_hidden_edge_over_the_bare_platform(
+    shelf, light
 ):
     frame = hidden_edge(shelf_frame(seed=23))
-    learned = shelf.model_copy(
-        update={
-            "platform_surface": tray_clear.platform_surface(shelf_frame(seed=1), shelf)
-        }
-    )
-    assert tray_clear.score(frame, learned).verdict == "blocked"
+    frame = np.clip(frame * light, 0, 255).astype(np.uint8)
+    bare = bare_platform(shelf)
+    assert tray_clear.score(frame, shelf).verdict == "blocked"
 
-    result = tray_clear.judge(frame, learned, lip="enforce")
+    result = tray_clear.judge(frame, shelf, lip="enforce", bare=bare)
     assert (result.verdict, result.reason) == ("clear", tray_clear.EDGE_OVERRULED)
-    assert tray_clear.judge(frame, learned, lip="shadow").verdict == "blocked"
+    assert tray_clear.judge(frame, shelf, lip="shadow", bare=bare).verdict == "blocked"
     assert tray_clear.judge(frame, shelf, lip="enforce").verdict == "blocked"
 
-    lying_flat = frame.copy()
-    lying_flat[int(0.86 * HEIGHT) :, int(0.45 * WIDTH) : int(0.55 * WIDTH)] = 60
-    assert tray_clear.judge(lying_flat, learned, lip="enforce").verdict == "blocked"
 
-    on_the_tool = with_tray(frame, 0.34, 0.72, 0.95)
-    assert tray_clear.judge(on_the_tool, learned, lip="enforce").verdict == "blocked"
+@pytest.mark.parametrize(
+    ("x0", "x1", "y0", "brightness"),
+    [
+        # A short tray, all of it below the lip.
+        (0.27, 0.76, 0.75, 120),
+        # A flat item as bright as the platform, on all of it, half of it or a narrow part.
+        (0.27, 0.76, 0.84, 150),
+        (0.27, 0.52, 0.84, 150),
+        (0.42, 0.60, 0.84, 150),
+        # One narrow enough to spare all tiles but one, told by its brightness.
+        (0.43, 0.50, 0.84, 60),
+    ],
+)
+def test_a_lip_in_full_view_does_not_overrule_an_edge_covered_from_below_the_lip(
+    shelf, x0, x1, y0, brightness
+):
+    frame = hidden_edge(shelf_frame(seed=26))
+    rows, columns = (
+        slice(int(y0 * HEIGHT), None),
+        slice(int(x0 * WIDTH), int(x1 * WIDTH)),
+    )
+    noise = np.random.default_rng(3).normal(0, 4, frame[rows, columns].shape)
+    frame[rows, columns] = brightness + noise
+
+    result = tray_clear.judge(frame, shelf, lip="enforce", bare=bare_platform(shelf))
+    assert result.verdict == "blocked"
+    assert result.lip.top_share == 1.0

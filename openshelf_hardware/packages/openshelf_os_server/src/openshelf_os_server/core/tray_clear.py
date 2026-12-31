@@ -67,8 +67,8 @@ _background: set[asyncio.Task] = set()
 _learning: deque[np.ndarray] = deque(maxlen=LEARN_FRAMES)
 # Clear post-place frames for learning the shelf lip on a machine whose edge is calibrated.
 _lip_learning: deque[np.ndarray] = deque(maxlen=LEARN_FRAMES)
-# Platform surfaces of places with a clear edge, for learning platform_surface.
-_surface_learning: deque[list[float]] = deque(maxlen=LEARN_FRAMES)
+# Platform strips of places with a clear edge, for learning what the bare platform looks like.
+_platform_learning: deque[np.ndarray] = deque(maxlen=LEARN_FRAMES)
 # Fits of a full window in a row that were rejected; see _learn_platform.
 _failed_fits = 0
 _unknown_streak = 0
@@ -205,6 +205,21 @@ def evidence_dir() -> Path:
     return RuntimeStatePaths.current().config_path.parent / "tray_clear_check"
 
 
+def _bare_platform_path() -> Path:
+    return RuntimeStatePaths.current().config_path.parent / "tray_clear_platform.png"
+
+
+def bare_platform() -> Optional[np.ndarray]:
+    """The empty tool's platform strip, cut along the stored edge; None until it is learned."""
+    path = _bare_platform_path()
+    return cv2.imread(str(path), cv2.IMREAD_GRAYSCALE) if path.exists() else None
+
+
+def _forget_bare_platform() -> None:
+    _platform_learning.clear()
+    _bare_platform_path().unlink(missing_ok=True)
+
+
 def last_check() -> Optional[_LastCheck]:
     return _last_check
 
@@ -315,9 +330,10 @@ async def check_now(
             )
             logger.warning("tray_clear_check", **details)
             return TrayClearOutcome("unknown", cfg.mode == "enforce", details)
+        bare = bare_platform() if lip_mode == "enforce" else None
         shown, final = (
             frame,
-            tray_clear.judge(frame.gray, cfg, lip=lip_mode, ignore=ignore),
+            tray_clear.judge(frame.gray, cfg, lip=lip_mode, ignore=ignore, bare=bare),
         )
         looks = [final.verdict]
         # Two looks must agree to stop: fingers or motion blur in one frame are not a tray. A
@@ -339,7 +355,7 @@ async def check_now(
                 )
             else:
                 second_score = tray_clear.judge(
-                    second.gray, cfg, lip=lip_mode, ignore=ignore
+                    second.gray, cfg, lip=lip_mode, ignore=ignore, bare=bare
                 )
                 looks.append(second_score.verdict)
                 if final.verdict != "blocked":
@@ -388,11 +404,13 @@ async def _shadow_late_look(
         frame = await grab(after + _SHADOW_LATE_LOOK_S, cfg)
         if frame is None:
             return
+        lip_mode = _lip_mode(cfg, "late_look")
         result = tray_clear.judge(
             frame.gray,
             cfg,
-            lip=_lip_mode(cfg, "late_look"),
+            lip=lip_mode,
             ignore=frozenset(cfg.cell_weak_bins.get(cell, ())) if cell else frozenset(),
+            bare=bare_platform() if lip_mode == "enforce" else None,
         )
         if result.verdict != first.verdict:
             details = {
@@ -460,8 +478,8 @@ async def check_after_place(
     ):
         if cell is not None:
             _note_cell(cell, outcome, cfg)
-        if outcome.gray is not None and len(cfg.platform_surface) != cfg.bins:
-            _learn_surface(outcome.gray, cfg)
+        if outcome.gray is not None and _lip_mode(cfg, "place") == "enforce":
+            _learn_bare_platform(outcome.gray, cfg)
     # A frame that tripped either check never teaches either one.
     if outcome.gray is not None and outcome.verdict != "blocked":
         if learning:
@@ -494,23 +512,28 @@ def _note_cell(cell: str, outcome: TrayClearOutcome, cfg: Any) -> None:
         logger.info("tray_clear_cell_weak_bins", cell=cell, bins=weak)
 
 
-def _learn_surface(gray: np.ndarray, cfg: Any) -> None:
-    surface = tray_clear.platform_surface(gray, cfg)
-    if surface is None:
+def _learn_bare_platform(gray: np.ndarray, cfg: Any) -> None:
+    """Keep the platform's look from places where both the edge and the lip were clear, until
+    LEARN_FRAMES of them give one free of passing reflections."""
+    if bare_platform() is not None:
         return
-    _surface_learning.append(surface)
-    if len(_surface_learning) < LEARN_FRAMES:
+    strip = tray_clear.platform_strip(gray, cfg)
+    if strip is None:
         return
-    learned = [
-        round(float(v), 1) for v in np.median(np.stack(_surface_learning), axis=0)
-    ]
-
-    def apply(draft: Any) -> None:
-        draft.robot.tool.tray_clear_check.platform_surface = learned
-
-    update_root_config(apply)
-    _surface_learning.clear()
-    logger.info("tray_clear_surface_learned", surface=learned)
+    _platform_learning.append(strip)
+    if len(_platform_learning) < LEARN_FRAMES:
+        return
+    try:
+        learned = np.median(np.stack(_platform_learning), axis=0).astype(np.uint8)
+        saved = cv2.imwrite(str(_bare_platform_path()), learned)
+    except Exception as exc:
+        logger.warning("tray_clear_platform_learn_failed", exc_info=exc)
+        return
+    if saved is False:
+        logger.warning("tray_clear_platform_learn_failed")
+        return
+    _platform_learning.clear()
+    logger.info("tray_clear_platform_learned", shape=list(learned.shape))
 
 
 async def _fit_and_save(
@@ -546,13 +569,13 @@ async def _fit_and_save(
     def apply(draft: Any) -> None:
         draft.robot.tool.tray_clear_check.edge_rows = rows
         draft.robot.tool.tray_clear_check.edge_contrast = contrast
-        # Cells' weak bins and the surface were taken against the edge being replaced.
+        # Cells' weak bins were taken against the edge being replaced.
         draft.robot.tool.tray_clear_check.cell_weak_bins = {}
-        draft.robot.tool.tray_clear_check.platform_surface = []
         draft.robot.tool.tray_clear_check.learned_pose = pose
 
     update_root_config(apply)
-    _surface_learning.clear()
+    # Cut along the edge being replaced.
+    _forget_bare_platform()
     cfg = check_config()
     logger.info(
         "tray_clear_calibrated",
@@ -664,14 +687,13 @@ def forget_calibration() -> None:
         for key in tray_clear.LIP_FIELDS:
             setattr(draft.robot.tool.tray_clear_check, key, [])
         draft.robot.tool.tray_clear_check.cell_weak_bins = {}
-        draft.robot.tool.tray_clear_check.platform_surface = []
         draft.robot.tool.tray_clear_check.learned_pose = {}
 
     global _failed_fits
     update_root_config(apply)
     _learning.clear()
     _lip_learning.clear()
-    _surface_learning.clear()
+    _forget_bare_platform()
     _failed_fits = 0
     logger.info("tray_clear_calibration_forgotten")
     _report_health()
