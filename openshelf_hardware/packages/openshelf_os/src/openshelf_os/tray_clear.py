@@ -12,7 +12,12 @@ across the frame above the platform edge, and a tray standing past it hangs its 
 lip check learns the lip's shape across the frame and finds its height in each frame (shelves sit
 at slightly different heights in the picture), then requires each bin to show the lip's top or
 bottom edge there: an empty shelf behind the lip hides the top edge, a cell label on it the bottom
-one, a tray face both.
+one, a tray face both. A tray only 3 to 12 mm out hides both too, but its own lower edge lands where
+the lip's bottom edge was and passes for it, so more than half the bins must show the top edge.
+
+What stands behind the platform edge can hide it with no tray on the tool: the trays one shelf
+below, a lit floor. A tray on the tool covers the lip as well, so an enforced lip in full view, over
+a platform surface that looks empty, overrules the edge.
 """
 
 from __future__ import annotations
@@ -45,6 +50,16 @@ LIP_JUDGE = (0.36, 0.70)
 # the row tolerance per bin once the frame's own lip height is known.
 LIP_FIND = 0.035
 LIP_TOLERANCE = 0.007
+# A lip whose top edge shows in this share of the judged bins or less has a tray over it. Staged
+# trays on LB4a-6 left at most 0.5 of it in view, seated ones at least 0.62 (LB4a-9).
+LIP_TOP_SHARE = 0.5
+# The platform's surface just below its edge, as fractions of the frame height from each bin's edge
+# row, and how far a bin's brightness may drift from the learned empty platform. Ambient light
+# moved LB4a-6's by 0.64 to 1.38.
+SURFACE_BAND = (0.012, 0.07)
+SURFACE_RATIO = (0.6, 1.4)
+# The reason of a clear verdict where the lip overruled a hidden platform edge.
+EDGE_OVERRULED = "edge_overruled"
 
 
 @dataclass
@@ -57,6 +72,8 @@ class TrayClearScore:
     bins_used: list[bool] = field(default_factory=list)
     bin_rows: list[float] = field(default_factory=list)
     bin_contrast: list[float] = field(default_factory=list)
+    # Share of the judged lip bins showing the lip's top edge; None when it was not learned.
+    top_share: float | None = None
     # The shelf lip's own score, when the lip was judged.
     lip: "TrayClearScore | None" = None
 
@@ -73,6 +90,8 @@ class TrayClearScore:
             ],
             "bin_contrast": self.bin_contrast,
         }
+        if self.top_share is not None:
+            summary["top_share"] = round(self.top_share, 3)
         if self.lip is not None:
             summary["lip"] = {
                 key: value
@@ -319,6 +338,7 @@ def score_lip(gray: np.ndarray, cfg: Any) -> TrayClearScore:
         )
         for edge in ("top", "bottom")
     ]
+    top_share = _lip_top_share(judged[0], cfg)
     judged = [j for j in judged if j is not None]
     if not judged:
         return TrayClearScore("unknown", "lip_not_found")
@@ -327,7 +347,11 @@ def score_lip(gray: np.ndarray, cfg: Any) -> TrayClearScore:
     if int(used.sum()) < 4:
         return TrayClearScore("unknown", "lip_not_found")
     coverage, longest_gap = _coverage(ok, used)
-    blocked = coverage < cfg.min_coverage or longest_gap > cfg.max_gap
+    blocked = (
+        coverage < cfg.min_coverage
+        or longest_gap > cfg.max_gap
+        or (top_share is not None and top_share <= LIP_TOP_SHARE)
+    )
     return TrayClearScore(
         verdict="blocked" if blocked else "clear",
         reason="lip_interrupted" if blocked else "lip_continuous",
@@ -336,7 +360,48 @@ def score_lip(gray: np.ndarray, cfg: Any) -> TrayClearScore:
         bins_ok=ok.tolist(),
         bins_used=used.tolist(),
         bin_rows=judged[-1][2].tolist(),
+        top_share=top_share,
     )
+
+
+def _lip_top_share(
+    top: tuple[np.ndarray, np.ndarray, np.ndarray] | None, cfg: Any
+) -> float | None:
+    """Share of the judged bins showing the lip's top edge, 0 when the frame does not show that
+    edge at all. None when too few of those bins learned it to tell."""
+    learned = np.asarray(cfg.lip_top_contrast, dtype=np.float64)
+    used = (learned >= 2 * cfg.min_contrast) & _lip_judged_bins()
+    if int(used.sum()) < 4:
+        return None
+    return 0.0 if top is None else _coverage(top[0], used)[0]
+
+
+def platform_surface(gray: np.ndarray, cfg: Any) -> list[float] | None:
+    """Mean brightness per column bin of the platform just below its learned edge."""
+    bins = int(cfg.bins)
+    if gray.ndim != 2 or len(cfg.edge_rows) != bins:
+        return None
+    height, width = gray.shape
+    edges = np.linspace(cfg.roi_x0 * width, cfg.roi_x1 * width, bins + 1).astype(int)
+    values = []
+    for row, a, b in zip(cfg.edge_rows, edges[:-1], edges[1:]):
+        top = int((row + SURFACE_BAND[0]) * height)
+        bottom = min(height, int((row + SURFACE_BAND[1]) * height))
+        if bottom <= top or b <= a:
+            return None
+        values.append(round(float(gray[top:bottom, a:b].mean()), 1))
+    return values
+
+
+def surface_empty(gray: np.ndarray, cfg: Any) -> bool:
+    """Whether every bin of the platform's surface looks like the learned empty platform. False
+    until that is learned."""
+    learned = np.asarray(cfg.platform_surface, dtype=np.float64)
+    current = platform_surface(gray, cfg)
+    if current is None or learned.size != len(current):
+        return False
+    ratio = np.asarray(current) / np.maximum(learned, 1.0)
+    return bool(((ratio >= SURFACE_RATIO[0]) & (ratio <= SURFACE_RATIO[1])).all())
 
 
 def judge(
@@ -348,11 +413,24 @@ def judge(
 ) -> TrayClearScore:
     """The platform edge's score, and unless `lip` is off the shelf lip's too: blocked when either
     is. A lip that cannot be judged makes a clear platform unknown only when the lip is enforced;
-    in shadow it is reported in `lip` and changes nothing."""
+    in shadow it is reported in `lip` and changes nothing.
+
+    An enforced lip with its whole top edge in view overrules a blocked platform edge
+    (`edge_overruled`) while the platform's surface looks empty: a tray on the tool hides the lip,
+    and anything lying flat on the platform changes its surface."""
     platform = score(gray, cfg, ignore)
-    if lip == "off" or platform.verdict == "blocked":
+    if lip == "off" or (platform.verdict == "blocked" and lip == "shadow"):
         return platform
     shelf = score_lip(gray, cfg)
+    if platform.verdict == "blocked":
+        platform.lip = shelf
+        if (
+            shelf.verdict == "clear"
+            and shelf.top_share == 1.0
+            and surface_empty(gray, cfg)
+        ):
+            platform.verdict, platform.reason = "clear", EDGE_OVERRULED
+        return platform
     if shelf.verdict == "blocked":
         return TrayClearScore(
             "blocked",

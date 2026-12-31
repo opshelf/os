@@ -121,3 +121,47 @@ def test_the_lip_passes_on_a_shelf_lower_in_the_picture_with_a_label_and_an_empt
     frame[int(0.20 * HEIGHT) : lip - 4, int(0.22 * WIDTH) : int(0.33 * WIDTH)] = 150
 
     assert tray_clear.judge(frame, shelf, lip="enforce").verdict == "clear"
+
+
+def test_a_tray_a_few_millimetres_out_blocks_though_its_lower_edge_passes_for_the_lip(
+    shelf,
+):
+    """LB4a-6 bench: 3 to 12 mm out, the tray's face hides the lip and ends about where the lip's
+    bottom edge was."""
+    frame = shelf_frame(seed=22)
+    lip = int(0.69 * HEIGHT)
+    frame[int(0.20 * HEIGHT) : lip + 5, int(0.34 * WIDTH) : int(0.72 * WIDTH)] = 120
+
+    result = tray_clear.judge(frame, shelf, lip="enforce")
+    assert (result.verdict, result.reason) == ("blocked", "lip_interrupted")
+
+
+def hidden_edge(frame: np.ndarray) -> np.ndarray:
+    """LB4a-6 F:4:4: the trays one shelf below stand behind the platform edge, as bright as it."""
+    out = frame.copy()
+    out[int(0.80 * HEIGHT) : int(0.88 * HEIGHT), :] = 150
+    return out
+
+
+def test_a_lip_in_full_view_overrules_a_hidden_edge_only_when_enforced_over_an_empty_platform(
+    shelf,
+):
+    frame = hidden_edge(shelf_frame(seed=23))
+    learned = shelf.model_copy(
+        update={
+            "platform_surface": tray_clear.platform_surface(shelf_frame(seed=1), shelf)
+        }
+    )
+    assert tray_clear.score(frame, learned).verdict == "blocked"
+
+    result = tray_clear.judge(frame, learned, lip="enforce")
+    assert (result.verdict, result.reason) == ("clear", tray_clear.EDGE_OVERRULED)
+    assert tray_clear.judge(frame, learned, lip="shadow").verdict == "blocked"
+    assert tray_clear.judge(frame, shelf, lip="enforce").verdict == "blocked"
+
+    lying_flat = frame.copy()
+    lying_flat[int(0.86 * HEIGHT) :, int(0.45 * WIDTH) : int(0.55 * WIDTH)] = 60
+    assert tray_clear.judge(lying_flat, learned, lip="enforce").verdict == "blocked"
+
+    on_the_tool = with_tray(frame, 0.34, 0.72, 0.95)
+    assert tray_clear.judge(on_the_tool, learned, lip="enforce").verdict == "blocked"

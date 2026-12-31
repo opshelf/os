@@ -67,6 +67,8 @@ _background: set[asyncio.Task] = set()
 _learning: deque[np.ndarray] = deque(maxlen=LEARN_FRAMES)
 # Clear post-place frames for learning the shelf lip on a machine whose edge is calibrated.
 _lip_learning: deque[np.ndarray] = deque(maxlen=LEARN_FRAMES)
+# Platform surfaces of places with a clear edge, for learning platform_surface.
+_surface_learning: deque[list[float]] = deque(maxlen=LEARN_FRAMES)
 # Fits of a full window in a row that were rejected; see _learn_platform.
 _failed_fits = 0
 _unknown_streak = 0
@@ -319,8 +321,9 @@ async def check_now(
         )
         looks = [final.verdict]
         # Two looks must agree to stop: fingers or motion blur in one frame are not a tray. A
-        # second look that cannot be taken makes the result unknown.
-        if final.verdict == "blocked":
+        # second look that cannot be taken makes the result unknown. A blocked edge the lip
+        # overruled is looked at again too, and stops if either look blocks.
+        if final.verdict == "blocked" or final.reason == tray_clear.EDGE_OVERRULED:
             second = await grab(frame.arrival + cfg.confirm_delay_s, cfg)
             if second is None:
                 looks.append("unknown")
@@ -339,8 +342,12 @@ async def check_now(
                     second.gray, cfg, lip=lip_mode, ignore=ignore
                 )
                 looks.append(second_score.verdict)
+                if final.verdict != "blocked":
+                    shown, final = second, second_score
+                elif second_score.reason == tray_clear.EDGE_OVERRULED:
+                    pass
                 # A second look tripped only by a shadow lip still overrules a platform stop.
-                if second_score.verdict != "blocked" or (
+                elif second_score.verdict != "blocked" or (
                     _stops(cfg, final, lip_mode)
                     and not _stops(cfg, second_score, lip_mode)
                 ):
@@ -445,8 +452,16 @@ async def check_after_place(
         logger.warning("tray_clear_check", **details)
         outcome = TrayClearOutcome("unknown", cfg.mode == "enforce", details)
     learning = is_calibrated(cfg) is False
-    if learning is False and outcome.verdict == "clear" and cell is not None:
-        _note_cell(cell, outcome, cfg)
+    # An edge the lip overruled says nothing about how the edge looks when it is clear.
+    if (
+        learning is False
+        and outcome.verdict == "clear"
+        and outcome.details.get("reason") != tray_clear.EDGE_OVERRULED
+    ):
+        if cell is not None:
+            _note_cell(cell, outcome, cfg)
+        if outcome.gray is not None and len(cfg.platform_surface) != cfg.bins:
+            _learn_surface(outcome.gray, cfg)
     # A frame that tripped either check never teaches either one.
     if outcome.gray is not None and outcome.verdict != "blocked":
         if learning:
@@ -477,6 +492,25 @@ def _note_cell(cell: str, outcome: TrayClearOutcome, cfg: Any) -> None:
     update_root_config(apply)
     if weak:
         logger.info("tray_clear_cell_weak_bins", cell=cell, bins=weak)
+
+
+def _learn_surface(gray: np.ndarray, cfg: Any) -> None:
+    surface = tray_clear.platform_surface(gray, cfg)
+    if surface is None:
+        return
+    _surface_learning.append(surface)
+    if len(_surface_learning) < LEARN_FRAMES:
+        return
+    learned = [
+        round(float(v), 1) for v in np.median(np.stack(_surface_learning), axis=0)
+    ]
+
+    def apply(draft: Any) -> None:
+        draft.robot.tool.tray_clear_check.platform_surface = learned
+
+    update_root_config(apply)
+    _surface_learning.clear()
+    logger.info("tray_clear_surface_learned", surface=learned)
 
 
 async def _fit_and_save(
@@ -512,11 +546,13 @@ async def _fit_and_save(
     def apply(draft: Any) -> None:
         draft.robot.tool.tray_clear_check.edge_rows = rows
         draft.robot.tool.tray_clear_check.edge_contrast = contrast
-        # Cells' weak bins were taken against the edge being replaced.
+        # Cells' weak bins and the surface were taken against the edge being replaced.
         draft.robot.tool.tray_clear_check.cell_weak_bins = {}
+        draft.robot.tool.tray_clear_check.platform_surface = []
         draft.robot.tool.tray_clear_check.learned_pose = pose
 
     update_root_config(apply)
+    _surface_learning.clear()
     cfg = check_config()
     logger.info(
         "tray_clear_calibrated",
@@ -628,12 +664,14 @@ def forget_calibration() -> None:
         for key in tray_clear.LIP_FIELDS:
             setattr(draft.robot.tool.tray_clear_check, key, [])
         draft.robot.tool.tray_clear_check.cell_weak_bins = {}
+        draft.robot.tool.tray_clear_check.platform_surface = []
         draft.robot.tool.tray_clear_check.learned_pose = {}
 
     global _failed_fits
     update_root_config(apply)
     _learning.clear()
     _lip_learning.clear()
+    _surface_learning.clear()
     _failed_fits = 0
     logger.info("tray_clear_calibration_forgotten")
     _report_health()

@@ -541,3 +541,44 @@ async def test_a_first_place_hiding_many_bins_is_not_learned_as_the_cells_backgr
 
     camera.frames = [pegged(shelf_view(71), [3, 6, 9, 12, 15, 18, 21])] * 2
     assert (await tray_clear.check_after_place(0.0, "place", cell)).verdict == "blocked"
+
+
+@pytest.mark.asyncio
+async def test_the_lip_overrules_a_hidden_edge_only_when_no_look_blocks(
+    camera, monkeypatch
+):
+    """LB4a-6 F:4:4: the trays one shelf below hide the platform edge while the placed tray is
+    home. A tray showing in either look still stops the robot."""
+    for name in ("_lip_learning", "_surface_learning"):
+        monkeypatch.setattr(tray_clear, name, deque(maxlen=tray_clear.LEARN_FRAMES))
+    camera.cfg = TrayClearCheck(mode="enforce", shelf_lip_check="enforce")
+    tray_clear.register_health()
+
+    def hidden(seed: int, proud: bool = False) -> np.ndarray:
+        frame = shelf_view(seed, proud=proud)
+        frame[int(0.80 * HEIGHT) : int(0.88 * HEIGHT), :] = 150
+        return frame
+
+    async def looks(*frames) -> tuple:
+        camera.frames = list(frames)
+        outcome = await tray_clear.check_after_place(0.0, "place", "0:748:689")
+        return outcome.verdict, outcome.details["reason"], outcome.enforce
+
+    for seed in range(tray_clear.LEARN_FRAMES):
+        await place(camera, shelf_view(seed))
+    assert camera.cfg.platform_surface == []
+    assert (await looks(hidden(500), hidden(501)))[0] == "blocked"
+
+    for seed in range(tray_clear.LEARN_FRAMES):
+        await place(camera, shelf_view(600 + seed))
+    assert len(camera.cfg.platform_surface) == camera.cfg.bins
+
+    assert (await looks(hidden(502), hidden(503)))[:2] == ("clear", "edge_overruled")
+    # The hidden edge is not noted as this cell's normal look.
+    assert camera.cfg.cell_weak_bins == {}
+    assert (await looks(hidden(504), hidden(505, proud=True)))[::2] == ("blocked", True)
+    assert (await looks(hidden(506, proud=True), hidden(507)))[::2] == ("blocked", True)
+    assert (await looks(hidden(508)))[0] == "unknown"
+
+    tray_clear.forget_calibration()
+    assert camera.cfg.platform_surface == []
