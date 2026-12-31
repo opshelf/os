@@ -274,10 +274,12 @@ class Robot:
                 safety=self._motion_safety,
                 is_fully_retracted=self._tool.is_fully_retracted,
                 is_rotated_back=self._tool.is_rotated_back,
+                is_tool_straight=self._tool.is_straight,
                 retract_tool=self._tool.retract_empty,
                 x_axis_middle_mm=self._tool.x_axis_travel_middle_mm,
                 gpio=self._gpio,
             )
+            self._tool.set_fridge(self._fridge)
 
         self._grid_path = resolve_grid_path(self._config, CONFIG_PATH)
         self._reserved_cell_locations: set[tuple[str, int, int]] = {
@@ -1623,7 +1625,13 @@ class Robot:
         location: StorageModuleCellLocation | None,
         *,
         loaded: bool,
+        front_next_x_mm: float | None = None,
     ) -> None:
+        """Pick or place at a cell, through the door if the cell is in the fridge.
+
+        Give `front_next_x_mm` when the tool faces the front next, on its way to that X: it then
+        turns before the fridge door closes, which would otherwise have to open again for it.
+        """
         fridge = getattr(self, "_fridge", None)
         tool_operation = self._tool.pick if operation == "pick" else self._tool.place
 
@@ -1645,6 +1653,14 @@ class Robot:
 
         async def close_door() -> None:
             nonlocal door_may_be_open
+            if front_next_x_mm is not None:
+                self.set_operation_context(
+                    phase=f"fridge.{operation}.rotate_to_front",
+                    target_cell=location,
+                )
+                await self._tool.rotate_to_position(
+                    RotatePosition.FRONT, next_x_mm=front_next_x_mm
+                )
             self.set_operation_context(
                 phase=f"fridge.{operation}.close_door",
                 target_cell=location,
@@ -1917,7 +1933,9 @@ class Robot:
         self.set_operation_context(
             phase="io_place.pick_from_shelf", target_coordinate=coord
         )
-        await self._access_storage_cell("pick", coord, location, loaded=True)
+        await self._access_storage_cell(
+            "pick", coord, location, loaded=True, front_next_x_mm=float(ppl[0])
+        )
         self.set_operation_context(phase="io_place.rotate_to_front")
         await self._tool.rotate_to_position(RotatePosition.FRONT, next_x_mm=float(ppl[0]))
         # The door opens while the gantry approaches. The phase keeps its open_door name
@@ -2015,7 +2033,9 @@ class Robot:
             phase="io_pick.pick_from_shelf_cell", target_coordinate=coord
         )
         # A store targets an available cell, so its tray comes off the shelf empty.
-        await self._access_storage_cell("pick", coord, location, loaded=False)
+        await self._access_storage_cell(
+            "pick", coord, location, loaded=False, front_next_x_mm=float(pph[0])
+        )
         self.set_operation_context(phase="io_pick.rotate_to_front")
         await self._tool.rotate_to_position(RotatePosition.FRONT, next_x_mm=float(pph[0]))
         self.set_operation_context(phase="io_pick.open_door")
@@ -2141,7 +2161,9 @@ class Robot:
         self.set_operation_context(
             phase="deliver_tray.pick_from_shelf", target_coordinate=coord
         )
-        await self._access_storage_cell("pick", coord, location, loaded=True)
+        await self._access_storage_cell(
+            "pick", coord, location, loaded=True, front_next_x_mm=float(position[0])
+        )
         self.set_operation_context(phase="deliver_tray.rotate_to_front")
         await self._tool.rotate_to_position(RotatePosition.FRONT, next_x_mm=float(position[0]))
         self.set_operation_context(phase="deliver_tray.move_to_io")
@@ -2859,15 +2881,16 @@ class Robot:
             await self._io.home_door()
         else:
             await self._io.ensure_door_homed()
-        # A grip fault inside the fridge leaves its door open; the tool is out now, so close it.
+        tool_axes = [axis for axis in axes or [] if axis not in (MotorName.DOOR, MotorName.FRIDGE_DOOR)]
+        if tool_axes:
+            await self._tool.home(axes=tool_axes)
+        # A grip fault inside the fridge leaves its door open; the tool is out now, and straight
+        # again if it stopped mid-turn, so close it.
         fridge = getattr(self, "_fridge", None)
         if fridge is not None and axes is not None and MotorName.FRIDGE_DOOR in axes:
             await fridge.home_door()
         elif fridge is not None and fridge._door.is_homed() is True:
             await fridge.close_door()
-        tool_axes = [axis for axis in axes or [] if axis not in (MotorName.DOOR, MotorName.FRIDGE_DOOR)]
-        if tool_axes:
-            await self._tool.home(axes=tool_axes)
 
     async def read_tray_held(self) -> bool:
         return await self._tool.read_tray_held()

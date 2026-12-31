@@ -2945,10 +2945,14 @@ async def rotate_to_angle(
 			await _retract_tool_for_move(tool, worker, blocked_code="tool_retract_rotation_blocked")
 			original_x = await tool.ensure_safe_rotation_x_position()
 			try:
-				await tool.ensure_safe_rotation_stage_extension()
-				await tool._mr.move_to_position(clamped_angle)
+				async with tool.fridge_door_open_for_turn(clamped_angle):
+					await tool.ensure_safe_rotation_stage_extension()
+					await tool._mr.move_to_position(clamped_angle)
 			finally:
 				await tool.restore_safe_rotation_x_position(original_x)
+	except FridgeSafetyError as e:
+		logger.warning("Fridge door move refused", exc_info=e)
+		raise api_error(status.HTTP_409_CONFLICT, "tool_not_retracted", "") from e
 	except (MotorError, HardwareMotorError) as e:
 		await _raise_motor_error(worker, "tool_rotate_failed", e)
 	except MovementError as e:

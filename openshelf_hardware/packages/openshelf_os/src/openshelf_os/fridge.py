@@ -9,7 +9,12 @@ from hardware.controller import SharedModbusController as Controller
 from hardware.motor import Motor
 from openshelf_os.config.settings import DemoFridgeSettings
 from openshelf_os.config.motor_models import MotorName
-from openshelf_os.exceptions import ConfigError, FridgeSafetyError, MotorError
+from openshelf_os.exceptions import (
+    ConfigError,
+    FridgeSafetyError,
+    MotorError,
+    RotationClearanceError,
+)
 from openshelf_os.storage import StorageModuleCellLocation, StorageModuleSide
 
 FRIDGE_HOME_LIMIT_PIN = "fridge_lim_min"
@@ -21,6 +26,11 @@ TOOL_HALF_WIDTH_MM = 110.0
 TOOL_DOOR_CLEARANCE_MM = 10.0
 # An open door may stop this far short of clearing its half of the fridge.
 DOOR_MAX_SHORT_OF_CENTRE_MM = 25.0
+# How far past the open door's edge the tool's X must be to turn: its back swings through the door
+# plane. Free turns measured on lb5-1 (2026-12-31) at X 296 (door right) and X 566 (door left);
+# nearer the middle is untested.
+TURN_EDGE_CLEARANCE_MM: dict[DoorDirection, float] = {"right": 225.0, "left": 145.0}
+TURN_X_TOLERANCE_MM = 1.0
 
 
 class FridgeDoorSession:
@@ -52,6 +62,7 @@ class DemoFridge:
         safety=None,
         *,
         is_rotated_back: Callable[[], Awaitable[bool]] | None = None,
+        is_tool_straight: Callable[[], Awaitable[bool]] | None = None,
         retract_tool: Callable[[], Awaitable[None]] | None = None,
         x_axis_middle_mm: Callable[[], float] | None = None,
         gpio=None,
@@ -70,11 +81,13 @@ class DemoFridge:
         self._door = Motor(motorcontroller, params.motor, safety, home_limit_input=home_limit_input)
         self._is_fully_retracted = is_fully_retracted
         self._is_rotated_back = is_rotated_back
+        self._is_tool_straight = is_tool_straight
         self._retract_tool = retract_tool
         self._x_axis_middle_mm = x_axis_middle_mm
         self._logger = logging.getLogger(__name__).getChild("DemoFridge")
         self._motion_lock = asyncio.Lock()
         self._is_closed = False
+        self._open_direction: DoorDirection | None = None
         self._measured_edges_mm: dict[DoorDirection, float] = {}
         self._init_reporter: Optional[
             Callable[[str, str, str, Optional[str], Optional[str], Optional[dict[str, object]]], None]
@@ -87,6 +100,8 @@ class DemoFridge:
 
         self._params = params
         self._door._params = params.motor
+        # Reached under the old positions.
+        self._open_direction = None
         self._measured_edges_mm.clear()
 
     def is_fridge_cell(self, location: StorageModuleCellLocation) -> bool:
@@ -125,15 +140,63 @@ class DemoFridge:
         body's half width beside the cell, whichever way it opens.
         """
         reach_mm = TOOL_HALF_WIDTH_MM + TOOL_DOOR_CLEARANCE_MM
-        edges = {
-            direction: self._measured_edges_mm.get(direction, self.expected_edge_x_mm(direction))
-            for direction in ("right", "left")
-        }
-        return edges["right"] - reach_mm, edges["left"] + reach_mm
+        return self._edge_x_mm("right") - reach_mm, self._edge_x_mm("left") + reach_mm
+
+    def _edge_x_mm(self, direction: DoorDirection) -> float:
+        return self._measured_edges_mm.get(direction, self.expected_edge_x_mm(direction))
 
     def is_blocked_x(self, x_mm: float) -> bool:
         low_mm, high_mm = self.blocked_x_range_mm()
         return low_mm < float(x_mm) < high_mm
+
+    def turn_x_mm(self, x_mm: float) -> float:
+        """The X nearest `x_mm`, on the same side of the middle, where the tool can turn past the
+        door opened for it."""
+        if self.direction_for_cell_x(x_mm) == "right":
+            turn_x_mm = min(x_mm, self._edge_x_mm("right") - TURN_EDGE_CLEARANCE_MM["right"])
+        else:
+            turn_x_mm = max(x_mm, self._edge_x_mm("left") + TURN_EDGE_CLEARANCE_MM["left"])
+        return x_mm if abs(turn_x_mm - x_mm) <= TURN_X_TOLERANCE_MM else turn_x_mm
+
+    def is_open_for_turn(self, x_mm: float) -> bool:
+        """Whether the door now stands clear of a tool turning at `x_mm`."""
+        return (
+            self._door.is_homed() is True
+            and self._open_direction == self.direction_for_cell_x(x_mm)
+            and self.turn_x_mm(x_mm) == x_mm
+        )
+
+    @contextlib.asynccontextmanager
+    async def open_for_turn(self, x_mm: float) -> AsyncIterator[None]:
+        """Hold the door clear of a tool turning at `x_mm`, then put it back where it was.
+
+        The caller has checked that the tool is retracted. A door that lost its position homes
+        first and ends closed. After an error the door stays open: the tool may be mid-turn.
+        """
+        if self.is_open_for_turn(x_mm):
+            yield
+            return
+        if self.turn_x_mm(x_mm) != x_mm:
+            raise RotationClearanceError(
+                f"x_axis={x_mm:.3f}mm is too close to the open fridge door to rotate"
+            )
+
+        open_mm = self.position_for_name(self.direction_for_cell_x(x_mm))
+        return_mm = self.position_for_name("center")
+        if self._door.is_homed() is True and self._is_closed is False:
+            return_mm = float(await self._door.get_position())
+        await self._prepare_tool_for_door_motion()
+        try:
+            async with self._motion_lock:
+                if self._door.is_homed() is not True:
+                    self._is_closed = False
+                    self._open_direction = None
+                    await self._door.home()
+                await self._move_door_to_locked(open_mm)
+        except Exception as exc:
+            raise MotorError(f"Failed to open fridge door for a tool turn: {exc}") from exc
+        yield
+        await self.move_door_to(return_mm)
 
     @contextlib.asynccontextmanager
     async def door_session(self) -> AsyncIterator[FridgeDoorSession]:
@@ -218,6 +281,21 @@ class DemoFridge:
                 "Tool must be fully retracted before moving fridge door"
             )
 
+    async def _require_tool_straight(self) -> None:
+        """Between front and back the tool's back stands in the door's path."""
+        if self._is_tool_straight is None:
+            return
+        try:
+            is_straight = await self._is_tool_straight()
+        except Exception as exc:
+            raise FridgeSafetyError(
+                "Cannot verify tool rotation before moving fridge door"
+            ) from exc
+        if is_straight is not True:
+            raise FridgeSafetyError(
+                "Tool must be turned to the front or back before moving fridge door"
+            )
+
     async def _prepare_tool_for_door_motion(self) -> None:
         # Preserve the original guard for lightweight callers that do not have
         # access to rotation state. Robot runtime always supplies both callbacks.
@@ -257,9 +335,11 @@ class DemoFridge:
 
     async def home_door(self) -> None:
         try:
+            await self._require_tool_straight()
             await self._prepare_tool_for_door_motion()
             async with self._motion_lock:
                 self._is_closed = False
+                self._open_direction = None
                 await self._door.home()
                 await self._move_door_to_locked(self.position_for_name("center"))
             self._emit_init("ready")
@@ -331,10 +411,16 @@ class DemoFridge:
         if motor is None:
             raise ConfigError("Fridge door motor has not been configured")
         self._is_closed = False
+        self._open_direction = None
         await self._door.move_to_position(target, rpm=motor.rpm)
         self._is_closed = target == self.position_for_name("center")
+        if self._params.door_positions_mm is not None:
+            for direction in ("left", "right"):
+                if target == self.position_for_name(direction):
+                    self._open_direction = direction
 
     async def move_door_to(self, target: float) -> None:
+        await self._require_tool_straight()
         await self._prepare_tool_for_door_motion()
 
         try:

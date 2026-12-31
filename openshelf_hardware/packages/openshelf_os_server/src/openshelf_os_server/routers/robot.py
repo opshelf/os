@@ -2373,8 +2373,9 @@ async def move_motor(
                 # A manual turn may straighten the tool after an X crash left X unhomed.
                 original_x = await worker._robot._tool.ensure_safe_rotation_x_position(allow_unhomed_x=True)
                 try:
-                    await worker._robot._tool.ensure_safe_rotation_stage_extension(allow_unhomed_x=True)
-                    await motor.move_to_position(request.position_mm)
+                    async with worker._robot._tool.fridge_door_open_for_turn(request.position_mm):
+                        await worker._robot._tool.ensure_safe_rotation_stage_extension(allow_unhomed_x=True)
+                        await motor.move_to_position(request.position_mm)
                 finally:
                     await worker._robot._tool.restore_safe_rotation_x_position(original_x)
             else:

@@ -11,6 +11,8 @@ import openshelf_os.common as c
 
 from enum import Enum
 from typing import (
+    TYPE_CHECKING,
+    AsyncIterator,
     Optional,
     List,
     Any,
@@ -57,6 +59,9 @@ from openshelf_os.exceptions import (
     GRIP_RELEASE_FAILED_CODE,
     TRAY_LEFT_ON_TOOL_CODE,
 )
+
+if TYPE_CHECKING:
+    from openshelf_os.fridge import DemoFridge
 
 
 GANTRY_WAIT_TIMEOUT = MOTOR_WAIT_TIMEOUT * 2
@@ -2070,8 +2075,9 @@ class Tool:
             original_x = await self.ensure_safe_rotation_x_position(next_x_mm=next_x_mm)
 
             try:
-                await self.ensure_safe_rotation_stage_extension()
-                await self._mr.move_to_position(target_angle)
+                async with self.fridge_door_open_for_turn(target_angle):
+                    await self.ensure_safe_rotation_stage_extension()
+                    await self._mr.move_to_position(target_angle)
             finally:
                 if next_x_mm is None:
                     await self.restore_safe_rotation_x_position(original_x)
@@ -2167,10 +2173,11 @@ class Tool:
             did_extend_stage = False
 
             try:
-                if should_ensure_safe_stage_extension is True:
-                    did_extend_stage = await self.ensure_safe_rotation_stage_extension()
+                async with self.fridge_door_open_for_turn(target_angle):
+                    if should_ensure_safe_stage_extension is True:
+                        did_extend_stage = await self.ensure_safe_rotation_stage_extension()
 
-                await self._mr.move_to_position(target_angle)
+                    await self._mr.move_to_position(target_angle)
             finally:
                 if original_x is not None:
                     await self.restore_safe_rotation_x_position(original_x)
@@ -2197,6 +2204,73 @@ class Tool:
             abs(float(current_angle) - float(target_angle))
             <= ROTATION_POSITION_EPSILON_DEG
         )
+
+    # ------------------------------------------------------------------ #
+    #  Fridge door around a turn
+    # ------------------------------------------------------------------ #
+
+    def set_fridge(self, fridge: "DemoFridge") -> None:
+        """Turn only past an open fridge door: the back of the tool swings through its plane."""
+        self._fridge = fridge
+        if self._mr is not None:
+            self._mr.set_motion_guard(self._assert_fridge_door_allows_turn)
+
+    async def is_straight(self) -> bool:
+        """Whether the tool is known to face the front or the back."""
+        if self._mr is None or self._mr.read_home_limit() is True:
+            return True
+        return self._mr.is_homed() is True and await self._rotation_off_x_pose() is None
+
+    async def _turn_clears_closed_fridge_door(self, target_angle: float | None) -> bool:
+        """Whether the tool stays at its front or back pose; None is a home, which ends at 0."""
+        if target_angle is None:
+            if self._mr.read_home_limit() is True:
+                return True
+            target_angle = 0.0
+        if self._mr.is_homed() is not True:
+            return False
+        angle = float(await self._mr.get_position())
+        for param in ("ROTATION_FRONT", "ROTATION_BACK"):
+            pose = await self.get_param(param)
+            if pose is not None and all(
+                abs(value - float(pose)) <= ROTATION_X_MOTION_TOLERANCE_DEG
+                for value in (angle, float(target_angle))
+            ):
+                return True
+        return False
+
+    async def _assert_fridge_door_allows_turn(self, target_angle: float | None) -> None:
+        """Rotate guard, on every turn and home however it was started."""
+        if await self._turn_clears_closed_fridge_door(target_angle):
+            return
+        if self._mx is None:
+            raise RotationClearanceError("X-axis motor required to rotate past the fridge door")
+        x_mm = float(await self._mx.get_position())
+        if self._fridge.is_open_for_turn(x_mm) is False:
+            raise RotationClearanceError(
+                f"Fridge door is not open for a tool turn at x_axis={x_mm:.3f}mm"
+            )
+
+    @contextlib.asynccontextmanager
+    async def fridge_door_open_for_turn(
+        self, target_angle: float | None, *, x_mm: float | None = None
+    ) -> AsyncIterator[None]:
+        """Hold the fridge door, on a machine with one, open for a turn to `target_angle` (None: a
+        home) at `x_mm`, by default the current X."""
+        fridge = getattr(self, "_fridge", None)
+        if (
+            fridge is None
+            or self._mx is None
+            or await self._turn_clears_closed_fridge_door(target_angle)
+        ):
+            yield
+            return
+        # A tool still out in a cell must be refused before the door moves.
+        await self._assert_rotation_clearance(before_x_motion=True)
+        if x_mm is None:
+            x_mm = float(await self._mx.get_position())
+        async with fridge.open_for_turn(x_mm):
+            yield
 
     async def is_rotated_back(self) -> bool:
         """Return whether the rotate motor is at the configured back angle."""
@@ -2386,14 +2460,12 @@ class Tool:
         if x_motor is None:
             return None
 
-        x_rotation = self._x_rotation()
-        window_min_mm, window_max_mm = x_rotation.rotation_range(RotateLoc.NEITHER)
-
         if getattr(x_motor, "_is_homed", True) is False:
             if allow_unhomed_x is False:
                 raise RotationClearanceError(
                     "Unsafe tool clearance for rotation: x_axis is not homed"
                 )
+            x_rotation = self._x_rotation()
             x_mm = float(await x_motor.get_position())
             rotate_loc = x_rotation.shortest_trip_loc(x_mm, self._rotate_loc())
             if x_rotation.can_rotate_at_x(x_mm, rotate_loc) is False:
@@ -2405,29 +2477,33 @@ class Tool:
             return None
 
         current_x = await x_motor.get_position()
-        rotate_loc = self._rotate_loc()
+        turn_x_mm = self._turn_x_mm(float(current_x), next_x_mm)
+        if turn_x_mm == float(current_x):
+            return None
 
-        if rotate_loc != RotateLoc.NEITHER:
-            if x_rotation.can_rotate_at_x(float(current_x), rotate_loc):
-                return None
+        if self._rotate_loc() != RotateLoc.NEITHER or getattr(self, "_fridge", None) is not None:
             # This drives X from anywhere on its travel, so a tool still out in a cell must be
             # refused before the move, not by the clearance check after it.
             await self._assert_rotation_clearance(before_x_motion=True)
-            rotate_x_mm, _ = x_rotation.rotation_range(
-                x_rotation.shortest_trip_loc(float(current_x), rotate_loc, next_x_mm)
+        await x_motor.move_to_position(turn_x_mm)
+        return current_x
+
+    def _turn_x_mm(self, current_x_mm: float, next_x_mm: float | None = None) -> float:
+        """Where X goes for a turn from `current_x_mm`; the same X when it can turn there."""
+        x_rotation = self._x_rotation()
+        rotate_loc = self._rotate_loc()
+        if rotate_loc != RotateLoc.NEITHER:
+            if x_rotation.can_rotate_at_x(current_x_mm, rotate_loc):
+                return current_x_mm
+            turn_x_mm, _ = x_rotation.rotation_range(
+                x_rotation.shortest_trip_loc(current_x_mm, rotate_loc, next_x_mm)
             )
-            await x_motor.move_to_position(rotate_x_mm)
-            return current_x
+            return turn_x_mm
 
-        if current_x < window_min_mm:
-            await x_motor.move_to_position(window_min_mm)
-            return current_x
-
-        if current_x > window_max_mm:
-            await x_motor.move_to_position(window_max_mm)
-            return current_x
-
-        return None
+        window_min_mm, window_max_mm = x_rotation.rotation_range(RotateLoc.NEITHER)
+        turn_x_mm = min(max(current_x_mm, window_min_mm), window_max_mm)
+        fridge = getattr(self, "_fridge", None)
+        return turn_x_mm if fridge is None else fridge.turn_x_mm(turn_x_mm)
 
     async def restore_safe_rotation_x_position(
         self, original_x: Optional[float]
@@ -2932,7 +3008,7 @@ class Tool:
             return
 
         rotate_motor = self._mr
-        original_x = None
+        turn_x_mm = None
 
         if self._mx is not None:
             # Z and the stage must be clear before X moves sideways, homed or not.
@@ -2945,19 +3021,23 @@ class Tool:
             if getattr(self._mx, "_is_homed", True) is False:
                 await self._mx.home(provisional=True)
 
-            original_x = await self.ensure_safe_rotation_x_position()
+            if getattr(self, "_fridge", None) is not None:
+                turn_x_mm = self._turn_x_mm(float(await self._mx.get_position()))
 
         did_extend_stage = False
         try:
-            try:
-                did_extend_stage = await self.ensure_safe_rotation_stage_extension()
-                await rotate_motor.home()
-                await self.rotate_to_home_orientation(
-                    should_ensure_safe_stage_extension=False,
-                    should_ensure_safe_x_position=False,
-                )
-            finally:
-                await self.restore_safe_rotation_x_position(original_x)
+            # Before X moves: a tool stopped mid-turn may be resting against the closed door.
+            async with self.fridge_door_open_for_turn(None, x_mm=turn_x_mm):
+                original_x = await self.ensure_safe_rotation_x_position()
+                try:
+                    did_extend_stage = await self.ensure_safe_rotation_stage_extension()
+                    await rotate_motor.home()
+                    await self.rotate_to_home_orientation(
+                        should_ensure_safe_stage_extension=False,
+                        should_ensure_safe_x_position=False,
+                    )
+                finally:
+                    await self.restore_safe_rotation_x_position(original_x)
         except Exception:
             # The stage extension may have run before the failure (its own clearance check raises
             # after extending), so a configured extension is retracted whatever the outcome.
