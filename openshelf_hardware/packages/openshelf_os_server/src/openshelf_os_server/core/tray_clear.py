@@ -206,7 +206,10 @@ def evidence_dir() -> Path:
 
 
 def _bare_platform_path() -> Path:
-    return RuntimeStatePaths.current().config_path.parent / "tray_clear_platform.png"
+    # Per operating mode like the config: the edge it was cut along is learned per mode.
+    return RuntimeStatePaths.current().resolve_mode_owned_path(
+        "tray_clear_platform.png"
+    )
 
 
 def bare_platform() -> Optional[np.ndarray]:
@@ -525,11 +528,15 @@ def _note_cell(cell: str, outcome: TrayClearOutcome, cfg: Any) -> None:
 def _learn_bare_platform(gray: np.ndarray, cfg: Any) -> None:
     """Keep the platform's look from places where both the edge and the lip were clear, until
     LEARN_FRAMES of them give one free of passing reflections."""
-    if bare_platform() is not None:
-        return
     strip = tray_clear.platform_strip(gray, cfg)
     if strip is None:
         return
+    # A picture of another shape (edge, region or resolution changed) never matches: relearn it.
+    stored = bare_platform()
+    if stored is not None and stored.shape == strip.shape:
+        return
+    if _platform_learning and _platform_learning[0].shape != strip.shape:
+        _platform_learning.clear()
     _platform_learning.append(strip)
     if len(_platform_learning) < LEARN_FRAMES:
         return

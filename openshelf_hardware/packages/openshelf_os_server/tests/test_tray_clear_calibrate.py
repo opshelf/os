@@ -599,6 +599,27 @@ async def test_the_lip_overrules_a_hidden_edge_only_when_most_looks_agree(
         assert (await looks(*pair, hidden(512, proud=True)))[::2] == ("blocked", True)
         assert (await looks(*pair, np.zeros_like(pair[0])))[::2] == ("blocked", True)
 
+    # A stored picture that still fits is kept over further clear places.
+    fitting = tray_clear.bare_platform()
+    for seed in range(tray_clear.LEARN_FRAMES):
+        await place(camera, view(700 + seed))
+    assert np.array_equal(tray_clear.bare_platform(), fitting)
+
+    # One of another shape (the edge or region changed) never matches: it is replaced after
+    # LEARN_FRAMES clear places, strips of the old shape still collected included.
+    cv2.imwrite(str(tray_clear._bare_platform_path()), fitting[:, :-10])
+    tray_clear._platform_learning.append(fitting[:, :-10])
+    warned = []
+    monkeypatch.setattr(
+        tray_clear.logger, "warning", lambda event, **kw: warned.append(event)
+    )
+    assert (await looks(hidden(520), hidden(521)))[0] == "blocked"
+    for seed in range(tray_clear.LEARN_FRAMES):
+        await place(camera, view(800 + seed))
+    assert tray_clear.bare_platform().shape == fitting.shape
+    assert "tray_clear_platform_learn_failed" not in warned
+    assert (await looks(hidden(522), hidden(523)))[:2] == ("clear", "edge_overruled")
+
     tray_clear.forget_calibration()
     assert tray_clear.bare_platform() is None
 
