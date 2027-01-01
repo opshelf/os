@@ -56,6 +56,9 @@ LIP_TOLERANCE = 0.007
 # A lip whose top edge shows in this share of the judged bins or less has a tray over it. Staged
 # trays on LB4a-6 left at most 0.5 of it in view, seated ones at least 0.62 (LB4a-9).
 LIP_TOP_SHARE = 0.5
+# The share that lets the lip overrule the platform edge. A shelf end behind the tray's side can
+# take one of the eight judged bins (LB4a-6 F:6:0).
+OVERRULE_TOP_SHARE = 0.75
 # The lip beside a pale tray can show two to three times its learned strength. Past this factor that
 # is not the frame's light, and must not raise what the bins under the tray have to show.
 LIP_LIGHT_MAX = 1.5
@@ -488,7 +491,7 @@ def judge(
     is. A lip that cannot be judged makes a clear platform unknown only when the lip is enforced;
     in shadow it is reported in `lip` and changes nothing.
 
-    An enforced lip with its whole top edge in view overrules a blocked platform edge
+    An enforced lip with most of its top edge in view overrules a blocked platform edge
     (`edge_overruled`) while the platform matches `bare`, the empty tool's platform_strip: a
     full-size tray on the tool hides the lip, anything smaller the platform's own surface."""
     platform = score(gray, cfg, ignore)
@@ -499,7 +502,8 @@ def judge(
         platform.lip = shelf
         if (
             shelf.verdict == "clear"
-            and shelf.top_share == 1.0
+            and shelf.top_share is not None
+            and shelf.top_share >= OVERRULE_TOP_SHARE
             and platform_bare(gray, cfg, bare)
         ):
             platform.verdict, platform.reason = "clear", EDGE_OVERRULED

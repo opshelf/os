@@ -191,6 +191,25 @@ def test_an_enforced_lip_in_full_view_overrules_a_hidden_edge_over_the_bare_plat
     assert tray_clear.judge(frame, shelf, lip="enforce").verdict == "blocked"
 
 
+def test_the_lip_overrules_with_a_shelf_end_behind_one_side_but_not_with_half_of_it_hidden(
+    shelf,
+):
+    bare = bare_platform(shelf)
+    lip = int(0.69 * HEIGHT)
+
+    def hidden_from(x0: float) -> tray_clear.TrayClearScore:
+        """The lip's top edge lost from x0 to the judged bins' right end, its bottom edge in view."""
+        frame = hidden_edge(shelf_frame(seed=27))
+        columns = slice(int(x0 * WIDTH), int(0.72 * WIDTH))
+        frame[int(0.20 * HEIGHT) : lip - 4, columns] = 175
+        return tray_clear.judge(frame, shelf, lip="enforce", bare=bare)
+
+    side = hidden_from(0.655)
+    assert (side.verdict, side.lip.top_share) == ("clear", 0.875)
+    most = hidden_from(0.575)
+    assert (most.verdict, most.lip.verdict) == ("blocked", "clear")
+
+
 @pytest.mark.parametrize(
     ("x0", "x1", "y0", "brightness"),
     [
