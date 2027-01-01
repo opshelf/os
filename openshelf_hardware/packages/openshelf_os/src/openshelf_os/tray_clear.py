@@ -72,6 +72,11 @@ PLATFORM_MIN_ROWS = 16
 # pictures of a covered LB4a-6 platform the second-worst tile reached 0.2 at most (full-size trays,
 # which the lip catches, aside); on the empty tool it is mostly above 0.5.
 PLATFORM_MATCH = 0.3
+# The same match is also required on the strip's first rows alone, as a fraction of the frame
+# height (24 rows of 576). Over the whole strip an item covering only its upper part still
+# correlates at about the root of the share left bare; whatever reaches the platform from the
+# shelf crosses these rows.
+PLATFORM_TOP = 0.0417
 # How far each bin's brightness may drift from the bare platform's, relative to the whole strip's.
 PLATFORM_EVENNESS = (0.7, 1.3)
 # The reason of a clear verdict where the lip overruled a hidden platform edge.
@@ -447,22 +452,32 @@ def _fine_detail(strip: np.ndarray) -> np.ndarray:
     return cv2.GaussianBlur(strip, (0, 0), 1) - cv2.GaussianBlur(strip, (0, 0), 6)
 
 
+def _second_worst_tile(detail: np.ndarray, learned: np.ndarray) -> float:
+    """The correlation of the second-worst of the tiles across, so that one tile may differ: a
+    reflection, or an item seen past the platform's end."""
+    matches = []
+    for tile, bare in zip(
+        np.array_split(detail, PLATFORM_TILES, axis=1),
+        np.array_split(learned, PLATFORM_TILES, axis=1),
+    ):
+        tile, bare = tile - tile.mean(), bare - bare.mean()
+        norm = float(np.sqrt((tile**2).sum() * (bare**2).sum()))
+        matches.append(float((tile * bare).sum()) / max(norm, 1e-6))
+    return sorted(matches)[1]
+
+
 def platform_bare(gray: np.ndarray, cfg: Any, bare: np.ndarray | None) -> bool:
     """Whether the platform below its edge shows the same surface as `bare`, a platform_strip of
     the empty tool. False without one."""
     strip = platform_strip(gray, cfg)
     if strip is None or bare is None or bare.shape != strip.shape:
         return False
-    matches = []
-    for tile, learned in zip(
-        np.array_split(_fine_detail(strip), PLATFORM_TILES, axis=1),
-        np.array_split(_fine_detail(bare), PLATFORM_TILES, axis=1),
+    detail, learned = _fine_detail(strip), _fine_detail(bare)
+    top = int(PLATFORM_TOP * gray.shape[0])
+    if not all(
+        _second_worst_tile(detail[:rows], learned[:rows]) >= PLATFORM_MATCH
+        for rows in (None, top)
     ):
-        tile, learned = tile - tile.mean(), learned - learned.mean()
-        norm = float(np.sqrt((tile**2).sum() * (learned**2).sum()))
-        matches.append(float((tile * learned).sum()) / max(norm, 1e-6))
-    # One tile may differ: a reflection, or an item seen past the platform's end.
-    if sorted(matches)[1] < PLATFORM_MATCH:
         return False
     light = np.array(
         [

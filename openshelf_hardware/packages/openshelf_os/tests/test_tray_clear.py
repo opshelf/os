@@ -211,24 +211,26 @@ def test_the_lip_overrules_with_a_shelf_end_behind_one_side_but_not_with_half_of
 
 
 @pytest.mark.parametrize(
-    ("x0", "x1", "y0", "brightness"),
+    ("x0", "x1", "y0", "brightness", "y1"),
     [
         # A short tray, all of it below the lip.
-        (0.27, 0.76, 0.75, 120),
+        (0.27, 0.76, 0.75, 120, None),
         # A flat item as bright as the platform, on all of it, half of it or a narrow part.
-        (0.27, 0.76, 0.84, 150),
-        (0.27, 0.52, 0.84, 150),
-        (0.42, 0.60, 0.84, 150),
+        (0.27, 0.76, 0.84, 150, None),
+        (0.27, 0.52, 0.84, 150, None),
+        (0.42, 0.60, 0.84, 150, None),
         # One narrow enough to spare all tiles but one, told by its brightness.
-        (0.43, 0.50, 0.84, 60),
+        (0.43, 0.50, 0.84, 60, None),
+        # One whose front end stops about 40 px below the edge, part way down the strip.
+        (0.27, 0.76, 0.84, 120, 0.925),
     ],
 )
 def test_a_lip_in_full_view_does_not_overrule_an_edge_covered_from_below_the_lip(
-    shelf, x0, x1, y0, brightness
+    shelf, x0, x1, y0, brightness, y1
 ):
     frame = hidden_edge(shelf_frame(seed=26))
     rows, columns = (
-        slice(int(y0 * HEIGHT), None),
+        slice(int(y0 * HEIGHT), None if y1 is None else int(y1 * HEIGHT)),
         slice(int(x0 * WIDTH), int(x1 * WIDTH)),
     )
     noise = np.random.default_rng(3).normal(0, 4, frame[rows, columns].shape)
