@@ -338,7 +338,8 @@ async def check_now(
         looks = [final.verdict]
         # Two looks must agree to stop: fingers or motion blur in one frame are not a tray. A
         # second look that cannot be taken makes the result unknown. A blocked edge the lip
-        # overruled is looked at again too, and stops if either look blocks.
+        # overruled is looked at again too; when only one of the two looks is overruled a third
+        # decides, and without it the place stays blocked.
         if final.verdict == "blocked" or final.reason == tray_clear.EDGE_OVERRULED:
             second = await grab(frame.arrival + cfg.confirm_delay_s, cfg)
             if second is None:
@@ -358,10 +359,19 @@ async def check_now(
                     second.gray, cfg, lip=lip_mode, ignore=ignore, bare=bare
                 )
                 looks.append(second_score.verdict)
-                if final.verdict != "blocked":
-                    shown, final = second, second_score
-                elif second_score.reason == tray_clear.EDGE_OVERRULED:
-                    pass
+                pair = (final, second_score)
+                if any(s.reason == tray_clear.EDGE_OVERRULED for s in pair):
+                    if final.verdict != "blocked":
+                        shown, final = second, second_score
+                    if any(s.verdict == "blocked" for s in pair):
+                        third = await grab(second.arrival + cfg.confirm_delay_s, cfg)
+                        if third is not None:
+                            third_score = tray_clear.judge(
+                                third.gray, cfg, lip=lip_mode, ignore=ignore, bare=bare
+                            )
+                            looks.append(third_score.verdict)
+                            if third_score.verdict != "unknown":
+                                shown, final = third, third_score
                 # A second look tripped only by a shadow lip still overrules a platform stop.
                 elif second_score.verdict != "blocked" or (
                     _stops(cfg, final, lip_mode)

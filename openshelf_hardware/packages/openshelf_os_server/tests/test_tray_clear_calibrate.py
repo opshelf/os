@@ -548,11 +548,11 @@ async def test_a_first_place_hiding_many_bins_is_not_learned_as_the_cells_backgr
 
 
 @pytest.mark.asyncio
-async def test_the_lip_overrules_a_hidden_edge_only_when_no_look_blocks(
+async def test_the_lip_overrules_a_hidden_edge_only_when_most_looks_agree(
     camera, monkeypatch
 ):
     """LB4a-6 F:4:4: the trays one shelf below hide the platform edge while the placed tray is
-    home. A tray showing in either look still stops the robot."""
+    home. One smeared frame must not stop the robot, nor one clear-looking frame clear a tray."""
     for name in ("_lip_learning", "_platform_learning"):
         monkeypatch.setattr(tray_clear, name, deque(maxlen=tray_clear.LEARN_FRAMES))
     scratches = cv2.GaussianBlur(
@@ -591,6 +591,13 @@ async def test_the_lip_overrules_a_hidden_edge_only_when_no_look_blocks(
     assert (await looks(hidden(504), hidden(505, proud=True)))[::2] == ("blocked", True)
     assert (await looks(hidden(506, proud=True), hidden(507)))[::2] == ("blocked", True)
     assert (await looks(hidden(508)))[0] == "unknown"
+
+    # LB4a-6 B:4:0: the camera's second frame came blocky and lost the lip.
+    for first, second in ((False, True), (True, False)):
+        pair = (hidden(509, proud=first), hidden(510, proud=second))
+        assert (await looks(*pair, hidden(511)))[:2] == ("clear", "edge_overruled")
+        assert (await looks(*pair, hidden(512, proud=True)))[::2] == ("blocked", True)
+        assert (await looks(*pair, np.zeros_like(pair[0])))[::2] == ("blocked", True)
 
     tray_clear.forget_calibration()
     assert tray_clear.bare_platform() is None
